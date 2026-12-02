@@ -1,0 +1,410 @@
+// dsurf floating command bar: address field, tab switcher and command
+// palette in one (opened with Ctrl+L / Ctrl+T / Ctrl+K or by clicking the
+// sidebar address).
+"use strict";
+
+const W = new URLSearchParams(location.search).get("w");
+const $ = (id) => document.getElementById(id);
+let S = null;
+let mode = "url"; // url | new | command | ask
+let ask = null; // {label, cmd, args} in ask mode
+let items = [];
+let historyHits = []; // [{url, title, visits, last}] for the current query
+let bookmarkHits = []; // [{id, title, url, path}]
+let bmFolder = null; // {title, items: [{id, title, url, folder}]} in "bookmarks" mode
+let historyFor = null;
+let historyTimer = null;
+let sel = 0;
+
+function api(cmd, args = {}) {
+  fetch(`/api?w=${W}&c=${encodeURIComponent(JSON.stringify({ cmd, ...args }))}`).catch(() => {});
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+const ic = (n, c) => dsurfIcons.ic(n, c);
+// Icon per command (default: "command").
+const CMD_ICON = {
+  new_tab: "plus", reopen_closed_tab: "arrow-counter-clockwise", close_tab: "x", copy_url: "link-simple", copy_url_markdown: "copy",
+  share_email: "envelope-simple", split_layout_vertical: "columns", split_layout_horizontal: "rows", split_layout_grid: "squares-four",
+  unsplit: "square", toggle_compact: "sidebar-simple", toggle_sidebar_side: "arrows-left-right", toggle_pin: "push-pin",
+  reset_pinned: "arrow-counter-clockwise", toggle_essential: "star", rename_tab: "pencil-simple", new_folder: "folder-simple",
+  new_live_folder: "rss", refresh_feeds: "arrows-clockwise", new_workspace: "plus", next_workspace: "caret-right",
+  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six",
+  open_library: "books", boost_site: "magic-wand", share: "export", profile_new: "user-circle", open_settings_shortcuts: "keyboard",
+  open_settings_mods: "puzzle-piece", route_site: "arrow-square-out", unroute_site: "x-circle", close_unpinned: "broom",
+  unload_workspace: "moon", unload_other_workspaces: "moon", zap: "cursor-click", show_history: "clock-counter-clockwise",
+  history_clear: "trash", vault_ask: "key", vault_forget: "key", find: "magnifying-glass", zoom_in: "plus", zoom_out: "minus",
+  zoom_reset: "magnifying-glass", hard_reload: "arrow-clockwise", devtools: "terminal-window", new_window: "app-window",
+  toggle_agent: "sparkle", open_work: "tree-structure", bookmark_toggle: "star", import_browser: "tray-arrow-down",
+};
+
+const COMMANDS = [
+  ["Work: describe an outcome, helpers do it on a canvas", "open_work", "Ctrl+Shift+J"],
+  ["Bookmark this page", "bookmark_toggle", "Ctrl+Shift+D"],
+  ["Import bookmarks and history from another browser…", "import_browser", ""],
+  ["New tab", "new_tab", "Ctrl+T"],
+  ["Reopen closed tab", "reopen_closed_tab", "Ctrl+Shift+T"],
+  ["Close tab", "close_tab", "Ctrl+W"],
+  ["Copy current URL", "copy_url", "Ctrl+Shift+C"],
+    ["Copy current URL as Markdown", "copy_url_markdown", ""],
+  ["Share page by email", "share_email", ""],
+  ["Split view: side by side", "split_layout_vertical", "Ctrl+Shift+S"],
+    ["Split view: stacked", "split_layout_horizontal", ""],
+  ["Split view: grid (2×2)", "split_layout_grid", ""],
+  ["Unsplit", "unsplit", ""],
+  ["Toggle compact mode", "toggle_compact", "Ctrl+Alt+C"],
+  ["Toggle sidebar side (left/right)", "toggle_sidebar_side", ""],
+  ["Pin / unpin tab", "toggle_pin", "Ctrl+D"],
+  ["Reset pinned tab to its pinned page", "reset_pinned", ""],
+  ["Add tab to Essentials", "toggle_essential", ""],
+  ["Rename tab", "rename_tab", "F2"],
+    ["New folder", "new_folder", ""],
+  ["New live folder (RSS/Atom feed)", "new_live_folder", ""],
+  ["Refresh live folders", "refresh_feeds", ""],
+  ["New workspace", "new_workspace", ""],
+  ["Next workspace", "next_workspace", "Ctrl+Alt+→"],
+  ["Previous workspace", "prev_workspace", "Ctrl+Alt+←"],
+  ["Edit space theme (colours, gradient, texture)…", "theme_picker", ""],
+  ["Cycle space colour", "cycle_workspace_theme", ""],
+  ["Settings", "open_settings", "Ctrl+,"],
+  ["Library (history, downloads, boosts)", "open_library", "Ctrl+Shift+O"],
+  ["Boost this site (colours, font, dark mode)", "boost_site", "Ctrl+Shift+B"],
+  ["Share page…", "share", ""],
+  ["New profile (separate logins for a space)", "profile_new", ""],
+  ["Keyboard shortcuts", "open_settings_shortcuts", ""],
+  ["Manage mods", "open_settings_mods", ""],
+  ["Always open this site in this workspace", "route_site", ""],
+  ["Stop routing this site", "unroute_site", ""],
+  ["Close unpinned tabs in this workspace", "close_unpinned", ""],
+  ["Unload (sleep) this workspace", "unload_workspace", ""],
+  ["Unload all other workspaces", "unload_other_workspaces", ""],
+  ["Zap an element (hide it on this site)", "zap", ""],
+    ["Show history", "show_history", "Ctrl+H"],
+  ["Clear browsing history", "history_clear", ""],
+    ["Save a login for this site (agent fills it blind)", "vault_ask", ""],
+  ["Forget the saved login for this site", "vault_forget", ""],
+  ["Find in page", "find", "Ctrl+F"],
+  ["Zoom in", "zoom_in", "Ctrl+="],
+  ["Zoom out", "zoom_out", "Ctrl+-"],
+  ["Reset zoom", "zoom_reset", "Ctrl+0"],
+  ["Hard reload", "hard_reload", "Ctrl+Shift+R"],
+  ["Developer tools", "devtools", "F12"],
+  ["New window", "new_window", "Ctrl+N"],
+  ["Ask the agent", "toggle_agent", "Ctrl+Shift+E"],
+];
+
+function allTabs() {
+  if (!S) return [];
+  const out = S.essentials.map((t) => [t, null]);
+  for (const w of S.workspaces) for (const t of [...w.pinned, ...w.tabs]) out.push([t, w]);
+  return out;
+}
+
+function fuzzy(hay, needle) {
+  hay = hay.toLowerCase();
+  let i = 0;
+  for (const c of needle.toLowerCase()) {
+    i = hay.indexOf(c, i);
+    if (i === -1) return false;
+    i += 1;
+  }
+  return true;
+}
+
+function looksLikeUrl(q) {
+  return /^[a-z]+:\/\//i.test(q) || (/^[^\s]+\.[a-z]{2,}(\/.*)?$/i.test(q) && !/\s/.test(q)) || /^localhost(:\d+)?/.test(q);
+}
+
+function favicon(t) {
+  const span = el("span", "icon letter");
+  try {
+    const u = new URL(t.url);
+    if (u.protocol === "https:") {
+      const img = el("img");
+      img.src = t.favicon && /^https:/.test(t.favicon) ? t.favicon : `${u.origin}/favicon.ico`;
+      img.alt = "";
+      img.onerror = () => { img.remove(); span.classList.add("letter"); span.textContent = u.hostname.replace(/^www\./, "")[0].toUpperCase(); };
+      span.classList.remove("letter");
+      span.append(img);
+      return span;
+    }
+  } catch {}
+  span.textContent = "•";
+  return span;
+}
+
+function requestHistory(q) {
+  clearTimeout(historyTimer);
+  // Settings › Search: no history suggestions while typing (Ctrl+H still works).
+  if (mode !== "history" && S && S.prefs && S.prefs.search_suggestions === false) return;
+  historyTimer = setTimeout(() => api("history_search", { text: q }), 80);
+}
+
+function build() {
+  if (mode === "bookmarks") {
+    const q = $("q").value.trim().toLowerCase();
+    const list = bmFolder ? bmFolder.items : [];
+    items = list
+      .filter((b) => !q || (b.title || "").toLowerCase().includes(q) || (b.url || "").toLowerCase().includes(q))
+      .slice(0, 200)
+      .map((b) => b.folder
+        ? { group: bmFolder.title, text: b.title, icon: "folder-simple", run: () => api("bookmark_folder", { id: b.id }) }
+        : { group: bmFolder.title, text: b.title || b.url, sub: b.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: b.url, favicon: "" }, run: (alt) => go(b.url, alt) });
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    render();
+    return;
+  }
+  if (mode === "history") {
+    items = historyHits.map((h) => ({ group: "History", text: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ""),
+      fav: { url: h.url, favicon: "" }, run: (alt) => go(h.url, alt) }));
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    render();
+    return;
+  }
+  if (mode === "ask") {
+        items = [{ group: ask.label, text: ask.secret ? "Enter to save (hidden)" : `Enter to confirm: ${$("q").value || "(empty)"}`, icon: "check",
+            run: () => { const v = $("q").value; $("q").value = ""; api(ask.cmd, { ...ask.args, text: v }); if (ask.cmd !== "vault_ask_password") close(); } }];
+    sel = 0;
+    render();
+    return;
+  }
+  const raw = $("q").value;
+  const commandMode = mode === "command" || raw.startsWith(">");
+  const q = (commandMode && raw.startsWith(">") ? raw.slice(1) : raw).trim();
+  const out = [];
+  if (!commandMode && q) {
+    if (looksLikeUrl(q)) out.push({ group: "Go", text: q, icon: "globe-simple", run: (alt) => go(q, alt) });
+    out.push({ group: "Go", text: `Search for "${q}"`, icon: "magnifying-glass", run: (alt) => go(q, alt) });
+  }
+  if (!commandMode && q && historyFor === q) {
+    for (const b of bookmarkHits) {
+      out.push({ group: "Bookmarks", text: b.title || b.url, sub: b.path || b.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: b.url, favicon: "" },
+        run: (alt) => go(b.url, alt) });
+    }
+    const marked = new Set(bookmarkHits.map((b) => b.url));
+    for (const h of historyHits.filter((x) => !marked.has(x.url))) {
+      out.push({ group: "History", text: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: h.url, favicon: "" },
+        run: (alt) => go(h.url, alt) });
+    }
+  }
+  if (!commandMode) {
+    for (const [t, w] of allTabs()) {
+      if (!q || fuzzy(t.title || "", q) || (t.url || "").toLowerCase().includes(q.toLowerCase())) {
+        if (!q && t.id === S.active) continue;
+        out.push({ group: "Switch to tab", text: t.title || t.url, sub: w ? w.name : "Essential", fav: t,
+          run: () => api("activate", { tab: t.id }) });
+      }
+      if (out.length > 30) break;
+    }
+  }
+  for (const [name, cmd, kbd] of COMMANDS) {
+    if (!q ? commandMode || mode === "new" : fuzzy(name, q)) {
+      out.push({ group: "Commands", text: name, kbd, icon: CMD_ICON[cmd] || "command", run: () => runCommand(cmd) });
+    }
+  }
+  items = out.slice(0, 40);
+  sel = Math.min(sel, Math.max(0, items.length - 1));
+  render();
+}
+
+function render() {
+  const list = $("list");
+  list.replaceChildren();
+  let group = null;
+  items.forEach((it, i) => {
+    if (it.group !== group) { group = it.group; list.append(el("div", "group", group)); }
+    const d = el("div", "item" + (i === sel ? " sel" : ""));
+    d.setAttribute("role", "option");
+    if (it.fav) d.append(favicon(it.fav));
+    else { const s = el("span", "icon"); if (it.icon) s.append(ic(it.icon)); d.append(s); }
+    const text = el("span", "text", it.text);
+    if (it.sub) text.append(el("span", "sub", it.sub));
+    d.append(text);
+    if (it.kbd) d.append(el("span", "kbd", it.kbd));
+    const go = el("span", "go");
+    go.append(ic("arrow-right", "sm"));
+    d.append(go);
+    d.onmousedown = (e) => { e.preventDefault(); pick(i, e.altKey); };
+    list.append(d);
+  });
+  const s = list.querySelector(".sel");
+  if (s) s.scrollIntoView({ block: "nearest" });
+  reportSize();
+}
+
+let lastHeight = 0;
+function reportSize() {
+  // The overlay is opaque: keep it exactly as tall as the card.
+  requestAnimationFrame(() => {
+    const h = $("bar").offsetHeight; // layout size (ignores the open animation's scale)
+    if (h !== lastHeight) { lastHeight = h; api("float_size", { height: h }); }
+  });
+}
+
+function go(text, newTab) {
+  api("navigate", { text, new_tab: newTab || mode === "new" || !S || S.active == null });
+  close(false);
+}
+
+const ASK = {
+  new_workspace: ["Workspace name", "Space"],
+  profile_new: ["Profile name", ""],
+    new_folder: ["Folder name", "Folder"],
+  new_live_folder: ["Feed URL (RSS or Atom)", "https://"],
+  rename_tab: ["Tab name (empty = page title)", ""],
+};
+
+function runCommand(cmd) {
+  if (cmd === "import_browser") { close(false); api("open_settings", { pane: "import" }); return; }
+  if (cmd === "show_history") {
+    mode = "history";
+    $("q").value = "";
+    $("q").placeholder = "Search history";
+    setMode("clock-counter-clockwise");
+    api("history_recent");
+    return;
+  }
+  if (ASK[cmd]) {
+    const [label, value] = ASK[cmd];
+    dsurf.open("ask", { label, value, cmd, args: {} });
+    return;
+  }
+  close(false);
+  api(cmd);
+}
+
+function pick(i, alt) {
+  const it = items[i];
+  if (it) it.run(alt);
+}
+
+function close(toContent = true) {
+  api("float_close", { focus_content: toContent });
+}
+
+$("q").addEventListener("input", () => {
+  sel = 0;
+  const raw = $("q").value.trim();
+  if (mode === "history" || (mode !== "command" && mode !== "ask" && mode !== "bookmarks" && raw && !raw.startsWith(">"))) requestHistory(raw);
+  build();
+});
+$("q").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); render(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); render(); e.preventDefault(); }
+  else if (e.key === "Enter") {
+    e.preventDefault();
+    const raw = $("q").value.trim();
+    // Typed text wins over the highlighted row unless the user moved to it.
+    if (raw && !raw.startsWith(">") && mode !== "command" && mode !== "ask" && sel === 0 && items[0] && items[0].group === "Go") go(raw, e.altKey);
+    else pick(sel, e.altKey);
+  }
+  else if (e.key === "Escape") { e.preventDefault(); close(); }
+});
+// Close when the user moves on (clicks the page or sidebar). Only once the
+// bar really had focus: keys may be forwarded to it without OS focus.
+let hadFocus = false;
+window.addEventListener("focus", () => { hadFocus = true; });
+window.addEventListener("blur", () => setTimeout(() => { if (hadFocus && !document.hasFocus()) close(false); }, 150));
+
+window.dsurf = {
+  update(state) {
+    window.dsurfTheme && dsurfTheme.apply(state);
+    S = state;
+    build();
+  },
+      showHistory() { runCommand("show_history"); },
+  historyResults(q, list, marks) {
+    if (mode !== "history" && q !== $("q").value.trim()) return; // stale
+    historyFor = q;
+    historyHits = Array.isArray(list) ? list : [];
+    bookmarkHits = Array.isArray(marks) ? marks : [];
+    build();
+  },
+  shareSheet(d) { showShare(d); },
+  bookmarkFolder(d) {
+    bmFolder = d;
+    mode = "bookmarks";
+    setMode("bookmarks-simple");
+    $("q").value = "";
+    $("q").placeholder = `Search in ${d.title}`;
+    sel = 0;
+    build();
+    $("q").focus();
+  },
+  open(m, text) {
+    mode = m;
+    showShare(null);
+    if (m === "share") { $("field").hidden = $("list").hidden = $("hint").hidden = true; $("share").hidden = false; $("share").replaceChildren(); return; }
+        if (m === "ask") {
+      ask = text;
+      text = ask.value || "";
+    }
+    $("q").type = m === "ask" && ask.secret ? "password" : "text";
+    setMode(m === "command" ? "command" : m === "new" ? "plus" : m === "ask" ? "pencil-simple" : "magnifying-glass");
+    $("q").placeholder = m === "ask" ? ask.label : m === "command" ? "Type a command" : m === "new" ? "New tab: search or enter address" : "Search, enter address, or type > for commands";
+    $("q").value = text || "";
+    sel = 0;
+    build();
+    $("q").focus();
+    $("q").select();
+  },
+};
+
+function setMode(name) {
+  const m = $("mode-icon");
+  if (m.dataset.icon === name) return;
+  m.dataset.icon = name;
+  m.replaceChildren(ic(name));
+}
+
+// ---------------------------------------------------------------- share sheet
+const TARGET_ICON = { email: "envelope-simple", x: "x-logo", bluesky: "butterfly", reddit: "reddit-logo", linkedin: "linkedin-logo",
+  whatsapp: "whatsapp-logo", telegram: "telegram-logo" };
+function showShare(d) {
+  const box = $("share");
+  if (!d) {
+    box.hidden = true;
+    $("field").hidden = $("list").hidden = $("hint").hidden = false;
+    return;
+  }
+  mode = "share";
+  $("field").hidden = $("list").hidden = $("hint").hidden = true;
+  box.hidden = false;
+  const qr = el("div", "qr");
+  if (d.qr) qr.innerHTML = d.qr; // SVG generated by dsurf (rects only)
+  const info = el("div", "info");
+  const head = el("div", "head");
+  const x = el("button", "close-x");
+  x.append(ic("x", "sm"));
+  x.onclick = () => close();
+  head.append(ic("export", "lg"), el("span", "t", d.title || "Share page"), x);
+  const url = el("div", "url");
+  const copy = el("button", "btn primary");
+  copy.append(ic("copy", "sm"), "Copy");
+  copy.onclick = () => { api("copy_url"); close(); };
+  url.append(el("span", "", d.url), copy);
+  const targets = el("div", "targets");
+  const mk = (id, name, icon, fn) => {
+    const b = el("button", "target");
+    b.append(ic(icon), el("span", "", name));
+    b.onclick = fn;
+    targets.append(b);
+  };
+  mk("md", "Markdown", "copy", () => { api("copy_url_markdown"); close(); });
+  if (d.system) mk("sys", "More…", "share-network", () => { close(false); api("share_system"); });
+  for (const t of d.targets || []) mk(t.id, t.name, TARGET_ICON[t.id] || "share-network", () => { close(false); api("share_to", { target: t.id }); });
+  info.append(head, url, targets, el("div", "note", "Scan the code to open this page on your phone."));
+  box.replaceChildren(qr, info);
+  reportSize();
+  copy.focus();
+}
+document.addEventListener("keydown", (e) => { if (mode === "share" && e.key === "Escape") { e.preventDefault(); close(); } });
+window.addEventListener("load", () => setMode("magnifying-glass"));
+
+api("float_ready");

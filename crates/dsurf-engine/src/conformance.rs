@@ -38,6 +38,7 @@ pub fn run_all(engine: &mut dyn Engine, pump: &mut dyn FnMut()) {
     forward_history_cleared_on_navigate(&mut h);
     lifecycle_freeze_and_resume(&mut h);
     discard_and_restore(&mut h);
+    restore_tab_is_lazy(&mut h);
     devtools_call_round_trip(&mut h);
     devtools_refused_on_discarded_tab(&mut h);
     close_window_closes_tabs(&mut h);
@@ -104,6 +105,30 @@ impl<'a> Harness<'a> {
         self.engine.navigate(tab, url).expect("navigate");
         self.wait_for(&format!("commit of {url}"), |e| {
             matches!(e, EngineEvent::NavigationCommitted { tab: t, url: u } if *t == tab && u == url)
+        });
+    }
+
+    /// Go back and wait for the commit of `expect_url`.
+    pub fn back(&mut self, tab: TabId, expect_url: &str) {
+        self.clear_events();
+        assert!(
+            self.engine.go_back(tab).expect("go_back"),
+            "nothing to go back to"
+        );
+        self.wait_for(&format!("back to {expect_url}"), |e| {
+            matches!(e, EngineEvent::NavigationCommitted { tab: t, url } if *t == tab && url == expect_url)
+        });
+    }
+
+    /// Go forward and wait for the commit of `expect_url`.
+    pub fn forward(&mut self, tab: TabId, expect_url: &str) {
+        self.clear_events();
+        assert!(
+            self.engine.go_forward(tab).expect("go_forward"),
+            "nothing to go forward to"
+        );
+        self.wait_for(&format!("forward to {expect_url}"), |e| {
+            matches!(e, EngineEvent::NavigationCommitted { tab: t, url } if *t == tab && url == expect_url)
         });
     }
 
@@ -175,14 +200,10 @@ pub fn navigation_and_history(h: &mut Harness<'_>) {
     assert_eq!(urls, ["about:blank", "https://a.test/", "https://b.test/"]);
     assert_eq!(s.history_index, 2);
 
-    assert!(h.engine.go_back(tab).expect("back"));
-    h.wait_for(
-        "back commit",
-        |e| matches!(e, EngineEvent::NavigationCommitted { url, .. } if url == "https://a.test/"),
-    );
+    h.back(tab, "https://a.test/");
     assert_eq!(h.engine.tab_state(tab).expect("state").history_index, 1);
 
-    assert!(h.engine.go_forward(tab).expect("forward"));
+    h.forward(tab, "https://b.test/");
     assert_eq!(h.engine.tab_state(tab).expect("state").history_index, 2);
     assert!(!h.engine.go_forward(tab).expect("forward at end"));
     h.teardown(w, p);
@@ -192,7 +213,7 @@ pub fn forward_history_cleared_on_navigate(h: &mut Harness<'_>) {
     let p = h.fresh_profile(ProfilePurpose::User);
     let (w, tab) = h.window_with_tab(p, "https://a.test/");
     h.navigate(tab, "https://b.test/");
-    assert!(h.engine.go_back(tab).expect("back"));
+    h.back(tab, "https://a.test/");
     h.navigate(tab, "https://c.test/");
     let s = h.engine.tab_state(tab).expect("state");
     let urls: Vec<_> = s.history.iter().map(|e| e.url.as_str()).collect();
@@ -243,12 +264,69 @@ pub fn discard_and_restore(h: &mut Harness<'_>) {
     assert_eq!(after.lifecycle, Lifecycle::Active);
     assert_eq!(after.current().url, before.current().url);
     if caps.discard_preserves_history {
+        // Compare URLs, not titles: real pages may retitle themselves on reload.
+        let urls = |s: &crate::TabState| -> Vec<String> {
+            s.history.iter().map(|e| e.url.clone()).collect()
+        };
         assert_eq!(
-            after.history, before.history,
+            urls(&after),
+            urls(&before),
             "backend claims history-preserving discard"
         );
         assert_eq!(after.history_index, before.history_index);
+        // History must also be usable: going back from a restored tab works.
+        h.back(tab, "https://a.test/");
+        h.forward(tab, "https://b.test/");
+        let again = h.engine.tab_state(tab).expect("state");
+        assert_eq!(
+            urls(&again),
+            urls(&before),
+            "history intact after back/forward"
+        );
     }
+    h.teardown(w, p);
+}
+
+pub fn restore_tab_is_lazy(h: &mut Harness<'_>) {
+    let p = h.fresh_profile(ProfilePurpose::User);
+    let w = h.engine.open_window(p).expect("window");
+    let history = vec![
+        crate::HistoryEntry {
+            url: "https://a.test/".into(),
+            title: "A".into(),
+        },
+        crate::HistoryEntry {
+            url: "https://b.test/".into(),
+            title: "B".into(),
+        },
+    ];
+    assert!(
+        h.engine
+            .restore_tab(w, Vec::new(), 0, TabOptions::default())
+            .is_err(),
+        "empty history must be rejected"
+    );
+    let tab = h
+        .engine
+        .restore_tab(w, history.clone(), 1, TabOptions::default())
+        .expect("restore_tab");
+    let s = h.engine.tab_state(tab).expect("state");
+    assert_eq!(
+        s.lifecycle,
+        Lifecycle::Discarded,
+        "restored tabs must not load"
+    );
+    assert_eq!(s.history, history);
+    assert_eq!(s.history_index, 1);
+
+    h.clear_events();
+    h.engine
+        .set_lifecycle(tab, Lifecycle::Active)
+        .expect("activate");
+    h.wait_for("restored tab loads", |e| {
+        matches!(e, EngineEvent::NavigationCommitted { tab: t, url } if *t == tab && url == "https://b.test/")
+    });
+    h.back(tab, "https://a.test/");
     h.teardown(w, p);
 }
 
@@ -300,6 +378,7 @@ pub fn close_window_closes_tabs(h: &mut Harness<'_>) {
             TabOptions {
                 background: true,
                 lite_mode: true,
+                ..TabOptions::default()
             },
         )
         .expect("second tab");

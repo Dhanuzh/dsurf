@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+description = "Developer tasks: `cargo xtask bundle` packages dsurf with CEF."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cef = { workspace = true, features = ["build-util"] }
+
+[lints]
+workspace = true

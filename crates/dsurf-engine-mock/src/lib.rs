@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use dsurf_engine::{
     CallId, Capabilities, Engine, EngineError, EngineEvent, EventSink, HistoryEntry, Lifecycle,
     ProfileId, ProfileSpec, Result, SandboxStatus, TabId, TabOptions, TabState, WindowId,
-    validate_url,
+    validate_history, validate_url,
 };
 use serde_json::{Value, json};
 
@@ -214,6 +214,7 @@ impl Engine for MockEngine {
                     Lifecycle::Active
                 },
                 lite_mode: opts.lite_mode,
+                blocked_requests: 0,
             },
         );
         self.windows
@@ -223,6 +224,42 @@ impl Engine for MockEngine {
             .push(tab);
         self.emit(EngineEvent::TabOpened { tab, window });
         self.commit_current(tab)?;
+        Ok(tab)
+    }
+
+    fn restore_tab(
+        &mut self,
+        window: WindowId,
+        history: Vec<HistoryEntry>,
+        index: usize,
+        opts: TabOptions,
+    ) -> Result<TabId> {
+        validate_history(&history, index)?;
+        let profile = self
+            .windows
+            .get(&window)
+            .ok_or(EngineError::UnknownWindow(window))?
+            .profile;
+        let tab = TabId(self.id());
+        self.tabs.insert(
+            tab,
+            TabState {
+                tab,
+                window,
+                profile,
+                history,
+                history_index: index,
+                lifecycle: Lifecycle::Discarded,
+                lite_mode: opts.lite_mode,
+                blocked_requests: 0,
+            },
+        );
+        self.windows
+            .get_mut(&window)
+            .expect("checked")
+            .tabs
+            .push(tab);
+        self.emit(EngineEvent::TabOpened { tab, window });
         Ok(tab)
     }
 

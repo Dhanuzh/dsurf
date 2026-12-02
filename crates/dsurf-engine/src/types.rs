@@ -90,6 +90,14 @@ pub struct TabOptions {
     pub background: bool,
     /// Agent lite mode: block images, media and fonts to save RAM.
     pub lite_mode: bool,
+    /// Show the tab floating above the window's tabs (Glance-style link
+    /// preview) instead of in the tab area.
+    #[serde(default)]
+    pub overlay: bool,
+    /// Open in this profile (cookie jar) instead of the window's, e.g. a
+    /// workspace bound to a profile. Must be loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileId>,
 }
 
 /// Tab lifecycle, mirroring the Page Lifecycle API plus a visibility state.
@@ -124,6 +132,8 @@ pub struct TabState {
     pub history_index: usize,
     pub lifecycle: Lifecycle,
     pub lite_mode: bool,
+    /// Requests blocked by the request filter (Shields) in this tab.
+    pub blocked_requests: u64,
 }
 
 impl TabState {
@@ -195,6 +205,55 @@ pub enum EngineEvent {
         tab: TabId,
         lifecycle: Lifecycle,
     },
+    /// Page load started (`true`) or finished (`false`).
+    LoadingChanged {
+        tab: TabId,
+        loading: bool,
+    },
+    FaviconChanged {
+        tab: TabId,
+        url: String,
+    },
+    /// The page asked for a new tab or window (`target=_blank`,
+    /// `window.open`, middle click). The engine never opens popups itself;
+    /// the shell decides.
+    /// A sidebar tab was dragged onto the page of `onto` (split view).
+    TabDroppedOnPage {
+        onto: TabId,
+        dragged: TabId,
+    },
+    PopupRequested {
+        tab: TabId,
+        url: String,
+        /// Open without focusing (middle click, Ctrl+click).
+        background: bool,
+        /// Requested as a floating preview (Alt+click).
+        glance: bool,
+    },
+    /// Download progress. `tab` is the tab that started it, if known.
+    DownloadUpdated {
+        tab: Option<TabId>,
+        id: u32,
+        url: String,
+        path: String,
+        received: i64,
+        total: i64,
+        /// `in_progress`, `complete`, `canceled` or `interrupted`.
+        state: String,
+    },
+    /// A dsurf in-page helper (e.g. the element zapper) reported something.
+    /// `payload` comes from the page: treat it as untrusted.
+    PageMessage {
+        tab: TabId,
+        channel: String,
+        payload: String,
+    },
+    /// A browser keyboard shortcut was pressed in a window. `command` is the
+    /// shell's own name for it (see the backend's accelerator table).
+    Accelerator {
+        window: WindowId,
+        command: String,
+    },
     /// Renderer crashed; the tab keeps its state and can be reloaded.
     TabCrashed {
         tab: TabId,
@@ -203,6 +262,12 @@ pub enum EngineEvent {
         call: CallId,
         tab: TabId,
         result: std::result::Result<serde_json::Value, String>,
+    },
+    /// A DevTools event from a tab with events switched on.
+    DevToolsEvent {
+        tab: TabId,
+        method: String,
+        params: serde_json::Value,
     },
 }
 

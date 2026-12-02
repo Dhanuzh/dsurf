@@ -5,20 +5,52 @@ members = [
     "crates/dsurf-engine",
     "crates/dsurf-engine-mock",
     "crates/dsurf-app",
+    "crates/dsurf-shields",
+    "crates/dsurf-tabs",
+    "crates/dsurf-agent",
+    "crates/dsurf-llm",
+    "crates/dsurf-mcp",
+    "crates/dsurf-import",
+    "crates/dsurf-engine-cef",
+    "crates/dsurf",
+    "xtask",
+]
+# CEF crates download ~1 GB of Chromium on first build, so plain
+# `cargo build/test` skips them. Use `-p dsurf` or `cargo xtask bundle`.
+default-members = [
+    "crates/dsurf-branding",
+    "crates/dsurf-engine",
+    "crates/dsurf-engine-mock",
+    "crates/dsurf-app",
+    "crates/dsurf-shields",
+    "crates/dsurf-tabs",
+    "crates/dsurf-agent",
+    "crates/dsurf-llm",
+    "crates/dsurf-mcp",
+    "crates/dsurf-import",
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MPL-2.0"
-repository = "https://github.com/dsurf-browser/dsurf"
 publish = false
 
 [workspace.dependencies]
 dsurf-branding = { path = "crates/dsurf-branding" }
 dsurf-engine = { path = "crates/dsurf-engine" }
 dsurf-engine-mock = { path = "crates/dsurf-engine-mock" }
+dsurf-engine-cef = { path = "crates/dsurf-engine-cef" }
+dsurf-shields = { path = "crates/dsurf-shields" }
+dsurf-tabs = { path = "crates/dsurf-tabs" }
+dsurf-agent = { path = "crates/dsurf-agent" }
+dsurf-llm = { path = "crates/dsurf-llm" }
+dsurf-mcp = { path = "crates/dsurf-mcp" }
+dsurf-import = { path = "crates/dsurf-import" }
+
+# Exact pin: CEF/Chromium upgrades are deliberate (PLAN.md: 7-day security SLA).
+cef = { version = "=158.0.0", default-features = false, features = ["sandbox"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

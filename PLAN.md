@@ -1,6 +1,22 @@
 # dsurf: plan v3
 
-_Revised 2026-11-30, based on the research report `reports/dsurf browser landscape.md` (notes in `research_notes/dsurf browser landscape/`). Supersedes v2._
+_Revised 2026-11-30, based on the research report `reports/dsurf browser landscape.md` (notes in `research_notes/dsurf browser landscape/`). Supersedes v2. Status updated 2026-12-01._
+
+## Status (2026-12-01)
+
+| Phase | State | Evidence |
+|---|---|---|
+| 0 Groundwork | **Done** | workspace, `Engine` trait + mock, CI |
+| 1 Engine gates | **Done: all gates pass** | Windows sandbox on (renderers Untrusted); discard keeps history (emulated); in-process DevTools, no port. `docs/spikes/2026-12-01-phase1-cef-engine.md` |
+| 2 Lean core | **Mostly done** | Shields (network + cosmetic + param stripping + De-AMP), list updater, RAM governor with page probe, session restore, feature cuts, benchmark (0.64× Chrome cold start, 0.33× on an ad-heavy page). `docs/spikes/2026-12-01-phase2-lean-core.md` |
+| 3 Zen UI | **Zen parity pass done** (`docs/zen-parity.md`, from REA analysis of the installed Zen) — floating URL bar/palette, Glance (Alt+click), folders, pinned reset, tab rename, space routing, media controls, zap, downloads, frameless window, compact hover; | Alloy-style windows (decision §9.3): own sidebar (vertical tabs, essentials, workspaces, pinned, split view up to 4, compact mode, `Ctrl+K` palette, find, zoom, drag & drop), Shields panel with per-site modes (persisted), scriptlets + cookie-banner rejection, popups → tabs, keyboard map. Selftest drives the sidebar in Chromium. `docs/spikes/2026-12-01-phase3-5-ui-agent-mcp.md` |
+| 4 Agent core + safety | **Done (browser layer)** | VS Code-style agent panel docked right (chat, Ask/Agent, inline approvals, steps, stop); trusted click/type with hit test; site sets, high-risk approvals, password-blind, taint-lite, untrusted wrapping; **injection suite 50/50 blocked against an obedient model** (`dsurf-agent::evals`); API key in Windows Credential Manager. Live-model 30-task eval needs a key (not run) |
+| 5 Agent product + MCP | **Done** | MCP bridge + doorbell with client-program identity and "always allow"; background/parallel tasks in the agent profile with an **Inbox**; **scheduler** (hourly/daily/weekly); **action cache** (replay with zero model calls, self-heals). MCP client: outside servers' tools offered to the agent, each call approved |
+| 6 Linux | **Packaged** | Same code as Windows; `cargo xtask package` (tar.gz) and `cargo xtask deb` (.deb built with ar/tar) |
+| RAM | **Targets met** | 1 tab ≈0.9× Chrome (sidebar included); ad-heavy page ≈0.56×; **10 tabs 944 MB vs Chrome 1792 / Edge 1406 (0.53× / 0.67×)**, 385 MB when the governor reacts to memory pressure |
+| 7 Fork review | Not due | Triggers re-checked in the Phase 3–5 spike: none fired |
+
+Fork triggers #1 and #2: **not triggered.**
 
 ## 1. Product
 
@@ -248,11 +264,19 @@ evals/             live write-heavy tasks, injection cases
 | **6 Linux** (4–6 wk) | Wayland/X11, packaging, Unix socket + uid check + doorbell | Same RAM and eval gates; no agent multi-tab crash bugs |
 | **7 Fork review** | Check the five triggers against data | "Stay on CEF" recorded, or the fork starts with CI funded, a second maintainer and an ungoogled-chromium base |
 
-## 9. Open questions to answer with code in month 1
-1. Does cef-rs's bootstrap path give a **sandboxed** Windows build?
-2. Does close-and-recreate discarding **keep history** well enough? Or does Chrome-style CEF expose Memory Saver (`chrome://discards`)?
+## 9. Open questions
 
-If either answer is no, the fork decision moves to Phase 1, and the first real expense is a CI build machine.
+Answered with code (2026-12-01):
+1. **Sandboxed Windows build via cef-rs bootstrap: yes.**
+2. **Discard keeps history: yes, emulated** (dsurf-managed history; per-entry scroll/form state lost).
+
+Decided (2026-12-01):
+3. **Alloy style for dsurf's own UI.** CEF allows one Chrome-style
+   BrowserView per window, so Chrome style rules out split view and
+   background tabs. dsurf uses Alloy-style views (many per window). Chrome
+   extensions are therefore unavailable; Shields covers ad blocking, and
+   extension support stays fork trigger #3. `--chrome-ui` keeps the old
+   Chrome-style shell for comparison.
 
 ## 10. Risks
 | Risk | Mitigation |
@@ -266,6 +290,14 @@ If either answer is no, the fork decision moves to Phase 1, and the first real e
 | Licensing | Clean-room only; no GPL/AGPL code; filter lists downloaded at runtime |
 
 ## 11. Next actions
-1. Phase 0: `git init`, workspace, `Engine` trait + mock, CI.
-2. Install the Windows toolchain: rustup MSVC and VS 2022 Build Tools (alternatively, cross-build with cargo-xwin + Clang 19 from WSL).
-3. Phase 1 spikes: sandbox check, discard and history test, no-port accessibility snapshot, blank-tab RAM baseline against Chrome.
+0. Done since: agent panel, inbox/background/scheduler/action cache, injection suite, keychain, doorbell identity, history + address-bar suggestions, welcome card, .deb.
+1. ~~uBO core scriptlets~~ done: uBO's resource modules are downloaded at runtime and converted inside dsurf's UI origin (126 scriptlets; ~61 KB of scriptlets for a YouTube watch page); scriptlets run before page scripts via `Page.addScriptToEvaluateOnNewDocument`. Still to verify against live YouTube ads in daily use.
+2. Agent: 30-task live eval (needs an API key); vault fill. Critic done: Claude Haiku 5.5 reviews each click/type/navigate from goal + action metadata only; a veto asks the user, 3 vetoes stop the task.
+3. Phase 5: MCP client; Authenticode signer check for "always allow" (path-based today).
+4. Generic cosmetic filtering (class/id discovery), HTTPS-upgrade, debouncing.
+5. Replayed-page (WPR) benchmark + CI gate; 30-tab run; run the CEF CI job on GitHub (needs a remote).
+7. ~~Zen leftovers~~ done: split grid, live folders, space swipe, share (e-mail/copy), cross-window space sync.
+8. Done since: password-blind vault fill (`fill_login`; Credential Manager / Secret Service, file fallback), outside MCP tools for the agent (`mcp-servers.json`, every call approved), Linux Secret Service for the API key, YouTube verified (`--probe-url`: `adPlacements` stripped with Shields on, present with Shields off).
+9. dcode-ai integration (2026-12-01): CDP stream over the control socket (`cdp.attach`/`cdp.send`, events, page-level allowlist), `dsurf-mcp --relay` (WSL → Windows), `running.json` discovery, panel tokens, ACP client (`acp.rs`) so the panel runs on dcode-ai; dcode-ai's browser tool has a dsurf backend. Verified: selftest step 9c (fake ACP agent), dcode-ai e2e tests against a real dsurf (Linux, and WSL dcode-ai → Windows dsurf).
+10. Left: live 30-task eval (needs an API key), WPR replay benchmark, CEF CI job on GitHub (no remote configured).
+6. Secret Service (Linux) for the API key; Windows already uses Credential Manager.

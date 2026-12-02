@@ -1,0 +1,54 @@
+[package]
+name = "dsurf"
+description = "The dsurf browser (CEF shell). On Windows this builds dsurf.dll, launched by CEF's sandboxed bootstrap.exe renamed to dsurf.exe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "dsurf"
+path = "src/main.rs"
+
+[dependencies]
+cef.workspace = true
+dsurf-branding.workspace = true
+dsurf-engine.workspace = true
+dsurf-engine-cef.workspace = true
+dsurf-shields.workspace = true
+dsurf-tabs.workspace = true
+dsurf-agent.workspace = true
+dsurf-llm.workspace = true
+dsurf-mcp.workspace = true
+dsurf-import.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+url = "2"
+interprocess = "2"
+getrandom = "0.4"
+ureq = "3"
+arboard = { version = "3", default-features = false }
+serde_json.workspace = true
+serde.workspace = true
+
+[lints.rust]
+# RunWinMain needs #[unsafe(no_mangle)]; the cef wrap_* macros expand to
+# code this crate does not control.
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Share sheet (DataTransferManager).
+windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

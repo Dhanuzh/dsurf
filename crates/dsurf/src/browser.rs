@@ -1,0 +1,3683 @@
+//! Interactive browser: dsurf's Zen-style UI driving the engine.
+//!
+//! Data flow (all on the CEF UI thread):
+//!
+//! ```text
+//! sidebar page ──fetch(api)──▶ IO thread ──post_task──▶ queue ─┐
+//! engine events ─────────────────────────────sink────▶ queue ─┤
+//!                                                             ▼
+//!                       pump(): Model (dsurf-tabs) ─▶ engine calls
+//!                                 └─▶ state JSON ─▶ sidebar (ui_execute)
+//! ```
+//!
+//! The engine's event sink can fire from inside an engine call, so it only
+//! queues; [`pump`] runs as a posted task with nothing else borrowed.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cef::*;
+use dsurf_engine::{
+    Engine, EngineEvent, HistoryEntry, Lifecycle, ProfileId, TabId, TabOptions, WindowId,
+};
+use dsurf_engine_cef::CefEngine;
+use dsurf_tabs::model::Model;
+use dsurf_tabs::omnibox;
+use serde_json::{Value, json};
+
+use crate::agent_host::Op;
+use crate::{ENGINE, log};
+
+mod import;
+mod panels;
+mod stores;
+mod work;
+mod extras;
+mod hub;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+
+/// Default sidebar width in DIP (Settings › Look and feel changes it).
+pub const SIDEBAR_WIDTH: i32 = 264;
+
+/// Current sidebar width from the settings.
+fn sidebar_width() -> i32 {
+    crate::prefs::with(|p| i32::try_from(p.sidebar_width).unwrap_or(SIDEBAR_WIDTH))
+}
+
+/// Search URL template from the settings.
+fn search_template() -> String {
+    crate::prefs::with(crate::prefs::Prefs::search_template)
+}
+/// Width of the agent panel docked on the right.
+/// Agent panel width (Settings, or dragged by its edge).
+fn agent_width() -> i32 {
+    crate::prefs::with(|p| i32::try_from(p.agent_width).unwrap_or(380))
+}
+/// Compact mode: width of the edge strip that reveals the sidebar on hover.
+const EDGE_WIDTH: i32 = 12;
+
+/// Most recently closed tabs kept for Ctrl+Shift+T.
+const MAX_CLOSED: usize = 25;
+
+/// Open Glance previews (any window); the Escape shortcut only exists
+/// while one is open, so pages keep Escape otherwise.
+static GLANCES_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Workspace theme accents (cycled by "Change workspace theme").
+const THEMES: &[&str] = &[
+    "#7c6cf0", "#ef6f6c", "#3fb68b", "#f2a541", "#4aa3df", "#d66bd1", "#e8590c", "#20c997",
+    "#868e96",
+];
+
+/// Element picker injected by "Zap". Hover highlights, click hides the
+/// element and reports a CSS selector through a `_dsurf_zap` popup (which the
+/// engine turns into a page message), Escape cancels.
+const ZAP_SCRIPT: &str = r#"(() => {
+  if (window.__dsurfZap) return; window.__dsurfZap = true;
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #ef6f6c;background:rgba(239,111,108,.15);border-radius:4px;transition:all .05s';
+  document.documentElement.appendChild(box);
+  const esc = s => (window.CSS && CSS.escape) ? CSS.escape(s) : s;
+  const sel = el => {
+    if (el.id && !/\d{3,}/.test(el.id)) return '#' + esc(el.id);
+    const parts = [];
+    for (let e = el; e && e.nodeType === 1 && parts.length < 5; e = e.parentElement) {
+      let p = e.localName;
+      const cls = [...e.classList].filter(c => !/\d{3,}|:/.test(c)).slice(0, 2);
+      if (cls.length) p += '.' + cls.map(esc).join('.');
+      else if (e.parentElement) { const sib = [...e.parentElement.children].filter(c => c.localName === e.localName); if (sib.length > 1) p += ':nth-of-type(' + (sib.indexOf(e) + 1) + ')'; }
+      parts.unshift(p);
+      if (e.id) { parts[0] = '#' + esc(e.id); break; }
+    }
+    return parts.join(' > ');
+  };
+  let cur = null;
+  const move = e => { cur = e.target; const r = cur.getBoundingClientRect(); Object.assign(box.style, {left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px'}); };
+  const done = () => { removeEventListener('mousemove', move, true); removeEventListener('click', click, true); removeEventListener('keydown', key, true); box.remove(); window.__dsurfZap = false; };
+  const click = e => { e.preventDefault(); e.stopImmediatePropagation(); if (!cur) return; const s = sel(cur); cur.style.setProperty('display', 'none', 'important'); done(); window.open('https://zap.dsurf.invalid/#' + encodeURIComponent(s), '_dsurf_zap'); };
+  const key = e => { if (e.key === 'Escape') { e.preventDefault(); done(); } };
+  addEventListener('mousemove', move, true); addEventListener('click', click, true); addEventListener('keydown', key, true);
+})()"#;
+
+/// Zoom step (Chromium zoom level units; 1.0 ≈ +20%).
+const ZOOM_STEP: f64 = 0.5;
+
+/// A recurring background task (Phase 5 scheduler).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Schedule {
+    id: u64,
+    goal: String,
+    url: String,
+    every_minutes: u64,
+    /// Unix seconds of the next run.
+    next_at: u64,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn human_every(min: u64) -> String {
+    match min {
+        m if m % 1440 == 0 => format!("{} day(s)", m / 1440),
+        m if m % 60 == 0 => format!("{} hour(s)", m / 60),
+        m => format!("{m} minutes"),
+    }
+}
+
+/// Persist browsing history (session-save cadence).
+pub fn save_history() {
+    BROWSER.with(|b| {
+        if let Ok(mut b) = b.try_borrow_mut()
+            && let Some(b) = b.as_mut()
+        {
+            b.save_history();
+        }
+    });
+}
+
+/// Run due scheduled tasks (periodic tick from the shell).
+pub fn tick_schedules() {
+    ENGINE.with(|e| {
+        let Ok(mut e) = e.try_borrow_mut() else {
+            return;
+        };
+        let Some(engine) = e.as_mut() else { return };
+        BROWSER.with(|b| {
+            let Ok(mut b) = b.try_borrow_mut() else {
+                return;
+            };
+            if let Some(browser) = b.as_mut() {
+                browser.run_due_schedules(engine);
+                browser.refresh_feeds(false);
+                browser.archive_idle_tabs(engine);
+                browser.hub_tick(engine);
+            }
+        });
+    });
+}
+
+/// A background agent task (Phase 5): runs in the isolated agent profile
+/// window while the user keeps browsing; results land in the Inbox.
+struct BgTask {
+    id: u64,
+    goal: String,
+    origin: WindowId,
+    tab: TabId,
+    status: &'static str,
+    answer: String,
+    steps: Vec<String>,
+    unread: bool,
+    cancel: Arc<AtomicBool>,
+    approval: Option<(String, Sender<bool>)>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Download {
+    id: u32,
+    name: String,
+    path: String,
+    received: i64,
+    total: i64,
+    state: String,
+}
+
+#[derive(Default)]
+struct Meta {
+    loading: bool,
+    favicon: String,
+    /// Last time the tab was on screen (Unix secs; tab auto-archive).
+    last_seen: u64,
+}
+
+struct ClosedTab {
+    window: WindowId,
+    history: Vec<HistoryEntry>,
+    index: usize,
+}
+
+pub struct Browser {
+    profile: ProfileId,
+    windows: BTreeMap<WindowId, Model>,
+    meta: HashMap<TabId, Meta>,
+    closed: Vec<ClosedTab>,
+    shields: Option<Arc<dsurf_shields::Shields>>,
+    shields_sites: PathBuf,
+    /// Windows whose sidebar is shown temporarily in compact mode.
+    peeking: HashSet<WindowId>,
+    /// Windows whose UI needs a state push.
+    dirty: HashSet<WindowId>,
+    /// Agent settings file (model key).
+    agent_settings: PathBuf,
+    agent_has_key: bool,
+    /// The panel runs on dcode-ai (ACP).
+    agent_dcode: bool,
+    /// Running agent task per window → its cancel flag.
+    agents: HashMap<WindowId, Arc<AtomicBool>>,
+    /// Pending approval per window.
+    approvals: HashMap<WindowId, Sender<bool>>,
+    /// DevTools calls made for the agent → reply channel.
+    cdp_waiters: HashMap<dsurf_engine::CallId, Sender<Result<Value, String>>>,
+    /// DevTools event subscribers per tab (control-socket CDP streams).
+    cdp_subs: HashMap<TabId, Vec<CdpSink>>,
+    /// Window of MCP clients (isolated agent profile), created on demand.
+    mcp_window: Option<WindowId>,
+    /// MCP clients the user let in during this run.
+    mcp_allowed: HashSet<String>,
+    /// "Always allow": client name + executable path, persisted.
+    mcp_always: HashSet<String>,
+    mcp_always_path: PathBuf,
+    /// uBO resource chunks being received from the converter.
+    ubo_chunks: Vec<String>,
+    /// Pending doorbell: (client, answer channel).
+    doorbell: Option<(String, Sender<bool>)>,
+    /// Open Glance preview per window.
+    glances: HashMap<WindowId, TabId>,
+    /// Tab → the tab whose link opened it (Back on its first page closes it
+    /// and returns to the opener, like Zen).
+    openers: HashMap<TabId, TabId>,
+    /// Zapped-element store.
+    zap_path: PathBuf,
+    /// Last floating-bar open request per window (replayed when the bar's
+    /// page finishes loading on first use).
+    float_pending: HashMap<WindowId, (String, String)>,
+    /// Live-folder items: folder id → (items, fetched at).
+    live_items: HashMap<u32, (Vec<(String, String)>, u64)>,
+    /// Tabs currently shown in a split grid, per window.
+    grid_tabs: HashMap<WindowId, Vec<TabId>>,
+    /// Recent downloads, newest first.
+    downloads: Vec<Download>,
+    /// Background agent tasks, newest first.
+    tasks: Vec<BgTask>,
+    next_task: u64,
+    schedules: Vec<Schedule>,
+    schedules_path: PathBuf,
+    /// History and bookmarks of each profile.
+    stores: stores::Stores,
+    /// Work runs of each profile (loaded on first use).
+    works: HashMap<String, work::Works>,
+    /// Last bookmarks-bar content sent to each window ("" = hidden).
+    topbar_sig: HashMap<WindowId, String>,
+    /// Windows whose bookmarks bar is hovered open.
+    topbar_open: HashSet<WindowId>,
+    /// Items the bar page last reported drawing (selftest).
+    topbar_rendered: HashMap<WindowId, usize>,
+    /// Work shown in each window's Work page.
+    work_current: HashMap<WindowId, u64>,
+    /// Background task → (profile, Work) for Work helpers.
+    work_helpers: HashMap<u64, (String, u64)>,
+    /// First-run welcome card: shown until dismissed (flag file).
+    welcome_flag: Option<PathBuf>,
+    /// Space routing: site → workspace name (new tabs for that site open in
+    /// that workspace). Saved next to the session.
+    routes: Vec<(String, String)>,
+    routes_path: PathBuf,
+    /// Tabs found playing media when they were hidden (media card).
+    playing: HashSet<TabId>,
+    /// Media probes in flight: DevTools call → tab.
+    media_calls: HashMap<dsurf_engine::CallId, TabId>,
+    /// Private windows (ephemeral profile, no history or session).
+    private_windows: HashSet<WindowId>,
+    private_profile: Option<ProfileId>,
+    /// What is in front (time tracking) and the running focus round.
+    time_now: hub::TimeNow,
+    /// Tasks when there is no profile directory (selftest).
+    tasks_mem: HashMap<String, Vec<hub::Task>>,
+    focus: Option<hub::Focus>,
+    /// Pane the Notes & Focus panel should open on.
+    hub_pane: String,
+    /// Auto picture-in-picture: probes in flight, and tabs whose video
+    /// went into PiP.
+    pip_calls: HashMap<dsurf_engine::CallId, TabId>,
+    pip_tabs: HashSet<TabId>,
+    /// MCP tabs opened, answered when their first load ends.
+    mcp_wait_load: HashMap<TabId, (Sender<Result<TabId, String>>, u64)>,
+    /// MCP tab opens waiting for the new agent window's UI.
+    mcp_pending: Vec<(String, Sender<Result<TabId, String>>)>,
+    /// Create the agent window visible (an MCP client asked for it).
+    mcp_open_visible: bool,
+    /// Reader view requests in flight: call → window.
+    reader_calls: HashMap<dsurf_engine::CallId, WindowId>,
+    /// "Save page as" in flight: call → (window, page title).
+    save_page_calls: HashMap<dsurf_engine::CallId, (WindowId, String)>,
+    /// Page screenshots in flight: call → (window, page title).
+    screenshot_calls: HashMap<dsurf_engine::CallId, (WindowId, String)>,
+    /// Generic-cosmetic class/id collection calls → (tab, page URL).
+    cosmetic_calls: HashMap<dsurf_engine::CallId, (TabId, String)>,
+    /// Loaded extra profiles (cookie jars) by id; spaces pick one.
+    profile_ids: HashMap<String, ProfileId>,
+    /// Settings pane to open on the next settings push.
+    panel_pane: String,
+    /// The onboarding page was shown in this run.
+    welcome_shown: bool,
+}
+
+/// Collects the page's classes and ids (bounded) for generic hiding rules.
+const COLLECT_CLASSES_IDS: &str = "(() => { const c = new Set(), i = new Set(); \
+for (const e of document.querySelectorAll('[class],[id]')) { \
+if (e.id) i.add(e.id); for (const k of e.classList) c.add(k); \
+if (c.size > 4000 || i.size > 4000) break; } \
+return JSON.stringify([[...c], [...i]]); })()";
+
+enum Input {
+    Event(EngineEvent),
+    Command(WindowId, String),
+    Op(Op),
+}
+
+thread_local! {
+    static BROWSER: RefCell<Option<Browser>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
+    static PUMP_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static UI_READY: RefCell<HashMap<WindowId, u32>> = RefCell::new(HashMap::new());
+    static FLOAT_READY: RefCell<HashMap<WindowId, u32>> = RefCell::new(HashMap::new());
+    /// Panel pages (settings, library, boost, welcome) that finished loading.
+    static PANEL_READY: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
+}
+
+/// Files of the sidebar page.
+pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let (bytes, mime): (&[u8], &str) = match path {
+        "index.html" => (include_bytes!("../ui/index.html"), "text/html"),
+        "app.js" => (include_bytes!("../ui/app.js"), "text/javascript"),
+        "app.css" => (include_bytes!("../ui/app.css"), "text/css"),
+        "float.html" => (include_bytes!("../ui/float.html"), "text/html"),
+        "float.js" => (include_bytes!("../ui/float.js"), "text/javascript"),
+        "float.css" => (include_bytes!("../ui/float.css"), "text/css"),
+        "agent.html" => (include_bytes!("../ui/agent.html"), "text/html"),
+        "agent.js" => (include_bytes!("../ui/agent.js"), "text/javascript"),
+        "agent.css" => (include_bytes!("../ui/agent.css"), "text/css"),
+        "theme.css" => (include_bytes!("../ui/theme.css"), "text/css"),
+        "theme.js" => (include_bytes!("../ui/theme.js"), "text/javascript"),
+        "md.js" => (include_bytes!("../ui/md.js"), "text/javascript"),
+        "when.js" => (include_bytes!("../ui/when.js"), "text/javascript"),
+        "icons.js" => (include_bytes!("../ui/icons.js"), "text/javascript"),
+        "inter.woff2" => (include_bytes!("../ui/inter.woff2"), "font/woff2"),
+        "settings.html" => (include_bytes!("../ui/settings.html"), "text/html"),
+        "settings.css" => (include_bytes!("../ui/settings.css"), "text/css"),
+        "settings.js" => (include_bytes!("../ui/settings.js"), "text/javascript"),
+        "panels.css" => (include_bytes!("../ui/panels.css"), "text/css"),
+        "library.html" => (include_bytes!("../ui/library.html"), "text/html"),
+        "library.js" => (include_bytes!("../ui/library.js"), "text/javascript"),
+        "boost.html" => (include_bytes!("../ui/boost.html"), "text/html"),
+        "boost.js" => (include_bytes!("../ui/boost.js"), "text/javascript"),
+        "welcome.html" => (include_bytes!("../ui/welcome.html"), "text/html"),
+        "welcome.js" => (include_bytes!("../ui/welcome.js"), "text/javascript"),
+        "work.html" => (include_bytes!("../ui/work.html"), "text/html"),
+        "hub.html" => (include_bytes!("../ui/hub.html"), "text/html"),
+        "hub.js" => (include_bytes!("../ui/hub.js"), "text/javascript"),
+        "start.html" => (include_bytes!("../ui/start.html"), "text/html"),
+        "start.js" => (include_bytes!("../ui/start.js"), "text/javascript"),
+        "bookmarks.html" => (include_bytes!("../ui/bookmarks.html"), "text/html"),
+        "bookmarks.js" => (include_bytes!("../ui/bookmarks.js"), "text/javascript"),
+        "bookmarks.css" => (include_bytes!("../ui/bookmarks.css"), "text/css"),
+        "work.js" => (include_bytes!("../ui/work.js"), "text/javascript"),
+        "work.css" => (include_bytes!("../ui/work.css"), "text/css"),
+        "ubo-assemble.js" => (include_bytes!("../ui/ubo-assemble.js"), "text/javascript"),
+        // uBO scriptlet modules downloaded into the profile (see updater).
+        p if p.starts_with("ubo/") => {
+            let name = &p[4..];
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                || name.starts_with('.')
+            {
+                return None;
+            }
+            let body = std::fs::read(UBO_DIR.get()?.join(name)).ok()?;
+            return Some((body, "text/javascript"));
+        }
+        // Helpers uBO's modules import from one level up ("../x.js"),
+        // which resolves to the origin root.
+        p if !p.contains('/')
+            && p.ends_with(".js")
+            && UBO_DIR
+                .get()
+                .is_some_and(|d| d.join("_up").join(p).is_file()) =>
+        {
+            if !p
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            {
+                return None;
+            }
+            let body = std::fs::read(UBO_DIR.get()?.join("_up").join(p)).ok()?;
+            return Some((body, "text/javascript"));
+        }
+        // User CSS mods (Zen-style): <profile>/chrome/dsurf.css.
+        // Enabled mods from Settings, then the user's own file.
+        "mods.css" => {
+            let mut css = crate::prefs::with(crate::prefs::Prefs::mods_css).into_bytes();
+            css.extend(
+                MODS_PATH
+                    .get()
+                    .and_then(|p| std::fs::read(p).ok())
+                    .unwrap_or_default(),
+            );
+            return Some((css, "text/css"));
+        }
+        _ => return None,
+    };
+    Some((bytes.to_vec(), mime))
+}
+
+/// Icon for a new space: guessed from its name, else one of a rotation.
+fn space_icon_for(name: &str, n: usize) -> String {
+    const GUESS: &[(&[&str], &str)] = &[
+        (&["work", "job", "office", "meet"], "briefcase"),
+        (&["dev", "code", "git", "program"], "code"),
+        (&["study", "school", "learn", "uni", "course"], "graduation-cap"),
+        (&["game", "fun", "play"], "game-controller"),
+        (&["music", "song"], "music-notes"),
+        (&["shop", "buy"], "shopping-bag"),
+        (&["news", "read"], "newspaper"),
+        (&["home", "personal", "life", "me"], "house"),
+        (&["research", "science", "lab"], "flask"),
+        (&["ai", "agent", "bot"], "robot"),
+        (&["travel", "trip"], "airplane"),
+        (&["money", "finance", "bank"], "bank"),
+        (&["social", "chat", "friends"], "chats"),
+        (&["video", "movie", "film", "watch"], "film-strip"),
+    ];
+    const ROTATE: &[&str] = &["planet", "leaf", "lightning", "coffee", "diamond", "compass", "heart", "star"];
+    let l = name.to_lowercase();
+    let pick = GUESS
+        .iter()
+        .find(|(words, _)| words.iter().any(|w| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w)))
+        .map_or(ROTATE[n % ROTATE.len()], |(_, i)| i);
+    format!("ph:{pick}")
+}
+
+/// Hand a URL (mailto:) to the operating system.
+pub(crate) fn open_external(url: &str) {
+    if !url.starts_with("mailto:") {
+        return;
+    }
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        log(&format!("dsurf: cannot open mail client: {e}"));
+    }
+}
+
+/// Open a folder in the system file manager.
+pub(crate) fn open_folder(dir: &std::path::Path) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(dir).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(dir).spawn();
+    if let Err(e) = r {
+        log(&format!("dsurf: cannot open file manager: {e}"));
+    }
+}
+
+/// Reveal a downloaded file in the system file manager.
+fn show_in_folder(path: &str) {
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return;
+    }
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", p.display()))
+        .spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open")
+        .arg(p.parent().unwrap_or(p))
+        .spawn();
+    if let Err(e) = r {
+        log(&format!("dsurf: cannot open file manager: {e}"));
+    }
+}
+
+/// Directory holding downloaded uBO scriptlet modules.
+pub static UBO_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Set when new uBO modules are on disk and need converting.
+pub static UBO_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Run the uBO scriptlet converter in a UI page if new modules arrived.
+pub fn maybe_assemble_ubo() {
+    if !UBO_PENDING.load(Ordering::SeqCst) {
+        return;
+    }
+    ENGINE.with(|e| {
+        let Ok(e) = e.try_borrow() else { return };
+        let Some(engine) = e.as_ref() else { return };
+        BROWSER.with(|b| {
+            let Ok(b) = b.try_borrow() else { return };
+            if let Some(w) = b.as_ref().and_then(Browser::main_window) {
+                                UBO_PENDING.store(false, Ordering::SeqCst);
+                log("dsurf shields: converting uBO scriptlets");
+                engine.ui_execute(
+                    w,
+                    &format!(
+                        "import('https://dsurf.ui/ubo-assemble.js?w={}').catch(e => fetch('https://dsurf.ui/api?w={}&c=' + encodeURIComponent(JSON.stringify({{cmd: 'ubo_chunk', i: 0, n: 0, error: String(e)}}))))",
+                        w.0, w.0
+                    ),
+                );
+            }
+        });
+    });
+}
+
+/// Path of the user's CSS mods for the dsurf UI.
+pub static MODS_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keyboard shortcuts → command names (see `dsurf_tabs::omnibox`).
+pub fn accelerator(press: dsurf_engine_cef::KeyPress) -> Option<String> {
+    if press.key_code == 0x1B
+        && !(press.ctrl || press.shift || press.alt || press.meta)
+        && GLANCES_OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0
+    {
+        return Some("escape".to_owned());
+    }
+    let default = omnibox::accelerator(
+        press.key_code,
+        omnibox::Mods {
+            ctrl: press.ctrl,
+            shift: press.shift,
+            alt: press.alt,
+            meta: press.meta,
+        },
+    );
+    // The user's rebinding (Settings › Keyboard shortcuts) wins.
+    match crate::prefs::combo(press.key_code, press.ctrl || press.meta, press.shift, press.alt) {
+        Some(combo) => crate::prefs::shortcut_for(&combo, default),
+        None => default.map(str::to_owned),
+    }
+}
+
+/// Install the browser state. Call once the engine exists.
+pub fn install(browser: Browser) {
+    BROWSER.with(|b| *b.borrow_mut() = Some(browser));
+}
+
+/// Take the browser state out (selftest teardown).
+pub fn uninstall() -> Option<Browser> {
+    BROWSER.with(|b| b.borrow_mut().take())
+}
+
+/// History matches for `q` (selftest).
+pub fn history_search(q: &str) -> Vec<String> {
+    BROWSER.with(|b| {
+        b.borrow_mut()
+            .as_mut()
+            .map(|b| {
+                b.stores
+                    .get("")
+                    .history
+                    .search(q, now_secs(), 10)
+                    .into_iter()
+                    .map(|v| v.url)
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// History URLs of profile `profile` matching `q` (selftest).
+pub fn history_in(profile: &str, q: &str) -> Vec<String> {
+    BROWSER.with(|b| {
+        b.borrow_mut()
+            .as_mut()
+            .map(|b| b.stores.get(profile).history.search(q, now_secs(), 20).into_iter().map(|v| v.url).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Every bookmarked URL of profile `profile` (selftest).
+pub fn bookmark_urls(profile: &str) -> Vec<String> {
+    fn walk(n: &[dsurf_tabs::bookmarks::Node], out: &mut Vec<String>) {
+        for x in n {
+            if let Some(u) = &x.url {
+                out.push(u.clone());
+            }
+            walk(&x.children, out);
+        }
+    }
+    BROWSER.with(|b| {
+        let mut out = Vec::new();
+        if let Some(b) = b.borrow_mut().as_mut() {
+            walk(&b.stores.get(profile).bookmarks.roots, &mut out);
+        }
+        out
+    })
+}
+
+/// Pretend `tab` was last on screen `secs_ago` (selftest).
+pub fn age_tab(tab: TabId, secs_ago: u64) {
+    BROWSER.with(|b| {
+        if let Some(b) = b.borrow_mut().as_mut() {
+            extras::age_tab(b, tab, secs_ago);
+        }
+    });
+}
+
+/// Run the idle-tab archiver now (selftest).
+pub fn archive_now() {
+    ENGINE.with(|e| {
+        let mut e = e.borrow_mut();
+        let Some(engine) = e.as_mut() else { return };
+        BROWSER.with(|b| {
+            if let Some(b) = b.borrow_mut().as_mut() {
+                b.archive_idle_tabs(engine);
+            }
+        });
+    });
+}
+
+/// Whether `window` is a private window (selftest).
+pub fn is_private(window: WindowId) -> bool {
+    BROWSER.with(|b| b.borrow().as_ref().is_some_and(|b| b.private_windows.contains(&window)))
+}
+
+/// Open tasks of profile `key` as (text, due) (selftest).
+pub fn task_list(key: &str) -> Vec<(String, u64, bool)> {
+    BROWSER.with(|b| b.borrow().as_ref().map(|b| b.load_tasks(key).into_iter().map(|t| (t.text, t.due, t.done)).collect()).unwrap_or_default())
+}
+
+/// Tabs of `window` (selftest).
+pub fn window_tabs(window: WindowId) -> Vec<TabId> {
+    BROWSER.with(|b| b.borrow().as_ref().and_then(|b| b.windows.get(&window).map(Model::all_tabs)).unwrap_or_default())
+}
+
+/// Windows dsurf manages (selftest).
+pub fn window_ids() -> Vec<WindowId> {
+    BROWSER.with(|b| b.borrow().as_ref().map(|b| b.windows.keys().copied().collect()).unwrap_or_default())
+}
+
+/// Items the bookmarks bar of `window` reported drawing (selftest).
+pub fn topbar_rendered(window: WindowId) -> usize {
+    BROWSER.with(|b| b.borrow().as_ref().and_then(|b| b.topbar_rendered.get(&window).copied()).unwrap_or(0))
+}
+
+/// Browsers found for import (selftest).
+pub fn import_sources() -> Value {
+    import::scan()
+}
+
+/// Status and nodes of the newest Work (selftest).
+/// (kind, status, text) of a Work node (selftest).
+pub type WorkNode = (String, String, String);
+
+pub fn work_latest() -> Option<(String, Vec<WorkNode>)> {
+    BROWSER.with(|b| {
+        let mut b = b.borrow_mut();
+        let b = b.as_mut()?;
+        work::latest(b).map(|(s, nodes)| (s, nodes.into_iter().map(|n| (n.kind, n.status, n.text)).collect()))
+    })
+}
+
+/// QR code SVG for the share sheet (selftest).
+pub fn qr_svg(text: &str) -> Option<String> {
+    import::qr_svg(text)
+}
+
+/// Items fetched for all live folders (selftest).
+pub fn live_item_urls() -> Vec<String> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .map(|b| {
+                b.live_items
+                    .values()
+                    .flat_map(|(i, _)| i.iter().map(|(_, u)| u.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub fn task_status(id: u64) -> Option<String> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()?
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.status.to_owned())
+    })
+}
+
+pub fn task_answer(id: u64) -> Option<String> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()?
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.answer.clone())
+    })
+}
+
+pub fn float_ready_count(window: WindowId) -> u32 {
+    FLOAT_READY.with(|r| r.borrow().get(&window).copied().unwrap_or(0))
+}
+
+pub fn glance_tab(window: WindowId) -> Option<TabId> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .and_then(|b| b.glances.get(&window).copied())
+    })
+}
+
+/// Pending doorbell identity: "client\nexecutable" (selftest).
+pub fn doorbell_identity() -> Option<String> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()?
+            .doorbell
+            .as_ref()
+            .map(|(i, _)| i.clone())
+    })
+}
+
+/// Receives one tab's DevTools events: (tab, method, params).
+type CdpSink = Sender<(TabId, String, Value)>;
+
+/// The approval question a background task is waiting on.
+pub fn task_approval(id: u64) -> Option<String> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()?
+            .tasks
+            .iter()
+            .find(|t| t.id == id)?
+            .approval
+            .as_ref()
+            .map(|(why, _)| why.clone())
+    })
+}
+
+pub fn any_approval_pending() -> bool {
+    BROWSER.with(|b| b.borrow().as_ref().is_some_and(|b| !b.approvals.is_empty()))
+}
+
+pub fn doorbell_pending() -> bool {
+    BROWSER.with(|b| b.borrow().as_ref().is_some_and(|b| b.doorbell.is_some()))
+}
+
+pub fn agent_running(window: WindowId) -> bool {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .is_some_and(|b| b.agents.contains_key(&window))
+    })
+}
+
+pub fn awaiting_approval(window: WindowId) -> bool {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .is_some_and(|b| b.approvals.contains_key(&window))
+    })
+}
+
+/// Number of times a window's sidebar page reported `ready`.
+/// How often panel page `name` (e.g. "settings") reported ready.
+pub fn panel_ready_count(name: &str) -> u32 {
+    PANEL_READY.with(|r| r.borrow().get(name).copied().unwrap_or(0))
+}
+
+pub fn ui_ready_count(window: WindowId) -> u32 {
+    UI_READY.with(|r| r.borrow().get(&window).copied().unwrap_or(0))
+}
+
+/// Models of every window (for session saving).
+pub fn models() -> Option<Vec<Model>> {
+    BROWSER.with(|b| {
+        b.borrow().as_ref().map(|b| {
+            b.windows
+                .iter()
+                .filter(|(w, _)| Some(**w) != b.mcp_window && !b.private_windows.contains(*w))
+                .map(|(_, m)| m.clone())
+                .collect()
+        })
+    })
+}
+
+/// Engine event sink hook: queue and schedule a pump.
+pub fn on_event(event: &EngineEvent) {
+    QUEUE.with(|q| q.borrow_mut().push(Input::Event(event.clone())));
+    schedule_pump();
+}
+
+/// Agent worker request (already on the UI thread).
+pub fn on_op(op: Op) {
+    QUEUE.with(|q| q.borrow_mut().push(Input::Op(op)));
+    schedule_pump();
+}
+
+/// UI command (any thread): hop to the UI thread.
+pub fn on_command(window: WindowId, command: String) {
+    let mut task = CommandTask::new(window, command);
+    post_task(ThreadId::UI, Some(&mut task));
+}
+
+wrap_task! {
+    struct CommandTask {
+        window: WindowId,
+        command: String,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            QUEUE.with(|q| q.borrow_mut().push(Input::Command(self.window, self.command.clone())));
+            schedule_pump();
+        }
+    }
+}
+
+wrap_task! {
+    struct PumpTask {}
+
+    impl Task {
+        fn execute(&self) {
+            PUMP_SCHEDULED.with(|f| f.set(false));
+            pump();
+        }
+    }
+}
+
+fn schedule_pump() {
+    if PUMP_SCHEDULED.with(|f| f.replace(true)) {
+        return;
+    }
+    let mut task = PumpTask::new();
+    post_task(ThreadId::UI, Some(&mut task));
+}
+
+/// Process queued events and commands, then refresh dirty sidebars.
+fn pump() {
+    ENGINE.with(|e| {
+        // Busy (a selftest or nested loop holds the engine): try again soon.
+        let Ok(mut e) = e.try_borrow_mut() else {
+            PUMP_SCHEDULED.with(|f| f.set(true));
+            let mut task = PumpTask::new();
+            post_delayed_task(ThreadId::UI, Some(&mut task), 10);
+            return;
+        };
+        let Some(engine) = e.as_mut() else { return };
+        BROWSER.with(|b| {
+            let mut b = b.borrow_mut();
+            let Some(browser) = b.as_mut() else {
+                QUEUE.with(|q| q.borrow_mut().clear());
+                return;
+            };
+            let mut save = false;
+            loop {
+                let batch: Vec<Input> = QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
+                if batch.is_empty() {
+                    break;
+                }
+                for input in batch {
+                    save |= match input {
+                        Input::Event(ev) => browser.on_engine_event(engine, ev),
+                        Input::Command(w, c) => browser.on_ui_command(engine, w, &c),
+                        Input::Op(op) => {
+                            browser.on_op(engine, op);
+                            false
+                        }
+                    };
+                }
+            }
+            for w in std::mem::take(&mut browser.dirty) {
+                browser.push_state(engine, w);
+                browser.sync_topbar(engine, w);
+            }
+            if save {
+                crate::schedule_session_save();
+            }
+        });
+    });
+}
+
+impl Browser {
+    pub fn new(
+        profile: ProfileId,
+        shields: Option<Arc<dsurf_shields::Shields>>,
+        shields_sites: PathBuf,
+        agent_settings: PathBuf,
+    ) -> Self {
+        Self {
+            profile,
+            windows: BTreeMap::new(),
+            meta: HashMap::new(),
+            closed: Vec::new(),
+            shields,
+            shields_sites,
+            peeking: HashSet::new(),
+            dirty: HashSet::new(),
+            agent_has_key: dsurf_llm::Settings::load(&agent_settings).ready(),
+            agent_dcode: dsurf_llm::Settings::load(&agent_settings).uses_dcode(),
+            agent_settings,
+            agents: HashMap::new(),
+            approvals: HashMap::new(),
+            cdp_waiters: HashMap::new(),
+            cdp_subs: HashMap::new(),
+            mcp_window: None,
+            mcp_allowed: HashSet::new(),
+            mcp_always: HashSet::new(),
+            mcp_always_path: PathBuf::new(),
+            doorbell: None,
+            ubo_chunks: Vec::new(),
+            cosmetic_calls: HashMap::new(),
+            glances: HashMap::new(),
+            openers: HashMap::new(),
+            zap_path: PathBuf::new(),
+            playing: HashSet::new(),
+            media_calls: HashMap::new(),
+            screenshot_calls: HashMap::new(),
+            private_windows: HashSet::new(),
+            private_profile: None,
+            save_page_calls: HashMap::new(),
+            reader_calls: HashMap::new(),
+            mcp_open_visible: false,
+            mcp_pending: Vec::new(),
+            mcp_wait_load: HashMap::new(),
+            pip_calls: HashMap::new(),
+            pip_tabs: HashSet::new(),
+            time_now: hub::TimeNow::default(),
+            tasks_mem: HashMap::new(),
+            focus: None,
+            hub_pane: String::new(),
+            float_pending: HashMap::new(),
+            downloads: Vec::new(),
+            grid_tabs: HashMap::new(),
+            live_items: HashMap::new(),
+            tasks: Vec::new(),
+            next_task: 1,
+            schedules: Vec::new(),
+            schedules_path: PathBuf::new(),
+            stores: stores::Stores::default(),
+            works: HashMap::new(),
+            work_current: HashMap::new(),
+            topbar_sig: HashMap::new(),
+            topbar_open: HashSet::new(),
+            topbar_rendered: HashMap::new(),
+            work_helpers: HashMap::new(),
+            welcome_flag: None,
+            routes: Vec::new(),
+            routes_path: PathBuf::new(),
+            profile_ids: HashMap::new(),
+            panel_pane: String::new(),
+            welcome_shown: false,
+        }
+    }
+
+    /// Apply the saved settings to a freshly built browser state.
+    pub fn init_prefs(&mut self, engine: &mut CefEngine) {
+        self.apply_prefs(engine, &["*".to_owned()]);
+    }
+
+    /// Start a background agent task in the agent-profile window.
+    fn start_bg_task(
+        &mut self,
+        engine: &mut CefEngine,
+        origin: WindowId,
+        goal: &str,
+        start: &str,
+    ) -> Option<u64> {
+        let agent_window = self.mcp_window(engine).ok()?;
+        let task_tab = self.open_tab(engine, agent_window, start, true)?;
+        let id = self.next_task;
+        self.next_task += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.tasks.insert(
+            0,
+            BgTask {
+                id,
+                goal: goal.to_owned(),
+                origin,
+                tab: task_tab,
+                status: "running",
+                answer: String::new(),
+                steps: Vec::new(),
+                unread: false,
+                cancel: Arc::clone(&cancel),
+                approval: None,
+            },
+        );
+        self.tasks.truncate(30);
+        let settings = dsurf_llm::Settings::load(&self.agent_settings);
+        crate::agent_host::spawn(
+            agent_window,
+            task_tab,
+            goal.to_owned(),
+            dsurf_agent::run::Mode::Act,
+            settings,
+            cancel,
+            Vec::new(),
+            Some(id),
+        );
+        self.dirty.insert(origin);
+        Some(id)
+    }
+
+    /// Load "always allowed" MCP clients from `path`.
+    pub fn set_mcp_always_path(&mut self, path: PathBuf) {
+        self.mcp_always = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        self.mcp_always_path = path;
+    }
+
+    fn save_mcp_always(&self) {
+        if let Some(d) = self.mcp_always_path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(
+            &self.mcp_always_path,
+            serde_json::to_vec_pretty(&self.mcp_always).unwrap_or_default(),
+        );
+    }
+
+    /// Show the welcome card unless `flag` exists.
+    pub fn set_welcome_flag(&mut self, flag: PathBuf) {
+        self.welcome_flag = (!flag.exists()).then_some(flag);
+    }
+
+    /// Default profile's history file `path`; its directory holds the
+    /// default profile's history and bookmarks, and profile `id` keeps
+    /// its own next to it (`<root>/Profile-<id>`).
+    pub fn set_history_path(&mut self, path: PathBuf) {
+        self.stores
+            .set_default_dir(path.parent().map(PathBuf::from).unwrap_or_default());
+    }
+
+    fn save_history(&mut self) {
+        self.stores.save_all();
+    }
+
+    /// Profile id of the space shown in `window` (`""` = default).
+    pub(crate) fn win_profile(&self, window: WindowId) -> String {
+        self.windows
+            .get(&window)
+            .map(|m| m.workspace().profile.clone())
+            .unwrap_or_default()
+    }
+
+    /// Load scheduled tasks from `path` (and save there later).
+    pub fn set_schedules_path(&mut self, path: PathBuf) {
+        self.schedules = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        self.schedules_path = path;
+    }
+
+    fn save_schedules(&self) {
+        if self.schedules_path.as_os_str().is_empty() {
+            return;
+        }
+        if let Some(d) = self.schedules_path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(
+            &self.schedules_path,
+            serde_json::to_vec_pretty(&self.schedules).unwrap_or_default(),
+        );
+    }
+
+    /// Fetch live-folder feeds that are new or older than 30 minutes.
+    fn refresh_feeds(&mut self, force: bool) {
+        let now = now_secs();
+        let mut due = Vec::new();
+        for m in self.windows.values() {
+            for (id, url) in m.live_folders() {
+                let stale = self
+                    .live_items
+                    .get(&id)
+                    .is_none_or(|(_, at)| now.saturating_sub(*at) > 30 * 60);
+                if force || stale {
+                    due.push((id, url));
+                }
+            }
+        }
+        for (id, _) in &due {
+            // Mark as fetched now so the next tick doesn't start it again.
+            let items = self
+                .live_items
+                .get(id)
+                .map(|(i, _)| i.clone())
+                .unwrap_or_default();
+            self.live_items.insert(*id, (items, now));
+        }
+        if due.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("dsurf-feeds".into())
+            .spawn(move || {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(std::time::Duration::from_secs(20)))
+                    .user_agent("dsurf-feeds")
+                    .build()
+                    .into();
+                for (folder, url) in due {
+                    let text = agent.get(&url).call().ok().and_then(|mut r| {
+                        r.body_mut()
+                            .with_config()
+                            .limit(5 * 1024 * 1024)
+                            .read_to_string()
+                            .ok()
+                    });
+                    let items = text
+                        .map(|t| dsurf_tabs::feeds::parse_feed(&t, 15))
+                        .unwrap_or_default();
+                    crate::agent_host::post(Op::FeedItems { folder, items });
+                }
+            });
+    }
+
+    /// Run due schedules (called from the periodic tick).
+    fn run_due_schedules(&mut self, engine: &mut CefEngine) {
+        let now = now_secs();
+        let Some(origin) = self.main_window() else {
+            return;
+        };
+        let due: Vec<Schedule> = self
+            .schedules
+            .iter()
+            .filter(|s| s.next_at <= now)
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        for s in &mut self.schedules {
+            if s.next_at <= now {
+                s.next_at = now + s.every_minutes * 60;
+            }
+        }
+        self.save_schedules();
+        for s in due {
+            self.start_bg_task(engine, origin, &s.goal, &s.url);
+        }
+    }
+
+    /// Load space-routing rules from `path` (and save there later).
+    pub fn set_routes_path(&mut self, path: PathBuf) {
+        self.routes = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        self.routes_path = path;
+    }
+
+    fn save_routes(&self) {
+        if self.routes_path.as_os_str().is_empty() {
+            return;
+        }
+        if let Some(d) = self.routes_path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(
+            &self.routes_path,
+            serde_json::to_vec_pretty(&self.routes).unwrap_or_default(),
+        );
+    }
+
+    /// Workspace a URL is routed to, if a rule matches its site.
+    fn route_for(&self, url: &str) -> Option<&str> {
+        let host = omnibox::host_of(url)?
+            .trim_start_matches("www.")
+            .to_ascii_lowercase();
+        self.routes
+            .iter()
+            .find(|(site, _)| host == *site || host.ends_with(&format!(".{site}")))
+            .map(|(_, ws)| ws.as_str())
+    }
+
+    /// Where zapped elements are stored (loaded by the caller).
+    pub fn set_zap_path(&mut self, path: PathBuf) {
+        self.zap_path = path;
+    }
+
+    fn toast(&self, engine: &CefEngine, window: WindowId, text: &str) {
+        let t = Value::String(text.to_owned());
+        engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t})"));
+    }
+
+    fn open_glance(&mut self, engine: &mut CefEngine, window: WindowId, url: &str) {
+        self.close_glance(engine, window);
+        let opts = TabOptions {
+            overlay: true,
+            ..Default::default()
+        };
+        if let Ok(tab) = engine.open_tab(window, url, opts) {
+            self.glances.insert(window, tab);
+            GLANCES_OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.dirty.insert(window);
+        }
+    }
+
+    fn close_glance(&mut self, engine: &mut CefEngine, window: WindowId) -> Option<String> {
+        let tab = self.glances.remove(&window)?;
+        GLANCES_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let url = engine.tab_state(tab).ok().map(|s| s.current().url.clone());
+        let _ = engine.close_tab(tab);
+        self.dirty.insert(window);
+        if let Some(a) = self.windows.get(&window).and_then(Model::active) {
+            engine.focus_tab(a);
+        }
+        url
+    }
+
+    fn copy_to_clipboard(&self, engine: &CefEngine, window: WindowId, text: &str, what: &str) {
+        let ok = arboard::Clipboard::new()
+            .and_then(|mut c| c.set_text(text.to_owned()))
+            .is_ok();
+        self.toast(
+            engine,
+            window,
+            if ok {
+                what
+            } else {
+                "Could not use the clipboard"
+            },
+        );
+    }
+
+    /// The window MCP clients work in (agent profile), created on demand.
+    fn mcp_window(&mut self, engine: &mut CefEngine) -> Result<WindowId, String> {
+        if let Some(w) = self.mcp_window.filter(|w| self.windows.contains_key(w)) {
+            return Ok(w);
+        }
+        let profile = engine
+            .load_profile(&dsurf_engine::ProfileSpec::agent())
+            .map_err(|e| e.to_string())?;
+        // Background agents work out of sight; "Watch" (or an MCP client)
+        // shows the window.
+        if !std::mem::take(&mut self.mcp_open_visible) {
+            engine.open_next_window_hidden();
+        }
+        let window = engine.open_window(profile).map_err(|e| e.to_string())?;
+        let mut model = Model::default();
+        model.rename_workspace(model.workspace().id, "Agent", Some("ph:robot"));
+        self.windows.insert(window, model);
+        self.mcp_window = Some(window);
+        Ok(window)
+    }
+
+    fn main_window(&self) -> Option<WindowId> {
+        self.windows
+            .keys()
+            .copied()
+            .find(|w| Some(*w) != self.mcp_window)
+    }
+
+    fn on_op(&mut self, engine: &mut CefEngine, op: Op) {
+        match op {
+            Op::Cdp {
+                tab,
+                method,
+                params,
+                reply,
+            } => match engine.devtools_call(tab, &method, params) {
+                Ok(call) => {
+                    self.cdp_waiters.insert(call, reply);
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e.to_string()));
+                }
+            },
+            Op::Navigate { tab, url, reply } => {
+                let _ = reply.send(engine.navigate(tab, &url).map_err(|e| e.to_string()));
+            }
+            Op::Back { tab, reply } => {
+                let _ = reply.send(engine.go_back(tab).map(drop).map_err(|e| e.to_string()));
+            }
+            Op::State { tab, reply } => {
+                let loading = self.meta.get(&tab).is_some_and(|m| m.loading);
+                let _ = reply.send(engine.tab_state(tab).ok().map(|s| {
+                    let c = s.current();
+                    (c.url.clone(), c.title.clone(), loading)
+                }));
+            }
+            Op::Approve {
+                window,
+                task: None,
+                why,
+                reply,
+            } => {
+                self.approvals.insert(window, reply);
+                let why = Value::String(why);
+                engine.dock_show(window, "agent.html", agent_width());
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.agentApproval({why})"),
+                );
+            }
+            Op::Event {
+                window,
+                task: None,
+                event,
+            } => {
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.agentEvent({event})"),
+                );
+            }
+            Op::Doorbell { client, exe, reply } => {
+                let identity = format!("{client}\n{}", exe.as_deref().unwrap_or("?"));
+                if self.mcp_allowed.contains(&client)
+                    || (exe.is_some() && self.mcp_always.contains(&identity))
+                {
+                    let _ = reply.send(true);
+                    return;
+                }
+                if let Some((_, old)) = self.doorbell.take() {
+                    let _ = old.send(false);
+                }
+                let Some(w) = self.main_window() else {
+                    let _ = reply.send(false);
+                    return;
+                };
+                let name = Value::String(client.clone());
+                let path = Value::String(exe.clone().unwrap_or_default());
+                self.doorbell = Some((identity, reply));
+                engine.ui_execute(
+                    w,
+                    &format!("window.dsurf && dsurf.doorbell({name}, {path})"),
+                );
+            }
+            Op::McpOpen { url, reply } => {
+                if !(url.starts_with("https://")
+                    || url.starts_with("http://")
+                    || url == "about:blank")
+                {
+                    let _ = reply.send(Err("only http(s) URLs".into()));
+                    return;
+                }
+                // An MCP client drives this window: let the user see it.
+                self.mcp_open_visible = true;
+                match self.mcp_window(engine) {
+                    Ok(w) => {
+                        // Created visible for MCP; a hidden one (made for a
+                        // background task) is shown now.
+                        if engine.window_hidden(w) {
+                            engine.window_show(w);
+                        }
+                        // A new window is still laying out its sidebar;
+                        // clicks computed now would land in the wrong place.
+                        if UI_READY.with(|r| r.borrow().get(&w).copied().unwrap_or(0)) == 0 {
+                            self.mcp_pending.push((url, reply));
+                        } else {
+                            self.mcp_open_now(engine, w, &url, reply);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Op::McpList { reply } => {
+                let tabs = self
+                    .mcp_window
+                    .and_then(|w| self.windows.get(&w))
+                    .map(|m| m.all_tabs())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|t| {
+                        engine.tab_state(t).ok().map(|s| {
+                            let c = s.current();
+                            (t, c.url.clone(), c.title.clone())
+                        })
+                    })
+                    .collect();
+                let _ = reply.send(tabs);
+            }
+            Op::McpClose { tab } => {
+                if self
+                    .mcp_window
+                    .is_some_and(|w| self.windows.get(&w).is_some_and(|m| m.contains(tab)))
+                {
+                    self.close_tab(engine, tab);
+                }
+            }
+            Op::CdpEvents { tab, sink } => {
+                self.cdp_subs.entry(tab).or_default().push(sink);
+                engine.devtools_events(tab, true);
+            }
+            Op::Quit => cef::quit_message_loop(),
+            Op::UserTab { reply } => {
+                let tab = self
+                    .user_window()
+                    .and_then(|w| self.windows.get(&w))
+                    .and_then(|m| m.active());
+                let info = tab.and_then(|t| {
+                    engine.tab_state(t).ok().map(|s| {
+                        let c = s.current();
+                        (t, c.url.clone(), c.title.clone())
+                    })
+                });
+                let _ = reply.send(info);
+            }
+            Op::Activate { tab } => {
+                if let Some(w) = self.window_of(tab)
+                    && self.windows.get_mut(&w).is_some_and(|m| m.activate(tab))
+                {
+                    self.apply(engine, w);
+                    engine.focus_tab(tab);
+                }
+            }
+            Op::UserApprove { why, reply } => match self.user_window() {
+                Some(w) => {
+                    self.approvals.insert(w, reply);
+                    let why = Value::String(why);
+                    engine.dock_show(w, "agent.html", agent_width());
+                    engine.dock_execute(w, &format!("window.dsurf && dsurf.agentApproval({why})"));
+                }
+                None => {
+                    let _ = reply.send(false);
+                }
+            },
+            Op::McpApprove { why, reply } => match self.mcp_window {
+                Some(w) => {
+                    self.approvals.insert(w, reply);
+                    let why = Value::String(why);
+                    engine.dock_show(w, "agent.html", agent_width());
+                    engine.dock_execute(w, &format!("window.dsurf && dsurf.agentApproval({why})"));
+                }
+                None => {
+                    let _ = reply.send(false);
+                }
+            },
+            Op::Approve {
+                task: Some(id),
+                why,
+                reply,
+                ..
+            } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.approval = Some((why, reply));
+                    t.unread = true;
+                    let origin = t.origin;
+                    self.dirty.insert(origin);
+                    self.toast(
+                        engine,
+                        origin,
+                        "A background task needs your approval (Inbox)",
+                    );
+                } else {
+                    let _ = reply.send(false);
+                }
+            }
+            Op::Event {
+                task: Some(id),
+                event,
+                ..
+            } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    match event["kind"].as_str() {
+                        Some("done") => {
+                            t.answer = event["answer"].as_str().unwrap_or("").to_owned()
+                        }
+                        Some("usage") => {}
+                        _ => {
+                            let line = event["text"]
+                                .as_str()
+                                .unwrap_or("")
+                                .chars()
+                                .take(300)
+                                .collect::<String>();
+                            t.steps.push(line);
+                            if t.steps.len() > 30 {
+                                t.steps.remove(0);
+                            }
+                        }
+                    }
+                    self.dirty.insert(t.origin);
+                }
+                self.work_on_event(engine, id, &event);
+            }
+            Op::FeedItems { folder, items } => {
+                self.live_items.insert(folder, (items, now_secs()));
+                for w in self.windows.keys() {
+                    self.dirty.insert(*w);
+                }
+            }
+            Op::Finished {
+                task: Some(id), ok, ..
+            } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = if t.cancel.load(Ordering::SeqCst) {
+                        "stopped"
+                    } else if ok {
+                        "done"
+                    } else {
+                        "failed"
+                    };
+                    t.unread = true;
+                    if !ok && std::env::var_os("DSURF_TRACE").is_some() {
+                        log(&format!("[dsurf-trace] task {id} failed: {:?}", t.steps));
+                    }
+                    if let Some((_, tx)) = t.approval.take() {
+                        let _ = tx.send(false);
+                    }
+                    let (origin, goal) = (t.origin, t.goal.clone());
+                    self.dirty.insert(origin);
+                    // Work helpers report on the Work canvas instead.
+                    if !self.work_helpers.contains_key(&id) {
+                    self.toast(
+                        engine,
+                        origin,
+                        &format!(
+                            "Background task finished: {}",
+                            goal.chars().take(40).collect::<String>()
+                        ),
+                    );
+                    }
+                }
+                self.work_on_finished(engine, id);
+            }
+            Op::Finished { window, .. } => {
+                self.agents.remove(&window);
+                self.approvals.remove(&window);
+                self.dirty.insert(window);
+            }
+        }
+    }
+
+    /// Commands that do not come from a window.
+    fn run_global(&mut self, engine: &mut CefEngine, cmd: &str, v: &Value) -> bool {
+        let main = self.windows.keys().copied().find(|w| Some(*w) != self.mcp_window && !self.private_windows.contains(w));
+        match cmd {
+            "global_launcher" => {
+                if let Some(w) = main {
+                    engine.window_show(w);
+                    self.open_float(engine, w, "url");
+                    engine.float_focus(w);
+                }
+                false
+            }
+            "external_open" => {
+                let urls: Vec<String> = v
+                    .get("urls")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let w = match main {
+                    Some(w) => w,
+                    None => match self.new_window(engine, urls.first().map_or(crate::DEFAULT_URL, String::as_str)) {
+                        Some(w) => {
+                            engine.window_show(w);
+                            return true;
+                        }
+                        None => return false,
+                    },
+                };
+                for u in &urls {
+                    self.open_tab(engine, w, u, false);
+                }
+                engine.window_show(w);
+                !urls.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    /// Open an MCP tab; answer once its first load is done, so the client's
+    /// first clicks reach a painted page.
+    fn mcp_open_now(&mut self, engine: &mut CefEngine, window: WindowId, url: &str, reply: Sender<Result<TabId, String>>) {
+        match self.open_tab(engine, window, url, false) {
+            Some(t) => {
+                self.mcp_wait_load.insert(t, (reply, now_secs()));
+            }
+            None => {
+                let _ = reply.send(Err("could not open the tab".to_owned()));
+            }
+        }
+    }
+
+    /// Adopt a window (new or restored) with its model.
+    pub fn add_window(&mut self, engine: &mut CefEngine, window: WindowId, model: Model) {
+        self.windows.insert(window, model);
+        self.apply(engine, window);
+    }
+
+    /// Push `from`'s space definitions to every other user window.
+    fn sync_spaces(&mut self, from: WindowId) {
+        if self.private_windows.contains(&from) {
+            return;
+        }
+        let Some(src) = self.windows.get(&from).cloned() else {
+            return;
+        };
+        let targets: Vec<WindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|w| *w != from && Some(*w) != self.mcp_window && !self.private_windows.contains(w))
+            .collect();
+        for w in targets {
+            if let Some(m) = self.windows.get_mut(&w) {
+                m.sync_spaces_from(&src);
+                self.dirty.insert(w);
+            }
+        }
+    }
+
+    /// Open a new window with one tab.
+    pub fn new_window(&mut self, engine: &mut CefEngine, url: &str) -> Option<WindowId> {
+        let window = engine.open_window(self.profile).ok()?;
+        let model = self
+            .main_window()
+            .and_then(|w| self.windows.get(&w))
+            .map_or_else(Model::default, Model::spaces_like);
+        self.windows.insert(window, model);
+        self.open_tab(engine, window, url, false);
+        Some(window)
+    }
+
+    /// Open a background tab (startup `--url=a|b`).
+    pub fn open_background_tab(&mut self, engine: &mut CefEngine, window: WindowId, url: &str) {
+        self.open_tab(engine, window, url, true);
+    }
+
+    /// The user's own window (not the agent/MCP window).
+    fn user_window(&self) -> Option<WindowId> {
+        self.windows
+            .keys()
+            .copied()
+            .find(|w| Some(*w) != self.mcp_window)
+    }
+
+    fn window_of(&self, tab: TabId) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|(_, m)| m.contains(tab))
+            .map(|(w, _)| *w)
+    }
+
+    /// Open a tab in `window`; it is created hidden and [`Self::apply`]
+    /// shows it.
+    fn open_tab(
+        &mut self,
+        engine: &mut CefEngine,
+        window: WindowId,
+        url: &str,
+        background: bool,
+    ) -> Option<TabId> {
+        // Space routing: a site with a rule opens in its workspace.
+        let routed = self.route_for(url).map(str::to_owned);
+        let target = {
+            let m = self.windows.get(&window)?;
+            routed
+                .and_then(|ws| m.workspaces.iter().find(|w| w.name == ws).map(|w| w.id))
+                .filter(|id| *id != m.workspace().id)
+        };
+        // The tab lives in its space's profile (cookie jar).
+        let profile = self.space_profile(engine, window, target);
+        let tab = engine
+            .open_tab(
+                window,
+                url,
+                TabOptions {
+                    background: true,
+                    profile,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| log(&format!("dsurf: open_tab {url}: {e}")))
+            .ok()?;
+        self.meta.insert(tab, Meta::default());
+        let m = self.windows.get_mut(&window)?;
+        if let Some(id) = target {
+            m.switch_workspace(id);
+        }
+        m.add_tab(tab, background);
+        self.apply(engine, window);
+        Some(tab)
+    }
+
+    /// Make the engine match the model: visible tabs active (in split
+    /// order), everything else hidden. Hidden tabs are then frozen and put
+    /// to sleep by the RAM governor.
+    fn apply(&mut self, engine: &mut CefEngine, window: WindowId) {
+        let Some(model) = self.windows.get(&window) else {
+            return;
+        };
+        let visible = model.visible();
+        for tab in model.all_tabs() {
+            let Ok(state) = engine.tab_state(tab) else {
+                continue;
+            };
+            let want_visible = visible.contains(&tab);
+            if want_visible {
+                self.meta.entry(tab).or_default().last_seen = now_secs();
+            }
+            if want_visible && state.lifecycle != Lifecycle::Active {
+                // Back in a tab whose video went picture-in-picture.
+                if self.pip_tabs.remove(&tab) {
+                    let _ = engine.devtools_call(tab, "Runtime.evaluate", extras::pip_exit_params());
+                }
+                let _ = engine.set_lifecycle(tab, Lifecycle::Active);
+            } else if !want_visible && state.lifecycle == Lifecycle::Active {
+                // A playing video follows the user out of the tab (PiP):
+                // look first (no user gesture), act only if one plays.
+                if crate::prefs::with(|p| p.auto_pip)
+                    && Some(window) != self.mcp_window
+                    && let Ok(call) = engine.devtools_call(tab, "Runtime.evaluate", extras::pip_probe_params())
+                {
+                    self.pip_calls.insert(call, tab);
+                }
+                let _ = engine.set_lifecycle(tab, Lifecycle::Hidden);
+                // Is the tab we just left playing something? (media card)
+                if let Ok(call) =
+                    engine.devtools_call(tab, "Runtime.evaluate", dsurf_tabs::probe::params())
+                {
+                    self.media_calls.insert(call, tab);
+                }
+            } else if want_visible {
+                self.playing.remove(&tab);
+            }
+        }
+        if visible.len() > 1 {
+            engine.order_views(window, &visible);
+        }
+        let want_grid =
+            model.split_layout == dsurf_tabs::model::SplitLayout::Grid && visible.len() >= 3;
+        if want_grid {
+            if self.grid_tabs.get(&window) != Some(&visible) {
+                engine.set_split_grid(window, &visible, model.sidebar_right);
+                self.grid_tabs.insert(window, visible.clone());
+            }
+        } else {
+            if self.grid_tabs.remove(&window).is_some() {
+                engine.clear_split_grid(window, model.sidebar_right);
+            }
+            engine.set_split_stacked(
+                window,
+                model.split_layout == dsurf_tabs::model::SplitLayout::Horizontal,
+                model.sidebar_right,
+            );
+        }
+        engine.set_sidebar_right(window, model.sidebar_right);
+        let full = !model.compact || self.peeking.contains(&window);
+        engine.set_sidebar_width(window, if full { sidebar_width() } else { EDGE_WIDTH });
+        self.time_mark(engine, Some(window));
+        let Some(model) = self.windows.get(&window) else {
+            return;
+        };
+        if let Some(active) = model.active() {
+            let title = engine
+                .tab_state(active)
+                .map(|s| s.current().title.clone())
+                .unwrap_or_default();
+            let label = if title.is_empty() {
+                dsurf_branding::PRODUCT_NAME.to_owned()
+            } else {
+                format!("{title} - {}", dsurf_branding::PRODUCT_NAME)
+            };
+            engine.set_window_title(window, &label);
+        }
+        self.dirty.insert(window);
+    }
+
+    fn close_tab(&mut self, engine: &mut CefEngine, tab: TabId) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        if let Ok(state) = engine.tab_state(tab) {
+            self.closed.push(ClosedTab {
+                window,
+                history: state.history,
+                index: state.history_index,
+            });
+            if self.closed.len() > MAX_CLOSED {
+                self.closed.remove(0);
+            }
+        }
+        if let Some(m) = self.windows.get_mut(&window) {
+            m.remove_tab(tab);
+        }
+        self.meta.remove(&tab);
+        let _ = engine.close_tab(tab);
+        self.apply(engine, window);
+    }
+
+    fn reopen_closed(&mut self, engine: &mut CefEngine, window: WindowId) {
+        let Some(c) = self.closed.pop() else { return };
+        let target = if self.windows.contains_key(&c.window) {
+            c.window
+        } else {
+            window
+        };
+        let Ok(tab) = engine.restore_tab(
+            target,
+            c.history,
+            c.index,
+            TabOptions {
+                background: true,
+                ..Default::default()
+            },
+        ) else {
+            return;
+        };
+        self.meta.insert(tab, Meta::default());
+        if let Some(m) = self.windows.get_mut(&target) {
+            m.add_tab(tab, false);
+        }
+        self.apply(engine, target);
+    }
+
+    /// Returns true if the session should be saved.
+    fn on_engine_event(&mut self, engine: &mut CefEngine, event: EngineEvent) -> bool {
+        let is_commit = matches!(event, EngineEvent::NavigationCommitted { .. });
+        if let EngineEvent::LoadingChanged { tab, loading: false } = &event
+            && let Some((reply, _)) = self.mcp_wait_load.remove(tab)
+        {
+            let _ = reply.send(Ok(*tab));
+        }
+        // Never keep an MCP client waiting on a page that does not load.
+        let now = now_secs();
+        let late: Vec<TabId> = self.mcp_wait_load.iter().filter(|(_, (_, at))| now.saturating_sub(*at) > 10).map(|(t, _)| *t).collect();
+        for t in late {
+            if let Some((reply, _)) = self.mcp_wait_load.remove(&t) {
+                let _ = reply.send(Ok(t));
+            }
+        }
+        if self.focus.is_some() {
+            // Checked on commit and again once the page has a title, in case
+            // the first replacement ran before the new document existed.
+            let hit = match &event {
+                EngineEvent::NavigationCommitted { tab, url } => Some((*tab, url.clone())),
+                EngineEvent::TitleChanged { tab, title } if title != "Focus" => {
+                    engine.tab_state(*tab).ok().map(|s| (*tab, s.current().url.clone()))
+                }
+                EngineEvent::LoadingChanged { tab, loading: false, .. } => engine
+                    .tab_state(*tab)
+                    .ok()
+                    .filter(|s| s.current().title != "Focus")
+                    .map(|s| (*tab, s.current().url.clone())),
+                _ => None,
+            };
+            if let Some((tab, url)) = hit {
+                self.focus_check(engine, tab, &url);
+            }
+        }
+        match event {
+            EngineEvent::TabClosed { tab } => {
+                self.meta.remove(&tab);
+                self.playing.remove(&tab);
+                self.openers.remove(&tab);
+                if let Some(w) = self
+                    .glances
+                    .iter()
+                    .find(|(_, g)| **g == tab)
+                    .map(|(w, _)| *w)
+                {
+                    self.glances.remove(&w);
+                    GLANCES_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    self.dirty.insert(w);
+                }
+                if let Some(w) = self.window_of(tab) {
+                    if let Some(m) = self.windows.get_mut(&w) {
+                        m.remove_tab(tab);
+                    }
+                    self.apply(engine, w);
+                    return true;
+                }
+                false
+            }
+            EngineEvent::DevToolsEvent {
+                tab,
+                method,
+                params,
+            } => {
+                if let Some(subs) = self.cdp_subs.get_mut(&tab) {
+                    subs.retain(|tx| tx.send((tab, method.clone(), params.clone())).is_ok());
+                    if subs.is_empty() {
+                        self.cdp_subs.remove(&tab);
+                        engine.devtools_events(tab, false);
+                    }
+                } else {
+                    engine.devtools_events(tab, false);
+                }
+                false
+            }
+            EngineEvent::DevToolsResult { call, result, .. } => {
+                if let Some(tx) = self.cdp_waiters.remove(&call) {
+                    let _ = tx.send(result);
+                } else if let Some((tab, url)) = self.cosmetic_calls.remove(&call) {
+                    self.apply_generic_cosmetics(engine, tab, &url, result.ok());
+                } else if let Some(tab) = self.pip_calls.remove(&call) {
+                    let playing = result.as_ref().is_ok_and(|v| v["result"]["value"] == true);
+                    if playing
+                        && engine.devtools_call(tab, "Runtime.evaluate", extras::pip_enter_params()).is_ok()
+                    {
+                        self.pip_tabs.insert(tab);
+                    }
+                } else if let Some(window) = self.reader_calls.remove(&call) {
+                    let r = result.ok().and_then(|v| v["result"]["value"].as_str().map(str::to_owned)).unwrap_or_default();
+                    if r == "none" {
+                        self.toast(engine, window, "No article found on this page");
+                    }
+                } else if let Some((window, title)) = self.save_page_calls.remove(&call) {
+                    self.save_page(engine, window, &title, result.ok());
+                } else if let Some((window, title)) = self.screenshot_calls.remove(&call) {
+                    self.save_screenshot(engine, window, &title, result.ok());
+                } else if let Some(tab) = self.media_calls.remove(&call) {
+                    let audio = result
+                        .as_ref()
+                        .is_ok_and(|v| v["result"]["value"]["audio"] == true);
+                    let changed = if audio {
+                        self.playing.insert(tab)
+                    } else {
+                        self.playing.remove(&tab)
+                    };
+                    if changed {
+                        self.mark(tab);
+                    }
+                }
+                false
+            }
+            EngineEvent::WindowClosed { window } => {
+                if let Some(c) = self.agents.remove(&window) {
+                    c.store(true, Ordering::SeqCst);
+                }
+                self.approvals.remove(&window);
+                self.windows.remove(&window);
+                self.peeking.remove(&window);
+                if self.private_windows.remove(&window) && self.private_windows.is_empty()
+                    && let Some(p) = self.private_profile.take()
+                {
+                    // Last private window: its cookies and storage go away.
+                    let _ = engine.unload_profile(p);
+                }
+                false
+            }
+            EngineEvent::TabDroppedOnPage { onto, dragged } => {
+                if let Some(w) = self.window_of(onto)
+                    && self.window_of(dragged) == Some(w)
+                    && let Some(m) = self.windows.get_mut(&w)
+                {
+                    let mut tabs = if m.split.contains(&onto) { m.split.clone() } else { vec![onto] };
+                    if !tabs.contains(&dragged) && tabs.len() < dsurf_tabs::model::MAX_SPLIT {
+                        tabs.push(dragged);
+                    }
+                    if m.split(&tabs) {
+                        self.apply(engine, w);
+                    }
+                }
+                true
+            }
+            EngineEvent::PopupRequested {
+                tab,
+                url,
+                background,
+                glance,
+            } => {
+                let w = self.window_of(tab).or_else(|| {
+                    self.glances
+                        .iter()
+                        .find(|(_, g)| **g == tab)
+                        .map(|(w, _)| *w)
+                });
+                if let Some(w) = w {
+                    if glance && self.glances.get(&w) != Some(&tab) {
+                        self.open_glance(engine, w, &url);
+                        return false;
+                    }
+                    if let Some(new) = self.open_tab(engine, w, &url, background) {
+                        self.openers.insert(new, tab);
+                    }
+                }
+                true
+            }
+            EngineEvent::DownloadUpdated {
+                tab,
+                id,
+                path,
+                received,
+                total,
+                state,
+                ..
+            } => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let finished = state == "complete"
+                    && self
+                        .downloads
+                        .iter()
+                        .find(|d| d.id == id)
+                        .is_none_or(|d| d.state != "complete");
+                match self.downloads.iter_mut().find(|d| d.id == id) {
+                    Some(d) => {
+                        d.received = received;
+                        d.total = total;
+                        d.state.clone_from(&state);
+                        if !path.is_empty() {
+                            d.path.clone_from(&path);
+                            d.name.clone_from(&name);
+                        }
+                    }
+                    None => {
+                        self.downloads.insert(
+                            0,
+                            Download {
+                                id,
+                                name: name.clone(),
+                                path,
+                                received,
+                                total,
+                                state,
+                            },
+                        );
+                        self.downloads.truncate(20);
+                    }
+                }
+                let window = tab
+                    .and_then(|t| self.window_of(t))
+                    .or_else(|| self.main_window());
+                if let Some(w) = window {
+                    if finished {
+                        self.toast(engine, w, &format!("Downloaded {name}"));
+                    }
+                    self.dirty.insert(w);
+                }
+                false
+            }
+            EngineEvent::PageMessage {
+                tab,
+                channel,
+                payload,
+            } => {
+                if channel == "zap" {
+                    self.on_zap(engine, tab, &payload);
+                }
+                false
+            }
+            EngineEvent::Accelerator { window, command } => {
+                self.run(engine, window, &command, &Value::Null)
+            }
+            EngineEvent::LoadingChanged { tab, loading } => {
+                self.meta.entry(tab).or_default().loading = loading;
+                if !loading
+                    && self.shields.is_some()
+                    && let Ok(state) = engine.tab_state(tab)
+                {
+                    let url = state.current().url.clone();
+                    if url.starts_with("http")
+                        && let Ok(call) = engine.devtools_call(
+                            tab,
+                            "Runtime.evaluate",
+                            json!({"expression": COLLECT_CLASSES_IDS, "returnByValue": true}),
+                        )
+                    {
+                        self.cosmetic_calls.insert(call, (tab, url));
+                    }
+                }
+                self.mark(tab);
+                false
+            }
+            EngineEvent::FaviconChanged { tab, url } => {
+                self.meta.entry(tab).or_default().favicon = url;
+                self.mark(tab);
+                false
+            }
+
+            EngineEvent::TitleChanged { tab, .. }
+            | EngineEvent::NavigationCommitted { tab, .. } => {
+                // History: the user's windows only (never the agent profile).
+                if let Some(w) = self.window_of(tab)
+                    && Some(w) != self.mcp_window
+                    && !self.private_windows.contains(&w)
+                    && let Ok(st) = engine.tab_state(tab)
+                {
+                    let cur = st.current();
+                    let key = self.windows[&w].profile_of(tab).to_owned();
+                    let store = self.stores.get(&key);
+                    if is_commit {
+                        store.history.visit(&cur.url, &cur.title, now_secs());
+                    } else {
+                        store.history.set_title(&cur.url, &cur.title);
+                    }
+                    store.history_dirty += 1;
+                }
+                if let Some(w) = self.window_of(tab) {
+                    if self.windows[&w].active() == Some(tab) {
+                        self.apply(engine, w);
+                    }
+                    self.dirty.insert(w);
+                }
+                true
+            }
+            EngineEvent::LifecycleChanged { tab, .. } | EngineEvent::TabCrashed { tab } => {
+                self.mark(tab);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_generic_cosmetics(
+        &mut self,
+        engine: &mut CefEngine,
+        tab: TabId,
+        url: &str,
+        reply: Option<Value>,
+    ) {
+        let (Some(shields), Some(reply)) = (&self.shields, reply) else {
+            return;
+        };
+        let Some(text) = reply["result"]["value"].as_str() else {
+            return;
+        };
+        let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(text) else {
+            return;
+        };
+        let Some(css) = shields.generic_css_for(url, &classes, &ids) else {
+            return;
+        };
+        let css = Value::String(css);
+        let script = format!(
+            "(() => {{ const s = document.createElement('style'); s.dataset.dsurf = 'generic'; \
+             s.textContent = {css}; (document.head || document.documentElement).appendChild(s); }})()"
+        );
+        let _ = engine.devtools_call(tab, "Runtime.evaluate", json!({"expression": script}));
+    }
+
+    fn on_zap(&mut self, engine: &mut CefEngine, tab: TabId, payload: &str) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        let (Some(shields), Ok(state)) = (&self.shields, engine.tab_state(tab)) else {
+            self.toast(engine, window, "Zap needs Shields");
+            return;
+        };
+        let Some(host) = omnibox::host_of(&state.current().url).map(str::to_owned) else {
+            return;
+        };
+        let selector = payload
+            .split_once('#')
+            .map(|(_, f)| {
+                dsurf_engine_cef::ui_host::query_param(&format!("?s={f}"), "s").unwrap_or_default()
+            })
+            .unwrap_or_default();
+        if shields.add_user_hide(&host, &selector) {
+            if let Err(e) = shields.save_user_hides(&self.zap_path) {
+                log(&format!("dsurf shields: cannot save zapped elements: {e}"));
+            }
+            self.toast(
+                engine,
+                window,
+                &format!("Hidden on {host}. Undo in the Shields panel."),
+            );
+            self.dirty.insert(window);
+        }
+    }
+
+    fn mark(&mut self, tab: TabId) {
+        if let Some(w) = self.window_of(tab) {
+            self.dirty.insert(w);
+        }
+    }
+
+    fn on_ui_command(&mut self, engine: &mut CefEngine, window: WindowId, raw: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(raw) else {
+            return false;
+        };
+        let Some(cmd) = v.get("cmd").and_then(Value::as_str) else {
+            return false;
+        };
+        // From outside any window: the desktop launcher hotkey and links
+        // opened by other apps.
+        if window == WindowId(u64::MAX) {
+            return self.run_global(engine, cmd, &v);
+        }
+        let changed = self.run(engine, window, cmd, &v);
+        if matches!(
+            cmd,
+            "new_workspace" | "rename_workspace" | "set_workspace_icon" | "cycle_workspace_theme"
+        ) && Some(window) != self.mcp_window
+        {
+            self.sync_spaces(window);
+        }
+        changed
+    }
+
+    fn tab_arg(&self, window: WindowId, v: &Value) -> Option<TabId> {
+        v.get("tab")
+            .and_then(Value::as_u64)
+            .map(TabId)
+            .or_else(|| self.windows.get(&window)?.active())
+    }
+
+    /// Run a command from the sidebar, the palette or a shortcut. Returns
+    /// true if the session changed.
+    fn run(&mut self, engine: &mut CefEngine, window: WindowId, cmd: &str, v: &Value) -> bool {
+        if !self.windows.contains_key(&window) {
+            return false;
+        }
+        if std::env::var_os("DSURF_TRACE").is_some() {
+            // Never log secrets.
+            if cmd == "vault_save" {
+                log("[dsurf-trace] command vault_save (redacted)");
+            } else {
+                log(&format!("[dsurf-trace] command {cmd} {v}"));
+            }
+        }
+        let tab = self.tab_arg(window, v);
+        let text = v.get("text").and_then(Value::as_str).unwrap_or("");
+        fn model(b: &mut Browser, window: WindowId) -> &mut Model {
+            b.windows.get_mut(&window).expect("checked")
+        }
+        match cmd {
+            "ready" => {
+                UI_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
+                if Some(window) == self.mcp_window {
+                    for (url, reply) in std::mem::take(&mut self.mcp_pending) {
+                        self.mcp_open_now(engine, window, &url, reply);
+                    }
+                }
+                engine.float_prepare(window);
+                self.dirty.insert(window);
+                // First run: Zen-style onboarding fills the window once.
+                if self.welcome_flag.is_some() && !self.welcome_shown && Some(window) != self.mcp_window {
+                    self.welcome_shown = true;
+                    engine.dock_show(window, "welcome.html", 0);
+                }
+                false
+            }
+            "navigate" => {
+                let Some(url) = omnibox::resolve_input(text, &search_template()) else {
+                    return false;
+                };
+                let new_tab = v.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
+                match tab.filter(|_| !new_tab) {
+                    Some(tab) => {
+                        let _ = engine.navigate(tab, &url);
+                        engine.focus_tab(tab);
+                    }
+                    None => {
+                        if let Some(tab) = self.open_tab(engine, window, &url, false) {
+                            engine.focus_tab(tab);
+                        }
+                    }
+                }
+                self.end_peek(engine, window);
+                true
+            }
+            "new_tab" => {
+                if text.is_empty()
+                    && crate::prefs::with(|p| p.start_page)
+                    && !self.private_windows.contains(&window)
+                    && Some(window) != self.mcp_window
+                {
+                    engine.dock_show(window, "start.html", 0);
+                    engine.dock_focus(window);
+                    self.dirty.insert(window);
+                    return false;
+                }
+                if text.is_empty() {
+                    // Zen-style: the address field opens; the tab is created
+                    // when the user submits.
+                    self.focus_address(engine, window, true);
+                    return false;
+                }
+                let Some(url) = omnibox::resolve_input(text, &search_template()) else {
+                    return false;
+                };
+                self.open_tab(engine, window, &url, false);
+                true
+            }
+            "new_window" => {
+                self.new_window(engine, crate::DEFAULT_URL);
+                true
+            }
+            "activate" => {
+                if let Some(tab) = tab
+                    && model(self, window).activate(tab)
+                {
+                    self.apply(engine, window);
+                    engine.focus_tab(tab);
+                }
+                true
+            }
+            "close_tab" => {
+                // A glance preview closes first.
+                if self.glances.contains_key(&window) {
+                    self.close_glance(engine, window);
+                    return false;
+                }
+                if let Some(t) = tab {
+                    let pinned_url = model(self, window).pinned_urls.get(&t).cloned();
+                    let how = crate::prefs::with(|p| p.pinned_close.clone());
+                    match pinned_url {
+                        Some(url) if how != "close" => {
+                            // Pinned/essential (Zen): by the setting, return
+                            // to the pinned page, sleep, switch away.
+                            let reset = how.starts_with("reset");
+                            let switch = how.ends_with("switch");
+                            let unload = how.contains("unload");
+                            let current = engine.tab_state(t).map(|s| s.current().url.clone()).ok();
+                            if reset && current.as_deref() != Some(url.as_str()) {
+                                let _ = engine.navigate(t, &url);
+                            }
+                            let m = model(self, window);
+                            if switch && m.active() == Some(t) {
+                                m.cycle(true);
+                            }
+                            self.apply(engine, window);
+                            if unload && model(self, window).active() != Some(t) {
+                                let _ = engine.set_lifecycle(t, Lifecycle::Discarded);
+                            }
+                        }
+                        _ => self.close_tab(engine, t),
+                    }
+                }
+                true
+            }
+            "reopen_closed_tab" => {
+                self.reopen_closed(engine, window);
+                true
+            }
+            "next_tab" | "prev_tab" => {
+                let mru = crate::prefs::with(|p| p.ctrl_tab_mru);
+                let m = model(self, window);
+                let next = if mru {
+                    m.cycle_recent(cmd == "next_tab")
+                } else {
+                    m.cycle(cmd == "next_tab")
+                };
+                if let Some(t) = next {
+                    self.apply(engine, window);
+                    engine.focus_tab(t);
+                }
+                false
+            }
+            c if c.starts_with("tab_") => {
+                let m = model(self, window);
+                let order: Vec<TabId> = m
+                    .essentials
+                    .iter()
+                    .copied()
+                    .chain(m.workspace().ordered())
+                    .collect();
+                let pick = if c == "tab_last" {
+                    order.last().copied()
+                } else {
+                    c[4..]
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| order.get(n - 1).copied())
+                };
+                if let Some(t) = pick {
+                    model(self, window).activate(t);
+                    self.apply(engine, window);
+                    engine.focus_tab(t);
+                }
+                false
+            }
+            "back" => {
+                if let Some(t) = tab {
+                    let at_start = engine.tab_state(t).is_ok_and(|s| s.history_index == 0);
+                    let enabled = crate::prefs::with(|p| p.close_on_back);
+                    match self.openers.get(&t).copied() {
+                        Some(opener)
+                            if enabled && at_start && self.window_of(opener) == Some(window) =>
+                        {
+                            self.close_tab(engine, t);
+                            model(self, window).activate(opener);
+                            self.apply(engine, window);
+                            engine.focus_tab(opener);
+                            return true;
+                        }
+                        _ => {
+                            let _ = engine.go_back(t);
+                        }
+                    }
+                }
+                false
+            }
+            "forward" => {
+                if let Some(tab) = tab {
+                    let _ = engine.go_forward(tab);
+                }
+                false
+            }
+            "reload" | "hard_reload" => {
+                if let Some(tab) = tab {
+                    let _ = engine.reload(tab, cmd == "hard_reload");
+                }
+                false
+            }
+            "stop" => {
+                if let Some(tab) = tab {
+                    let _ = engine.stop(tab);
+                }
+                false
+            }
+            "toggle_pin" => {
+                if let Some(t) = tab {
+                    let url = engine
+                        .tab_state(t)
+                        .map(|s| s.current().url.clone())
+                        .unwrap_or_default();
+                    let m = model(self, window);
+                    m.toggle_pin(t);
+                    m.set_pinned_url(t, &url);
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "toggle_essential" => {
+                if let Some(t) = tab {
+                    let url = engine
+                        .tab_state(t)
+                        .map(|s| s.current().url.clone())
+                        .unwrap_or_default();
+                    let m = model(self, window);
+                    m.toggle_essential(t);
+                    m.set_pinned_url(t, &url);
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "move_tab" => {
+                if let (Some(tab), Some(i)) = (tab, v.get("index").and_then(Value::as_u64)) {
+                    model(self, window).move_tab(tab, usize::try_from(i).unwrap_or(0));
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "move_to_workspace" => {
+                if let (Some(tab), Some(ws)) = (tab, v.get("workspace").and_then(Value::as_u64)) {
+                    let ws = u32::try_from(ws).unwrap_or(0);
+                    let m = model(self, window);
+                    let from = m
+                        .workspaces
+                        .iter()
+                        .find(|w| w.pinned.contains(&tab) || w.tabs.contains(&tab) || w.folders.iter().any(|f| f.tabs.contains(&tab)))
+                        .map(|w| w.profile.clone());
+                    let to = m.workspaces.iter().find(|w| w.id == ws).map(|w| w.profile.clone());
+                    m.move_to_workspace(tab, ws);
+                    // Another space, another profile: reopen it in that jar.
+                    if let (Some(from), Some(to)) = (from, to)
+                        && from != to
+                    {
+                        let p = self.profile_named(engine, &to);
+                        self.reprofile_tab(engine, window, tab, p);
+                    }
+                    self.apply(engine, window);
+                }
+                true
+            }
+            "split" => {
+                let tabs: Vec<TabId> = v
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .map(TabId)
+                    .collect();
+                if model(self, window).split(&tabs) {
+                    self.apply(engine, window);
+                }
+                true
+            }
+            "toggle_split" => {
+                let m = model(self, window);
+                if m.split.is_empty() {
+                    // Split the active tab with the next one in the list.
+                    let order: Vec<TabId> = m.workspace().ordered().collect();
+                    if let Some(a) = m.active()
+                        && let Some(i) = order.iter().position(|t| *t == a)
+                    {
+                        let other = order
+                            .get(i + 1)
+                            .or_else(|| i.checked_sub(1).and_then(|j| order.get(j)));
+                        if let Some(&o) = other {
+                            // Panes follow sidebar order.
+                            let pair = if order.iter().position(|t| *t == o) < Some(i) {
+                                [o, a]
+                            } else {
+                                [a, o]
+                            };
+                            m.split(&pair);
+                        }
+                    }
+                } else {
+                    m.unsplit();
+                }
+                self.apply(engine, window);
+                true
+            }
+            "unsplit" => {
+                model(self, window).unsplit();
+                self.apply(engine, window);
+                true
+            }
+            "new_workspace" => {
+                let name = if text.is_empty() { "Space" } else { text };
+                let n = model(self, window).workspaces.len();
+                let first = space_icon_for(name, n);
+                let icon = v
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .and_then(crate::prefs::icon_value)
+                    .unwrap_or(first);
+                let id = model(self, window).add_workspace(name, &icon);
+                model(self, window).switch_workspace(id);
+                self.apply(engine, window);
+                true
+            }
+            "switch_workspace" => {
+                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
+                    model(self, window).switch_workspace(u32::try_from(id).unwrap_or(0));
+                    self.apply(engine, window);
+                }
+                true
+            }
+            "next_workspace" | "prev_workspace" => {
+                model(self, window).cycle_workspace(cmd == "next_workspace");
+                self.apply(engine, window);
+                true
+            }
+            "rename_workspace" => {
+                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
+                    let icon = v.get("icon").and_then(Value::as_str);
+                    model(self, window).rename_workspace(
+                        u32::try_from(id).unwrap_or(0),
+                        text,
+                        icon,
+                    );
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "delete_workspace" => {
+                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
+                    let tabs = model(self, window).remove_workspace(u32::try_from(id).unwrap_or(0));
+                    for t in tabs {
+                        self.meta.remove(&t);
+                        let _ = engine.close_tab(t);
+                    }
+                    self.apply(engine, window);
+                }
+                true
+            }
+            "toggle_compact" => {
+                let m = model(self, window);
+                m.compact = !m.compact;
+                self.peeking.remove(&window);
+                self.apply(engine, window);
+                true
+            }
+            "focus_address" => {
+                self.focus_address(engine, window, false);
+                false
+            }
+            "palette" => {
+                self.open_float(engine, window, "command");
+                false
+            }
+            "peek" => {
+                let compact = self.windows.get(&window).is_some_and(|m| m.compact);
+                if compact && self.peeking.insert(window) {
+                    engine.set_sidebar_width(window, sidebar_width());
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "end_peek" => {
+                self.end_peek(engine, window);
+                false
+            }
+            "focus_content" => {
+                if let Some(tab) = tab {
+                    engine.focus_tab(tab);
+                }
+                self.end_peek(engine, window);
+                false
+            }
+            "sleep_tab" => {
+                if let Some(tab) = tab
+                    && !model(self, window).visible().contains(&tab)
+                {
+                    let _ = engine.set_lifecycle(tab, Lifecycle::Discarded);
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "find" => {
+                if text.is_empty() && v.get("text").is_none() {
+                    // Shortcut: open the find field in the sidebar.
+                    self.focus_address(engine, window, false);
+                    engine.ui_execute(window, "window.dsurf && dsurf.find()");
+                } else if let Some(tab) = tab {
+                    let forward = v.get("forward").and_then(Value::as_bool).unwrap_or(true);
+                    let next = v.get("next").and_then(Value::as_bool).unwrap_or(false);
+                    let _ = engine.find(tab, text, forward, next);
+                }
+                false
+            }
+            "zoom_in" | "zoom_out" | "zoom_reset" => {
+                if let Some(tab) = tab {
+                    let z = engine.zoom(tab).unwrap_or(0.0);
+                    let level = match cmd {
+                        "zoom_in" => z + ZOOM_STEP,
+                        "zoom_out" => z - ZOOM_STEP,
+                        _ => 0.0,
+                    };
+                    let _ = engine.set_zoom(tab, level.clamp(-4.0, 5.0));
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "devtools" => {
+                if let Some(tab) = tab {
+                    let _ = engine.show_devtools(tab);
+                }
+                false
+            }
+            "shields_site" => {
+                let host = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned));
+                if let (Some(shields), Some(host)) = (&self.shields, host) {
+                    let mode = match v.get("mode").and_then(Value::as_str) {
+                        Some("off") => Some(dsurf_shields::Mode::Off),
+                        Some("aggressive") => Some(dsurf_shields::Mode::Aggressive),
+                        Some("standard") => Some(dsurf_shields::Mode::Standard),
+                        _ => None,
+                    };
+                    let host = host.trim_start_matches("www.").to_owned();
+                    match mode {
+                        Some(m) => shields.set_site_mode(&host, m),
+                        None => shields.clear_site_mode(&host),
+                    }
+                    if let Err(e) = shields.save_site_modes(&self.shields_sites) {
+                        log(&format!("dsurf shields: cannot save site settings: {e}"));
+                    }
+                    if let Some(tab) = tab {
+                        let _ = engine.reload(tab, false);
+                    }
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "float_ready" => {
+                FLOAT_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
+                self.push_state(engine, window);
+                if engine.float_visible(window)
+                    && let Some((m, u)) = self.float_pending.get(&window).cloned()
+                {
+                    let (m, u) = (Value::String(m), Value::String(u));
+                    engine.float_execute(window, &format!("window.dsurf && dsurf.open({m}, {u})"));
+                    engine.float_focus(window);
+                }
+                false
+            }
+            "ask" => {
+                // Labelled text input in the floating bar; Enter runs `then`.
+                let then = v.get("then").and_then(Value::as_str).unwrap_or("");
+                const ALLOWED: &[&str] = &[
+                    "vault_ask_password",
+                    "new_live_folder",
+                    "rename_tab",
+                    "new_folder",
+                    "rename_folder",
+                    "new_workspace",
+                    "rename_workspace",
+                    "set_workspace_icon",
+                ];
+                if ALLOWED.contains(&then) {
+                    let payload = json!({
+                        "label": v.get("label").and_then(Value::as_str).unwrap_or(""),
+                        "value": v.get("value").and_then(Value::as_str).unwrap_or(""),
+                        "cmd": then,
+                        "args": v.get("args").cloned().unwrap_or(json!({})),
+                    });
+                    engine.float_show(window);
+                    self.push_state(engine, window);
+                    engine.float_execute(
+                        window,
+                        &format!("window.dsurf && dsurf.open('ask', {payload})"),
+                    );
+                    engine.float_focus(window);
+                }
+                false
+            }
+            "set_workspace_icon" => {
+                if let Some(id) = v
+                    .get("workspace")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| u32::try_from(i).ok())
+                    && let Some(icon) = crate::prefs::icon_value(text)
+                {
+                    let m = model(self, window);
+                    if let Some(w) = m.workspaces.iter_mut().find(|w| w.id == id) {
+                        w.icon = icon;
+                    }
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "float_size" => {
+                if let Some(h) = v.get("height").and_then(Value::as_i64) {
+                    engine.float_resize(window, i32::try_from(h).unwrap_or(120));
+                }
+                false
+            }
+            "float_close" => {
+                engine.float_hide(window);
+                if v.get("focus_content")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+                    && let Some(t) = tab
+                {
+                    engine.focus_tab(t);
+                }
+                self.end_peek(engine, window);
+                false
+            }
+            "glance_close" | "escape" => {
+                self.close_glance(engine, window);
+                false
+            }
+            "glance_expand" | "glance_split" => {
+                if let Some(url) = self.close_glance(engine, window) {
+                    let prev = self.windows.get(&window).and_then(Model::active);
+                    if let Some(new) = self.open_tab(engine, window, &url, false)
+                        && cmd == "glance_split"
+                        && let Some(p) = prev
+                    {
+                        model(self, window).split(&[p, new]);
+                        self.apply(engine, window);
+                    }
+                }
+                true
+            }
+            "share_email" => {
+                if let Some(st) = tab.and_then(|t| engine.tab_state(t).ok()) {
+                    let cur = st.current();
+                    let enc = |x: &str| -> String {
+                        x.bytes()
+                            .map(|b| {
+                                if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                                    (b as char).to_string()
+                                } else {
+                                    format!("%{b:02X}")
+                                }
+                            })
+                            .collect()
+                    };
+                    let mailto =
+                        format!("mailto:?subject={}&body={}", enc(&cur.title), enc(&cur.url));
+                    open_external(&mailto);
+                }
+                false
+            }
+            "copy_url" | "copy_url_markdown" => {
+                if let Some(s) = tab.and_then(|t| engine.tab_state(t).ok()) {
+                    let cur = s.current();
+                    if cmd == "copy_url" {
+                        self.copy_to_clipboard(engine, window, &cur.url, "Copied link");
+                    } else {
+                        let title = cur.title.replace(['[', ']'], "");
+                        let md = format!(
+                            "[{}]({})",
+                            if title.is_empty() { &cur.url } else { &title },
+                            cur.url
+                        );
+                        self.copy_to_clipboard(engine, window, &md, "Copied Markdown link");
+                    }
+                }
+                false
+            }
+            "split_layout_grid" => {
+                // Up to four tabs from the active one onwards, in sidebar order.
+                let m = model(self, window);
+                let order: Vec<TabId> = m.workspace().ordered().collect();
+                let start = m
+                    .active()
+                    .and_then(|a| order.iter().position(|t| *t == a))
+                    .unwrap_or(0);
+                let mut pick: Vec<TabId> = order.iter().copied().skip(start).take(4).collect();
+                if pick.len() < 4 {
+                    for t in order.iter().copied().take(start).rev() {
+                        if pick.len() == 4 {
+                            break;
+                        }
+                        pick.insert(0, t);
+                    }
+                }
+                if pick.len() < 3 {
+                    self.toast(
+                        engine,
+                        window,
+                        "A grid needs at least 3 tabs in this workspace",
+                    );
+                    return false;
+                }
+                m.split_layout = dsurf_tabs::model::SplitLayout::Grid;
+                m.split(&pick);
+                self.apply(engine, window);
+                true
+            }
+            "split_layout_vertical" | "split_layout_horizontal" => {
+                let m = model(self, window);
+                m.split_layout = if cmd == "split_layout_vertical" {
+                    dsurf_tabs::model::SplitLayout::Vertical
+                } else {
+                    dsurf_tabs::model::SplitLayout::Horizontal
+                };
+                if m.split.is_empty() {
+                    let order: Vec<TabId> = m.workspace().ordered().collect();
+                    if let Some(a) = m.active()
+                        && let Some(i) = order.iter().position(|t| *t == a)
+                        && let Some(&o) = order
+                            .get(i + 1)
+                            .or_else(|| i.checked_sub(1).and_then(|j| order.get(j)))
+                    {
+                        m.split(&[a, o]);
+                    }
+                }
+                self.apply(engine, window);
+                true
+            }
+            "toggle_sidebar_side" => {
+                let m = model(self, window);
+                m.sidebar_right = !m.sidebar_right;
+                self.apply(engine, window);
+                true
+            }
+            "reset_pinned" => {
+                if let Some(t) = tab
+                    && let Some(url) = model(self, window).pinned_urls.get(&t).cloned()
+                {
+                    let _ = engine.navigate(t, &url);
+                }
+                false
+            }
+            "rename_tab" if v.get("text").is_none() => {
+                // Shortcut (F2): ask for the name in the floating bar.
+                if let Some(t) = tab {
+                    let current = model(self, window)
+                        .names
+                        .get(&t)
+                        .cloned()
+                        .unwrap_or_default();
+                    return self.run(
+                        engine,
+                        window,
+                        "ask",
+                        &json!({"label": "Tab name (empty = page title)", "value": current, "then": "rename_tab", "args": {"tab": t.0}}),
+                    );
+                }
+                false
+            }
+            "rename_tab" => {
+                if let Some(t) = tab {
+                    model(self, window).rename(t, text);
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "new_folder" => {
+                let name = if text.is_empty() { "Folder" } else { text };
+                let with: Vec<TabId> = tab.into_iter().collect();
+                model(self, window).add_folder(name, &with);
+                self.dirty.insert(window);
+                true
+            }
+            "vault_ask" => {
+                // Step 1: username; step 2 (vault_ask_password): password.
+                let Some(host) = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned))
+                else {
+                    self.toast(engine, window, "Open the site first");
+                    return false;
+                };
+                let payload = json!({"label": format!("Username for {host}"), "value": crate::vault::username(&host).unwrap_or_default(),
+                    "cmd": "vault_ask_password", "args": {"site": host}});
+                engine.float_show(window);
+                engine.float_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.open('ask', {payload})"),
+                );
+                engine.float_focus(window);
+                false
+            }
+            "vault_ask_password" => {
+                let site = v["args"]["site"]
+                    .as_str()
+                    .or_else(|| v["site"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let payload = json!({"label": format!("Password for {site}"), "value": "", "secret": true,
+                    "cmd": "vault_save", "args": {"site": site, "username": text}});
+                engine.float_show(window);
+                engine.float_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.open('ask', {payload})"),
+                );
+                engine.float_focus(window);
+                false
+            }
+            "vault_save" => {
+                let site = v["site"].as_str().unwrap_or("");
+                let user = v["username"].as_str().unwrap_or("");
+                match crate::vault::save(site, user, text) {
+                    Ok(()) => self.toast(
+                        engine,
+                        window,
+                        &format!("Login saved for {site}. The agent can use it without seeing it."),
+                    ),
+                    Err(e) => self.toast(engine, window, &format!("Could not save: {e}")),
+                }
+                false
+            }
+            "vault_forget" => {
+                if let Some(host) = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned))
+                {
+                    crate::vault::forget(&host);
+                    self.toast(
+                        engine,
+                        window,
+                        &format!("Forgot the saved login for {host}"),
+                    );
+                }
+                false
+            }
+            "new_live_folder" => {
+                let url = text.trim();
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    self.toast(engine, window, "Enter an http(s) feed URL");
+                    return false;
+                }
+                let name = omnibox::host_of(url)
+                    .unwrap_or("Feed")
+                    .trim_start_matches("www.")
+                    .to_owned();
+                model(self, window).add_live_folder(&name, url);
+                self.refresh_feeds(true);
+                self.dirty.insert(window);
+                true
+            }
+            "refresh_feeds" => {
+                self.refresh_feeds(true);
+                false
+            }
+            "toggle_folder" | "rename_folder" | "delete_folder" => {
+                if let Some(f) = v
+                    .get("folder")
+                    .and_then(Value::as_u64)
+                    .and_then(|f| u32::try_from(f).ok())
+                {
+                    let m = model(self, window);
+                    match cmd {
+                        "toggle_folder" => m.toggle_folder(f),
+                        "rename_folder" => m.rename_folder(f, text),
+                        _ => m.remove_folder(f),
+                    }
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "move_to_folder" => {
+                if let (Some(t), Some(f)) = (
+                    tab,
+                    v.get("folder")
+                        .and_then(Value::as_u64)
+                        .and_then(|f| u32::try_from(f).ok()),
+                ) {
+                    model(self, window).move_to_folder(t, f);
+                    self.dirty.insert(window);
+                }
+                true
+            }
+            "cycle_workspace_theme" => {
+                let m = model(self, window);
+                let ws = m.current;
+                let cur = THEMES
+                    .iter()
+                    .position(|c| *c == m.workspaces[ws].color)
+                    .unwrap_or(0);
+                THEMES[(cur + 1) % THEMES.len()].clone_into(&mut m.workspaces[ws].color);
+                self.dirty.insert(window);
+                true
+            }
+            "close_unpinned" => {
+                for t in model(self, window).unpinned() {
+                    self.close_tab(engine, t);
+                }
+                true
+            }
+            "unload_workspace" | "unload_other_workspaces" => {
+                let m = model(self, window);
+                let visible = m.visible();
+                let targets: Vec<TabId> = if cmd == "unload_workspace" {
+                    m.workspace().ordered().collect()
+                } else {
+                    m.workspaces
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != m.current)
+                        .flat_map(|(_, w)| w.ordered().collect::<Vec<_>>())
+                        .collect()
+                };
+                let mut n = 0;
+                for t in targets.into_iter().filter(|t| !visible.contains(t)) {
+                    if engine.set_lifecycle(t, Lifecycle::Discarded).is_ok() {
+                        n += 1;
+                    }
+                }
+                self.toast(engine, window, &format!("Put {n} tabs to sleep"));
+                self.dirty.insert(window);
+                false
+            }
+            "media_toggle" | "media_mute" | "media_focus" => {
+                if let Some(t) = tab {
+                    match cmd {
+                        "media_toggle" => {
+                            let js = "(() => { const m = [...document.querySelectorAll('audio,video')]; \
+                                const playing = m.filter(x => !x.paused); \
+                                if (playing.length) playing.forEach(x => x.pause()); else m.forEach(x => x.play()); \
+                                return playing.length > 0; })()";
+                            if let Ok(call) = engine.devtools_call(
+                                t,
+                                "Runtime.evaluate",
+                                json!({"expression": js, "userGesture": true}),
+                            ) {
+                                // A paused tab drops off the card after this probe.
+                                self.media_calls.remove(&call);
+                            }
+                            if self.playing.contains(&t) {
+                                self.playing.remove(&t);
+                            } else {
+                                self.playing.insert(t);
+                            }
+                        }
+                        "media_mute" => {
+                            let muted = engine.is_audio_muted(t);
+                            let _ = engine.set_audio_muted(t, !muted);
+                        }
+                        _ => {
+                            if model(self, window).activate(t) {
+                                self.apply(engine, window);
+                                engine.focus_tab(t);
+                            }
+                        }
+                    }
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "download_cancel" | "download_show" | "downloads_clear" => {
+                let id = v
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| u32::try_from(i).ok());
+                match cmd {
+                    "download_cancel" => {
+                        if let Some(id) = id {
+                            engine.cancel_download(id);
+                        }
+                    }
+                    "download_show" => {
+                        if let Some(d) =
+                            id.and_then(|id| self.downloads.iter().find(|d| d.id == id))
+                        {
+                            show_in_folder(&d.path);
+                        }
+                    }
+                    _ => self.downloads.retain(|d| d.state == "in_progress"),
+                }
+                self.dirty.insert(window);
+                false
+            }
+            "route_site" | "unroute_site" => {
+                let host = tab.and_then(|t| engine.tab_state(t).ok()).and_then(|s| {
+                    omnibox::host_of(&s.current().url)
+                        .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
+                });
+                if let Some(host) = host {
+                    self.routes.retain(|(site, _)| *site != host);
+                    if cmd == "route_site" {
+                        let ws = model(self, window).workspace().name.clone();
+                        self.toast(engine, window, &format!("{host} will open in {ws}"));
+                        self.routes.push((host, ws));
+                    } else {
+                        self.toast(engine, window, &format!("{host} opens anywhere again"));
+                    }
+                    self.save_routes();
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "history_search" | "history_recent" => {
+                let q = Value::String(text.to_owned());
+                let key = self.win_profile(window);
+                let store = self.stores.get(&key);
+                let hits = if cmd == "history_recent" || text.trim().is_empty() {
+                    store.history.recent(30)
+                } else {
+                    store.history.search(text, now_secs(), 8)
+                };
+                let marks = if text.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    store.bookmarks.search(text, 5)
+                };
+                let list = serde_json::to_value(&hits).unwrap_or(Value::Null);
+                let marks = serde_json::to_value(&marks).unwrap_or(Value::Null);
+                engine.float_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks})"),
+                );
+                false
+            }
+            "show_history" => {
+                self.open_float(engine, window, "command");
+                engine.float_execute(
+                    window,
+                    "window.dsurf && dsurf.showHistory && dsurf.showHistory()",
+                );
+                false
+            }
+            "welcome_dismiss" => {
+                if let Some(f) = self.welcome_flag.take() {
+                    if let Some(d) = f.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    let _ = std::fs::write(f, b"1");
+                }
+                for w in self.windows.keys() {
+                    self.dirty.insert(*w);
+                }
+                false
+            }
+            "history_clear" => {
+                let key = self.win_profile(window);
+                let store = self.stores.get(&key);
+                store.history.clear();
+                store.history_dirty += 1;
+                self.save_history();
+                self.toast(engine, window, "History cleared");
+                false
+            }
+            "ubo_chunk" => {
+                if let Some(err) = v.get("error").and_then(Value::as_str) {
+                    log(&format!(
+                        "dsurf shields: uBO scriptlet conversion failed: {err}"
+                    ));
+                    return false;
+                }
+                let i = v.get("i").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let n = v.get("n").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if i == 0 {
+                    self.ubo_chunks.clear();
+                }
+                if i == self.ubo_chunks.len() {
+                    self.ubo_chunks.push(
+                        v.get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                    );
+                }
+                if n > 0 && self.ubo_chunks.len() == n {
+                    let json = std::mem::take(&mut self.ubo_chunks).concat();
+                    if let Some(sh) = &self.shields {
+                        match sh.merge_resources_json(json.as_bytes()) {
+                            Ok(total) => {
+                                if let Some(dir) = UBO_DIR.get().and_then(|d| d.parent()) {
+                                    let _ = std::fs::write(
+                                        dir.join(dsurf_shields::updater::UBO_ASSEMBLED_FILE),
+                                        &json,
+                                    );
+                                }
+                                let yt = sh
+                                    .page_script_for("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+                                    .map_or(0, |s| s.len());
+                                log(&format!(
+                                    "dsurf shields: {} uBO scriptlets converted ({total} resources); YouTube page scriptlets: {yt} bytes",
+                                    v.get("count").and_then(Value::as_u64).unwrap_or(0)
+                                ));
+                            }
+                            Err(e) => log(&format!("dsurf shields: uBO resources rejected: {e}")),
+                        }
+                    }
+                }
+                false
+            }
+            "zap" => {
+                if let Some(t) = tab {
+                    let _ = engine.devtools_call(
+                        t,
+                        "Runtime.evaluate",
+                        json!({"expression": ZAP_SCRIPT}),
+                    );
+                    engine.focus_tab(t);
+                    self.toast(engine, window, "Click an element to hide it (Esc cancels)");
+                }
+                false
+            }
+            "shields_clear_zaps" => {
+                let host = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned));
+                if let (Some(sh), Some(h)) = (&self.shields, host) {
+                    sh.clear_user_hides(&h);
+                    let _ = sh.save_user_hides(&self.zap_path);
+                    if let Some(t) = tab {
+                        let _ = engine.reload(t, false);
+                    }
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            "window_minimize" => {
+                engine.window_minimize(window);
+                false
+            }
+            "window_maximize" => {
+                engine.window_toggle_maximize(window);
+                false
+            }
+            "window_close" => {
+                engine.window_close(window);
+                false
+            }
+            "agent_run" if v.get("background").and_then(Value::as_bool) == Some(true) => {
+                if text.trim().is_empty() {
+                    return false;
+                }
+                let start = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .map(|s| s.current().url.clone())
+                    .filter(|u| u.starts_with("http"))
+                    .unwrap_or_else(|| crate::DEFAULT_URL.to_owned());
+                if self.start_bg_task(engine, window, text, &start).is_some() {
+                    self.toast(engine, window, "Running in the background (see Inbox)");
+                }
+                self.dirty.insert(window);
+                false
+            }
+            "schedule_add" => {
+                let every = v
+                    .get("every_minutes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(60)
+                    .clamp(5, 7 * 24 * 60);
+                let url = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .map(|s| s.current().url.clone())
+                    .filter(|u| u.starts_with("http"))
+                    .unwrap_or_else(|| crate::DEFAULT_URL.to_owned());
+                if !text.trim().is_empty() {
+                    let id = self.schedules.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                    self.schedules.push(Schedule {
+                        id,
+                        goal: text.to_owned(),
+                        url,
+                        every_minutes: every,
+                        next_at: now_secs() + every * 60,
+                    });
+                    self.save_schedules();
+                    self.toast(
+                        engine,
+                        window,
+                        &format!("Scheduled every {}", human_every(every)),
+                    );
+                }
+                self.dirty.insert(window);
+                false
+            }
+            "schedule_remove" | "schedule_run" => {
+                let id = v.get("schedule").and_then(Value::as_u64);
+                if cmd == "schedule_remove" {
+                    self.schedules.retain(|s| Some(s.id) != id);
+                    self.save_schedules();
+                } else if let Some(sch) = self.schedules.iter().find(|s| Some(s.id) == id).cloned()
+                {
+                    self.start_bg_task(engine, window, &sch.goal, &sch.url);
+                }
+                self.dirty.insert(window);
+                false
+            }
+            "task_stop" | "task_open" | "task_dismiss" | "task_approve" | "inbox_seen" => {
+                let id = v.get("task").and_then(Value::as_u64);
+                match cmd {
+                    "inbox_seen" => {
+                        for t in &mut self.tasks {
+                            t.unread = t.approval.is_some();
+                        }
+                    }
+                    "task_dismiss" => {
+                        if let Some(i) = self
+                            .tasks
+                            .iter()
+                            .position(|t| Some(t.id) == id && t.status != "running")
+                        {
+                            let t = self.tasks.remove(i);
+                            if self.window_of(t.tab).is_some() {
+                                self.close_tab(engine, t.tab);
+                            }
+                        }
+                    }
+                    _ => {
+                        let Some(t) = self.tasks.iter_mut().find(|t| Some(t.id) == id) else {
+                            return false;
+                        };
+                        match cmd {
+                            "task_stop" => {
+                                t.cancel.store(true, Ordering::SeqCst);
+                                if let Some((_, tx)) = t.approval.take() {
+                                    let _ = tx.send(false);
+                                }
+                            }
+                            "task_approve" => {
+                                let allow =
+                                    v.get("allow").and_then(Value::as_bool).unwrap_or(false);
+                                if let Some((_, tx)) = t.approval.take() {
+                                    let _ = tx.send(allow);
+                                }
+                            }
+                            _ => {
+                                let t_tab = t.tab;
+                                if let Some(w) = self.window_of(t_tab) {
+                                    engine.window_show(w);
+                                    model(self, w).activate(t_tab);
+                                    self.apply(engine, w);
+                                    engine.focus_tab(t_tab);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.dirty.insert(window);
+                false
+            }
+            "agent_run" => {
+                if self.agents.contains_key(&window) || text.trim().is_empty() {
+                    return false;
+                }
+                let Some(tab) = tab else {
+                    return false;
+                };
+                let mode = if v.get("mode").and_then(Value::as_str) == Some("act") {
+                    dsurf_agent::run::Mode::Act
+                } else {
+                    dsurf_agent::run::Mode::Ask
+                };
+                let settings = dsurf_llm::Settings::load(&self.agent_settings);
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.agents.insert(window, Arc::clone(&cancel));
+                let history: Vec<(String, String)> = v
+                    .get("history")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| {
+                        Some((
+                            t.get("q")?.as_str()?.chars().take(4000).collect(),
+                            t.get("a")?.as_str()?.chars().take(8000).collect(),
+                        ))
+                    })
+                    .collect();
+                engine.dock_show(window, "agent.html", agent_width());
+                crate::agent_host::spawn(
+                    window,
+                    tab,
+                    text.to_owned(),
+                    mode,
+                    settings,
+                    cancel,
+                    history,
+                    None,
+                );
+                self.dirty.insert(window);
+                false
+            }
+            "agent_stop" => {
+                if let Some(c) = self.agents.get(&window) {
+                    c.store(true, Ordering::SeqCst);
+                }
+                if let Some(tx) = self.approvals.remove(&window) {
+                    let _ = tx.send(false);
+                }
+                false
+            }
+            "agent_approve" => {
+                let allow = v.get("allow").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(tx) = self.approvals.remove(&window) {
+                    let _ = tx.send(allow);
+                }
+                false
+            }
+            "doorbell_answer" => {
+                let allow = v.get("allow").and_then(Value::as_bool).unwrap_or(false);
+                let always = v.get("always").and_then(Value::as_bool).unwrap_or(false);
+                if let Some((identity, tx)) = self.doorbell.take() {
+                    let client = identity.split('\n').next().unwrap_or("").to_owned();
+                    if allow {
+                        log(&format!(
+                            "dsurf control: user allowed MCP client {client:?}"
+                        ));
+                        self.mcp_allowed.insert(client);
+                        if always && !identity.ends_with("\n?") {
+                            self.mcp_always.insert(identity);
+                            self.save_mcp_always();
+                        }
+                    }
+                    let _ = tx.send(allow);
+                }
+                false
+            }
+            "agent_backend" => {
+                // "dcode": run the panel on dcode-ai; anything else: Claude API.
+                let mut settings = dsurf_llm::Settings::load(&self.agent_settings);
+                settings.backend = (text == "dcode").then(|| "dcode".to_owned());
+                if let Err(e) = settings.save(&self.agent_settings) {
+                    log(&format!("dsurf agent: cannot save settings: {e}"));
+                }
+                self.agent_has_key = settings.ready();
+                self.agent_dcode = settings.uses_dcode();
+                crate::acp::forget(window);
+                for w in self.windows.keys() {
+                    self.dirty.insert(*w);
+                }
+                false
+            }
+            "agent_new_chat" => {
+                crate::acp::forget(window);
+                false
+            }
+            "agent_set_key" => {
+                let mut settings = dsurf_llm::Settings::load(&self.agent_settings);
+                match settings.store_key(text, &self.agent_settings) {
+                    Ok(place) => {
+                        self.toast(engine, window, &format!("API key saved in the {place}"))
+                    }
+                    Err(e) => log(&format!("dsurf agent: cannot save settings: {e}")),
+                }
+                self.agent_has_key = settings.ready();
+                for w in self.windows.keys() {
+                    self.dirty.insert(*w);
+                }
+                false
+            }
+            "toggle_agent" => {
+                if engine.dock_visible(window) {
+                    engine.dock_hide(window);
+                    if let Some(t) = tab {
+                        engine.focus_tab(t);
+                    }
+                } else {
+                    engine.dock_show(window, "agent.html", agent_width());
+                    self.push_state(engine, window);
+                    engine.dock_focus(window);
+                    engine.dock_execute(window, "window.dsurf && dsurf.focus()");
+                }
+                false
+            }
+            "agent_ready" => {
+                self.push_state(engine, window);
+                engine.dock_execute(window, "window.dsurf && dsurf.focus()");
+                false
+            }
+            c => {
+                if let Some(changed) = self.run_panel(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_import(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_work(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_extras(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_hub(engine, window, c, v, tab) {
+                    return changed;
+                }
+                log(&format!("dsurf: unknown UI command {cmd:?}"));
+                false
+            }
+        }
+    }
+
+    /// Zen-style floating URL bar (also the command palette).
+    fn focus_address(&mut self, engine: &mut CefEngine, window: WindowId, new_tab: bool) {
+        self.open_float(engine, window, if new_tab { "new" } else { "url" });
+    }
+
+    fn open_float(&mut self, engine: &mut CefEngine, window: WindowId, mode: &str) {
+        let url = if mode == "url" {
+            self.windows
+                .get(&window)
+                .and_then(Model::active)
+                .and_then(|t| engine.tab_state(t).ok())
+                .map(|s| s.current().url.clone())
+                .filter(|u| u != "about:blank")
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        engine.float_show(window);
+        self.push_state(engine, window);
+        self.float_pending
+            .insert(window, (mode.to_owned(), url.clone()));
+        let (m, u) = (Value::String(mode.to_owned()), Value::String(url));
+        engine.float_execute(window, &format!("window.dsurf && dsurf.open({m}, {u})"));
+    }
+
+    fn end_peek(&mut self, engine: &mut CefEngine, window: WindowId) {
+        if self.peeking.remove(&window) {
+            let compact = self.windows.get(&window).is_some_and(|m| m.compact);
+            engine.set_sidebar_width(window, if compact { EDGE_WIDTH } else { sidebar_width() });
+            self.dirty.insert(window);
+        }
+    }
+
+    fn tab_json(&self, engine: &CefEngine, tab: TabId) -> Value {
+        let Ok(s) = engine.tab_state(tab) else {
+            return json!({ "id": tab.0, "title": "", "url": "" });
+        };
+        let meta = self.meta.get(&tab);
+        let cur = s.current();
+        let name = self
+            .windows
+            .values()
+            .find_map(|m| m.names.get(&tab).cloned());
+        json!({
+            "id": tab.0,
+            "title": name.clone().unwrap_or_else(|| cur.title.clone()),
+            "renamed": name.is_some(),
+            "playing": self.playing.contains(&tab),
+            "muted": engine.is_audio_muted(tab),
+            "pinned_url": self.windows.values().find_map(|m| m.pinned_urls.get(&tab).cloned()),
+            "url": cur.url,
+            "favicon": meta.map_or("", |m| m.favicon.as_str()),
+            "loading": meta.is_some_and(|m| m.loading),
+            "lifecycle": s.lifecycle,
+            "blocked": s.blocked_requests,
+        })
+    }
+
+    fn push_state(&self, engine: &CefEngine, window: WindowId) {
+        let Some(m) = self.windows.get(&window) else {
+            return;
+        };
+        let tabs =
+            |v: &[TabId]| -> Vec<Value> { v.iter().map(|t| self.tab_json(engine, *t)).collect() };
+        let active = m.active();
+        let active_state = active.and_then(|t| engine.tab_state(t).ok());
+        let host = active_state
+            .as_ref()
+            .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned));
+        let shields = match (&self.shields, &host) {
+            (Some(sh), Some(h)) => json!({
+                "enabled": true,
+                "host": h,
+                "mode": sh.mode_for_host(h),
+                "blocked_total": sh.stats().blocked,
+                "zapped": sh.user_hide_count(h),
+            }),
+            (Some(sh), None) => json!({ "enabled": true, "blocked_total": sh.stats().blocked }),
+            (None, _) => json!({ "enabled": false }),
+        };
+        let state = json!({
+            "window": window.0,
+            "compact": m.compact,
+            "peeking": self.peeking.contains(&window),
+            "current": m.workspace().id,
+            "essentials": tabs(&m.essentials),
+            "workspaces": m.workspaces.iter().map(|w| json!({
+                "id": w.id,
+                "name": w.name,
+                "icon": w.icon,
+                "color": w.color,
+                "profile": w.profile,
+                "theme": w.theme,
+                "pinned": tabs(&w.pinned),
+                                "folders": w.folders.iter().map(|f| json!({
+                    "id": f.id, "name": f.name, "collapsed": f.collapsed, "tabs": tabs(&f.tabs),
+                    "feed": f.feed,
+                    "items": self.live_items.get(&f.id).map(|(i, _)| i.iter().map(|(t, u)| json!({"title": t, "url": u})).collect::<Vec<_>>()).unwrap_or_default(),
+                })).collect::<Vec<_>>(),
+                "tabs": tabs(&w.tabs),
+                "active": w.active.map(|t| t.0),
+            })).collect::<Vec<_>>(),
+            "split": m.split.iter().map(|t| t.0).collect::<Vec<_>>(),
+            "active": active.map(|t| t.0),
+            "nav": active_state.as_ref().map(|s| json!({
+                "url": s.current().url,
+                "title": s.current().title,
+                "can_back": s.history_index > 0,
+                "can_forward": s.history_index + 1 < s.history.len(),
+                "loading": active.and_then(|t| self.meta.get(&t)).is_some_and(|m| m.loading),
+                "blocked": s.blocked_requests,
+                "zoom": active.and_then(|t| engine.zoom(t).ok()).unwrap_or(0.0),
+                "bookmarked": self.stores.peek(&m.workspace().profile).is_some_and(|st| st.bookmarks.find_url(&s.current().url).is_some()),
+            })),
+            "shields": shields,
+            "closed": self.closed.len(),
+            "media": m.all_tabs().into_iter().filter(|t| self.playing.contains(t)).map(|t| self.tab_json(engine, t)).collect::<Vec<_>>(),
+            "downloads": self.downloads.iter().take(6).collect::<Vec<_>>(),
+            "route": active_state.as_ref().and_then(|s| self.route_for(&s.current().url).map(str::to_owned)),
+            "split_layout": m.split_layout,
+            "sidebar_right": m.sidebar_right,
+            "private": self.private_windows.contains(&window),
+            "glance": self.glances.get(&window).and_then(|g| engine.tab_state(*g).ok()).map(|s| json!({
+                "url": s.current().url, "title": s.current().title,
+            })),
+                        "tasks": self.tasks.iter().filter(|t| t.origin == window).map(|t| json!({
+                "id": t.id,
+                "goal": t.goal,
+                "status": t.status,
+                "answer": t.answer,
+                "steps": t.steps,
+                "unread": t.unread,
+                "approval": t.approval.as_ref().map(|(why, _)| why.clone()),
+            })).collect::<Vec<_>>(),
+                        "schedules": self.schedules.iter().map(|s| json!({
+                "id": s.id, "goal": s.goal, "url": s.url, "every": human_every(s.every_minutes),
+                "next_in_minutes": s.next_at.saturating_sub(now_secs()) / 60,
+            })).collect::<Vec<_>>(),
+                        "welcome": self.welcome_flag.is_some(),
+            "inbox_unread": self.tasks.iter().filter(|t| t.origin == window && t.unread).count(),
+            "prefs": crate::prefs::with(crate::prefs::Prefs::ui_json),
+            "profiles": crate::prefs::with(|p| p.profiles.clone()),
+            "dock": engine.dock_page(window),
+            "agent": {
+                "has_key": self.agent_has_key,
+                "backend": if self.agent_dcode { "dcode" } else { "claude" },
+                "running": self.agents.contains_key(&window),
+                "awaiting_approval": self.approvals.contains_key(&window),
+            },
+        });
+        let script = format!("window.dsurf && dsurf.update({state})");
+        engine.ui_execute(window, &script);
+        engine.float_execute(window, &script);
+        engine.dock_execute(window, &script);
+        if engine.topbar_visible(window) {
+            engine.topbar_execute(window, &script);
+        }
+    }
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body class="start-body">
+<div class="grain"></div>
+<button class="icon-btn start-close" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+<main class="start">
+  <div class="clock" id="clock"></div>
+  <div class="greet" id="greet"></div>
+  <form id="search" class="start-search" autocomplete="off">
+    <i data-ic="magnifying-glass" class="lg"></i>
+    <input id="q" spellcheck="false" placeholder="Search or enter address">
+  </form>
+  <div class="tiles" id="tiles"></div>
+  <div class="start-cards">
+    <section class="scard" id="today"></section>
+    <section class="scard" id="side"></section>
+  </div>
+</main>
+<script src="theme.js"></script>
+<script src="when.js"></script>
+<script src="start.js"></script>
+</body>
+</html>

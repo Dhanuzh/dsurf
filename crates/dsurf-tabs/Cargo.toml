@@ -1,0 +1,22 @@
+[package]
+name = "dsurf-tabs"
+description = "Tab lifecycle for dsurf: freeze/sleep policy and the RAM governor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsurf-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+dsurf-engine-mock.workspace = true
+
+[lints]
+workspace = true

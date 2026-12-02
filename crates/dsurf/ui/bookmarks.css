@@ -1,0 +1,31 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text); font: 12.5px/1 var(--font); user-select: none; }
+/* Same colour as the frame around the page, so the closed strip disappears. */
+body { background: var(--frame, var(--bg-solid)); }
+/* Closed: a thin strip; hovering it opens the bar. */
+#bar { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 4px 0 6px; -webkit-app-region: drag;
+  opacity: 0; transform: translateY(-6px); transition: opacity var(--d2) var(--ease), transform var(--d2) var(--ease); }
+body.open #bar { opacity: 1; transform: none; }
+#grip { position: fixed; left: 50%; top: 2px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: var(--border-strong);
+  transition: opacity var(--d2) var(--ease); }
+body.open #grip { opacity: 0; }
+#items { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; overflow: hidden; position: relative; }
+.bm { display: flex; align-items: center; gap: 7px; height: 28px; max-width: 190px; flex: none; padding: 0 9px 0 7px; border: 0; border-radius: 8px;
+  background: none; color: var(--text-2); font: inherit; cursor: default; -webkit-app-region: no-drag;
+  transition: background var(--d1) var(--ease), color var(--d1); }
+.bm:hover { background: var(--hover); color: var(--text); }
+.bm:active { transform: scale(.97); }
+.bm span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bm img, .bm .ic { width: 15px; height: 15px; flex: none; border-radius: 3px; }
+.bm .ic { color: var(--accent); }
+.bm .letter { width: 15px; height: 15px; flex: none; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700;
+  background: var(--active); color: var(--text-2); }
+.bm.hidden { visibility: hidden; position: absolute; pointer-events: none; }
+.hint { color: var(--muted); padding: 0 8px; white-space: nowrap; }
+#wc { display: flex; align-items: center; gap: 0; flex: none; -webkit-app-region: no-drag; }
+#wc button { width: 40px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--icon); display: grid; place-items: center;
+  transition: background var(--d1) var(--ease), color var(--d1); }
+#wc button:hover { background: var(--hover); color: var(--text); }
+#wc #w-close:hover { background: #e5484d; color: #fff; }
+#wc .sep { width: 1px; height: 18px; background: var(--border-strong); margin: 0 4px; }

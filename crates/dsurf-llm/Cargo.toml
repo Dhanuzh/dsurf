@@ -1,0 +1,25 @@
+[package]
+name = "dsurf-llm"
+description = "dsurf model access: Claude Messages API over raw HTTP (no official Rust SDK)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq = { version = "3", features = ["json"] }
+
+[lints]
+workspace = true
+
+# The API key lives in Windows Credential Manager; elsewhere in the 0600
+# settings file (Secret Service support needs D-Bus and is future work).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

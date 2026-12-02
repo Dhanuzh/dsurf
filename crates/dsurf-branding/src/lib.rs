@@ -44,6 +44,11 @@ pub const CONTROL_PIPE_BASE: &str = r"\\.\pipe\dsurf-control";
 /// Internal scheme serving the browser UI (sidebar, palette, agent panel).
 pub const UI_SCHEME: &str = "dsurf";
 
+/// dsurf's app icon (window, taskbar), PNG at 32/64/256 px.
+pub const ICON_PNG_32: &[u8] = include_bytes!("../assets/icon-32.png");
+pub const ICON_PNG_64: &[u8] = include_bytes!("../assets/icon-64.png");
+pub const ICON_PNG_256: &[u8] = include_bytes!("../assets/icon-256.png");
+
 #[cfg(test)]
 mod tests {
     use super::*;

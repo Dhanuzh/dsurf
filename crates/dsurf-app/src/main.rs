@@ -34,8 +34,8 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!("{PRODUCT_NAME}: {PRODUCT_TAGLINE}\n");
-    println!("USAGE:\n    dsurf [demo]       run a scripted session on the mock engine");
-    println!("    dsurf --version");
+    println!("USAGE:\n    dsurf-demo [demo]  run a scripted session on the mock engine");
+    println!("    dsurf-demo --version");
 }
 
 fn run_demo() -> ExitCode {
@@ -65,6 +65,8 @@ fn run_demo() -> ExitCode {
             TabOptions {
                 background: true,
                 lite_mode: true,
+                overlay: false,
+                profile: None,
             },
         )?;
 

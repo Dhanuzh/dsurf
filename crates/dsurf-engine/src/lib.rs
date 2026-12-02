@@ -16,8 +16,10 @@
 #![forbid(unsafe_code)]
 
 pub mod conformance;
+mod filter;
 mod types;
 
+pub use filter::*;
 pub use types::*;
 
 /// Result alias for engine calls.
@@ -57,6 +59,17 @@ pub trait Engine {
     /// Open a tab in a window and start loading `url`.
     fn open_tab(&mut self, window: WindowId, url: &str, opts: TabOptions) -> Result<TabId>;
 
+    /// Recreate a tab from saved history **without loading it**: the tab
+    /// starts [`Lifecycle::Discarded`] (no renderer, ~0 RAM) and loads
+    /// `history[index]` when activated. Used by session restore.
+    fn restore_tab(
+        &mut self,
+        window: WindowId,
+        history: Vec<HistoryEntry>,
+        index: usize,
+        opts: TabOptions,
+    ) -> Result<TabId>;
+
     /// Close a tab.
     fn close_tab(&mut self, tab: TabId) -> Result<()>;
 
@@ -88,6 +101,21 @@ pub trait Engine {
         method: &str,
         params: serde_json::Value,
     ) -> Result<CallId>;
+
+    /// Forward this tab's DevTools *events* as [`EngineEvent::DevToolsEvent`]
+    /// (off by default; events are only produced for enabled domains).
+    fn devtools_events(&mut self, _tab: TabId, _on: bool) {}
+}
+
+/// Validate a saved history before restoring it.
+pub fn validate_history(history: &[HistoryEntry], index: usize) -> Result<()> {
+    if history.is_empty() || index >= history.len() {
+        return Err(EngineError::Backend(format!(
+            "invalid history: {} entries, index {index}",
+            history.len()
+        )));
+    }
+    history.iter().try_for_each(|e| validate_url(&e.url))
 }
 
 /// Minimal URL check shared by backends so they reject the same inputs.

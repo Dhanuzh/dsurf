@@ -1,0 +1,16 @@
+[package]
+name = "dsurf-mcp"
+description = "dsurf MCP: control-socket protocol and the `dsurf-mcp` stdio bridge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+serde.workspace = true
+interprocess = "2"
+
+[lints]
+workspace = true

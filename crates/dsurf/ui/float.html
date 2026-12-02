@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dsurf command bar</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="float.css">
+<link rel="stylesheet" href="mods.css">
+<script src="icons.js"></script>
+</head>
+<body>
+<div id="bar" role="dialog" aria-label="Command bar">
+  <div id="field">
+    <span id="mode-icon" aria-hidden="true"></span>
+    <input id="q" spellcheck="false" autocomplete="off" aria-label="Search, address or command">
+  </div>
+  <div id="list" role="listbox"></div>
+  <div id="hint"><span><kbd>↑</kbd><kbd>↓</kbd> select</span><span><kbd>Enter</kbd> open</span><span><kbd>Alt</kbd>+<kbd>Enter</kbd> new tab</span><span><kbd>&gt;</kbd> commands</span><span class="grow"></span><span><kbd>Esc</kbd> close</span></div>
+  <div id="share" hidden></div>
+</div>
+<script src="theme.js"></script>
+<script src="float.js"></script>
+</body>
+</html>

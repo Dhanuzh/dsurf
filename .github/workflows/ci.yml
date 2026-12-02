@@ -30,11 +30,69 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Linux deps (Secret Service keychain)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --all-targets --locked
       - name: test
-        run: cargo test --workspace --locked
+        run: cargo test --locked
       - name: demo smoke test
         run: cargo run --locked -p dsurf-app -- demo
+
+  # Real Chromium: build dsurf on CEF and run the conformance + Shields
+  # selftest. CEF (~1 GB) is downloaded by cef-dll-sys and cached.
+  cef-selftest:
+    name: cef selftest (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CEF_PATH: ${{ github.workspace }}/.cef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cache CEF binaries
+        uses: actions/cache@v4
+        with:
+          path: .cef
+          key: cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: download CEF
+        shell: bash
+        run: |
+          if [ ! -d "$CEF_PATH" ] || [ -z "$(ls -A "$CEF_PATH")" ]; then
+            cargo install --locked export-cef-dir --version '=158.0.0'
+            export-cef-dir --force "$CEF_PATH"
+          fi
+      - name: Linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config ninja-build xvfb libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
+            libgbm1 libpango-1.0-0 libasound2t64
+      - name: Windows deps
+        if: runner.os == 'Windows'
+        run: choco install ninja -y
+      - name: bundle
+        run: cargo xtask bundle -o target/bundle
+      - name: selftest (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cd target/bundle
+          LD_LIBRARY_PATH=$PWD xvfb-run -a ./dsurf --selftest
+      - name: selftest (Windows, sandboxed)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:DSURF_SELFTEST_LOG = "$PWD\target\bundle\selftest.log"
+          $p = Start-Process -FilePath target\bundle\dsurf.exe -ArgumentList '--selftest' -Wait -PassThru
+          Get-Content $env:DSURF_SELFTEST_LOG
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }

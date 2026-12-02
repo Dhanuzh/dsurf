@@ -1,0 +1,21 @@
+[package]
+name = "dsurf-engine-cef"
+description = "CEF (Chromium Embedded Framework) backend for the dsurf Engine trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsurf-branding.workspace = true
+dsurf-engine.workspace = true
+serde_json.workspace = true
+cef.workspace = true
+
+[lints.rust]
+# The cef crate's wrap_* macros expand to code this crate does not control.
+missing_debug_implementations = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
