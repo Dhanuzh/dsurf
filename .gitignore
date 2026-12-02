@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+# CEF binaries (downloaded by build tooling, Phase 1+)
+/cef/
+*.log
+.env
+.claude/settings.local.json
