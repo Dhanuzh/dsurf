@@ -2,7 +2,7 @@
 
 A Chromium-based, low-RAM browser with a Zen-style UI, built-in Shields (ad and tracker blocking), and an AI agent that keeps you in the loop. Written in Rust.
 
-**Status: Phases 3–5 in progress (pre-alpha).** dsurf runs on Windows (sandboxed) and Linux with its own Zen-style sidebar (vertical tabs, essentials, workspaces, split view, compact mode, `Ctrl+K` palette), built-in Shields (network + cosmetic blocking, scriptlets, cookie-banner rejection), a RAM governor, session restore, an in-browser agent (Ask / Act with browser-enforced safety rules and approvals) and an MCP server for external agents. Everything is exercised by `--selftest` inside real Chromium. See [PLAN.md](PLAN.md), [docs/spikes/](docs/spikes/) and [reports/](reports/).
+**Status: 0.1.0, first public release (pre-alpha).** Download it from [Releases](https://github.com/Dhanuzh/dsurf/releases). dsurf runs on Windows (sandboxed) and Linux with a Zen-style sidebar (spaces, Essentials, pinned tabs, folders, split view — drag a tab onto the page — Glance, compact mode, bookmarks bar, `Ctrl+K` command bar, Start page), built-in Shields (network + cosmetic blocking, scriptlets, cookie banners), Boosts and Mods, profiles with their own cookies/history/bookmarks, private windows, import from other browsers, an in-browser agent (Ask / Act, approvals, background tasks), the **Work** canvas (parallel helpers), Notes / Tasks / Focus, reader view, a desktop launcher (`Ctrl+Shift+Space`), and an MCP server for external agents. Everything is exercised by `--selftest` inside real Chromium. See [PLAN.md](PLAN.md) and [docs/zen-parity.md](docs/zen-parity.md).
 
 ## Layout
 
@@ -15,6 +15,7 @@ A Chromium-based, low-RAM browser with a Zen-style UI, built-in Shields (ad and 
 | `dsurf-shields` | Built-in blocker (adblock-rust): network + cosmetic filtering, tracking-param stripping, De-AMP, list updater. |
 | `dsurf-tabs` | Window model (essentials, workspaces, pinned tabs, split view), address-field parsing and keymap, RAM governor, session save/restore. |
 | `dsurf-agent` | Agent primitives: accessibility snapshot with refs, trusted click/type with hit-testing, browser-enforced safety policy, the Ask/Act loop. |
+| `dsurf-import` | Reads bookmarks, history and pinned sites from Chrome, Edge, Brave, Firefox, Zen, Arc and others (adapted from Zephium, MPL-2.0). |
 | `dsurf-llm` | Claude Messages API client (raw HTTP; bring your own key). |
 | `dsurf-mcp` | Control-socket protocol and the `dsurf-mcp` stdio bridge for MCP clients. |
 | `dsurf` | The browser: sidebar UI (`crates/dsurf/ui`), browser controller, agent host, control server. Windows: `dsurf.exe` (CEF's sandboxed bootstrap) + `dsurf.dll`. `--selftest` runs everything in Chromium. |

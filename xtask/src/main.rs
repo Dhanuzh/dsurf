@@ -62,6 +62,9 @@ fn package(out: &std::path::Path) -> Result<PathBuf, String> {
     let version = env!("CARGO_PKG_VERSION");
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let name = format!("dsurf-{version}-{os}-{arch}");
+    // Absolute: tar runs inside `parent`, so a relative archive path would
+    // point one level too deep.
+    let out = &std::path::absolute(out).map_err(|e| e.to_string())?;
     let parent = out.parent().unwrap_or(std::path::Path::new("."));
     #[cfg(target_os = "linux")]
     {
