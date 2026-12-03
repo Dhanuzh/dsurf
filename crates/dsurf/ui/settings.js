@@ -619,7 +619,7 @@ const BUILD = {
   about() {
     const a = D.about;
     const hero = el("div", "about-hero");
-    const big = el("div", "big"); big.append(dsurfIcons.ic("compass", "xl"));
+    const big = el("img", "big-logo"); big.src = "logo.png"; big.alt = "";
     const t = el("div");
     t.append(el("h1", "", "dsurf"), el("div", "muted", `Version ${a.version} · Chromium ${a.chromium}`));
     hero.append(big, t);

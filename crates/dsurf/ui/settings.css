@@ -160,3 +160,4 @@ input[type="color"] { width: 34px; height: 30px; border: 0; padding: 0; backgrou
   .cards { grid-template-columns: 1fr 1fr; }
 }
 .ok-chip { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.about-hero .big-logo { width: 72px; height: 72px; border-radius: 18px; box-shadow: 0 8px 26px rgba(30, 90, 255, .35); }

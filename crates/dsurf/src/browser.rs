@@ -358,6 +358,7 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "when.js" => (include_bytes!("../ui/when.js"), "text/javascript"),
         "icons.js" => (include_bytes!("../ui/icons.js"), "text/javascript"),
         "inter.woff2" => (include_bytes!("../ui/inter.woff2"), "font/woff2"),
+        "logo.png" => (dsurf_branding::ICON_PNG_256, "image/png"),
         "settings.html" => (include_bytes!("../ui/settings.html"), "text/html"),
         "settings.css" => (include_bytes!("../ui/settings.css"), "text/css"),
         "settings.js" => (include_bytes!("../ui/settings.js"), "text/javascript"),
