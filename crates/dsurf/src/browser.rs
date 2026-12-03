@@ -1345,7 +1345,13 @@ impl Browser {
         }
         let window = engine.open_window(profile).map_err(|e| e.to_string())?;
         let mut model = Model::default();
-        model.rename_workspace(model.workspace().id, "Agent", Some("ph:robot"));
+        // Say whose logins this window has, so a shared profile is obvious.
+        let label = if choice == "agent" {
+            "Agent"
+        } else {
+            "Agent · your logins"
+        };
+        model.rename_workspace(model.workspace().id, label, Some("ph:robot"));
         self.windows.insert(window, model);
         self.mcp_window = Some(window);
         Ok(window)
