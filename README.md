@@ -81,3 +81,7 @@ CARGO_TARGET_DIR=~/.cache/dsurf-target cargo test --workspace
 ## License
 
 [MPL-2.0](LICENSE). dsurf does not include GPL or AGPL code; ideas from other browsers are reimplemented clean-room.
+
+## Code signing policy
+
+See [CODE_SIGNING.md](CODE_SIGNING.md). Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application in progress). Privacy: [PRIVACY.md](PRIVACY.md); dsurf has no telemetry.

@@ -77,6 +77,10 @@ fn package(out: &std::path::Path) -> Result<PathBuf, String> {
                 .map_err(|e| format!("copy {from}: {e}"))?;
         }
     }
+    // Build leftovers users do not need (debug symbols, link library, CMake).
+    for junk in ["dsurf.pdb", "libcef.lib", "CMakeLists.txt", "archive.json"] {
+        let _ = std::fs::remove_file(out.join(junk));
+    }
     let archive = parent.join(if cfg!(windows) {
         format!("{name}.zip")
     } else {
@@ -240,7 +244,44 @@ fn add_mcp_bridge(out: &std::path::Path, release: bool) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn bundle(out: &std::path::Path, release: bool) -> Result<PathBuf, String> {
-    cef::build_util::win::build_bundle(out, "dsurf", release).map_err(|e| e.to_string())
+    let exe = cef::build_util::win::build_bundle(out, "dsurf", release).map_err(|e| e.to_string())?;
+    brand_exe(&exe)?;
+    Ok(exe)
+}
+
+/// `dsurf.exe` is CEF's prebuilt `bootstrap.exe`: give it dsurf's icon,
+/// product name and version (shown by Windows, required for code signing).
+/// Uses rcedit (`RCEDIT` env var, or `rcedit-x64.exe`/`rcedit.exe` on PATH);
+/// skipped with a warning when it is not installed.
+#[cfg(target_os = "windows")]
+fn brand_exe(exe: &std::path::Path) -> Result<(), String> {
+    let tool = std::env::var_os("RCEDIT")
+        .map(PathBuf::from)
+        .or_else(|| {
+            ["rcedit-x64.exe", "rcedit.exe"].iter().find_map(|name| {
+                std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
+            })
+        });
+    let Some(tool) = tool else {
+        eprintln!("warning: rcedit not found; dsurf.exe keeps CEF's icon and version info");
+        return Ok(());
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/dsurf-branding/assets/dsurf.ico");
+    let status = std::process::Command::new(tool)
+        .arg(exe)
+        .arg("--set-icon")
+        .arg(icon)
+        .args(["--set-file-version", version, "--set-product-version", version])
+        .args(["--set-version-string", "ProductName", "dsurf"])
+        .args(["--set-version-string", "FileDescription", "dsurf browser"])
+        .args(["--set-version-string", "CompanyName", "dsurf"])
+        .args(["--set-version-string", "OriginalFilename", "dsurf.exe"])
+        .args(["--set-version-string", "InternalName", "dsurf"])
+        .args(["--set-version-string", "LegalCopyright", "dsurf contributors, MPL-2.0"])
+        .status()
+        .map_err(|e| format!("rcedit: {e}"))?;
+    if status.success() { Ok(()) } else { Err("rcedit failed".into()) }
 }
 
 #[cfg(target_os = "linux")]

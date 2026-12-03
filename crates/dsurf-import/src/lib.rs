@@ -470,7 +470,11 @@ pub fn write_test_chrome(
     visits: &[(&str, &str, i64)],
 ) -> std::io::Result<PathBuf> {
     let dir = match Os::HOST {
-        Os::Windows => home.join("Local").join("Google").join("Chrome").join("User Data"),
+        Os::Windows => home
+            .join("Local")
+            .join("Google")
+            .join("Chrome")
+            .join("User Data"),
         Os::Mac => home.join("Library/Application Support/Google/Chrome"),
         Os::Linux => home.join(".config").join("google-chrome"),
     }
@@ -491,8 +495,11 @@ pub fn write_test_chrome(
     .map_err(std::io::Error::other)?;
     for (i, (url, title, at)) in visits.iter().enumerate() {
         let id = i64::try_from(i).unwrap_or(0) + 1;
-        conn.execute("INSERT INTO urls VALUES (?1, ?2, ?3)", rusqlite::params![id, url, title])
-            .map_err(std::io::Error::other)?;
+        conn.execute(
+            "INSERT INTO urls VALUES (?1, ?2, ?3)",
+            rusqlite::params![id, url, title],
+        )
+        .map_err(std::io::Error::other)?;
         conn.execute(
             "INSERT INTO visits VALUES (?1, ?1, ?2)",
             rusqlite::params![id, (at + 11_644_473_600) * 1_000_000],
@@ -501,7 +508,6 @@ pub fn write_test_chrome(
     }
     Ok(dir)
 }
-
 
 #[cfg(test)]
 mod tests {

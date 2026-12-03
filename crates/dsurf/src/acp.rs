@@ -102,7 +102,11 @@ fn check_version(init: &Value, which: &str) -> Result<(), String> {
             "dcode-ai {} ({which}) is too old for the agent panel — it needs {a}.{b}.{c} or newer. \
              Update that copy (or remove it so dsurf uses the one in WSL), or point \
              \"dcode_command\" in agent.json at a newer one.",
-            if reported.is_empty() { "of unknown version" } else { reported }
+            if reported.is_empty() {
+                "of unknown version"
+            } else {
+                reported
+            }
         )),
     }
 }
@@ -431,12 +435,10 @@ pub fn fake_agent() -> i32 {
         };
         let id = v["id"].clone();
         match v["method"].as_str() {
-            Some("initialize") => {
-                send(json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "protocolVersion": 1,
-                    "agentInfo": {"name": "dcode-ai", "version": format!("{}.{}.{}", MIN_DCODE.0, MIN_DCODE.1, MIN_DCODE.2)},
-                }}))
-            }
+            Some("initialize") => send(json!({"jsonrpc": "2.0", "id": id, "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "dcode-ai", "version": format!("{}.{}.{}", MIN_DCODE.0, MIN_DCODE.1, MIN_DCODE.2)},
+            }})),
             Some("session/new") => {
                 send(json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "fake"}}))
             }
@@ -504,7 +506,11 @@ mod tests {
         assert!(check_version(&init("1.2.0"), "a").is_ok());
         let e = check_version(&init("1.1.1"), r"C:\dcode-ai.exe").unwrap_err();
         assert!(e.contains("1.1.1") && e.contains(r"C:\dcode-ai.exe") && e.contains("1.1.3"));
-        assert!(check_version(&json!({}), "a").unwrap_err().contains("unknown version"));
+        assert!(
+            check_version(&json!({}), "a")
+                .unwrap_err()
+                .contains("unknown version")
+        );
     }
 
     #[test]

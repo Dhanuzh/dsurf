@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use crate::{snapshot, Browser, ImportError, ImportNode, ImportedVisit, Locations, Os, Profile};
+use crate::{Browser, ImportError, ImportNode, ImportedVisit, Locations, Os, Profile, snapshot};
 
 /// Where each browser keeps its profile tree (the directory holding
 /// `profiles.ini`), most current first. On Linux the same browser may be a

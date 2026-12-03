@@ -41,20 +41,68 @@ pub fn make_default() -> Result<String, String> {
     let entries: Vec<(String, &str, String)> = vec![
         (base.to_owned(), "", "dsurf".to_owned()),
         (format!(r"{base}\DefaultIcon"), "", icon.clone()),
-        (format!(r"{base}\shell\open\command"), "", format!("\"{exe}\"")),
+        (
+            format!(r"{base}\shell\open\command"),
+            "",
+            format!("\"{exe}\""),
+        ),
         (cap.clone(), "ApplicationName", "dsurf".to_owned()),
-        (cap.clone(), "ApplicationDescription", dsurf_branding::PRODUCT_TAGLINE.to_owned()),
+        (
+            cap.clone(),
+            "ApplicationDescription",
+            dsurf_branding::PRODUCT_TAGLINE.to_owned(),
+        ),
         (cap.clone(), "ApplicationIcon", icon.clone()),
-        (format!(r"{cap}\URLAssociations"), "http", "dsurfURL".to_owned()),
-        (format!(r"{cap}\URLAssociations"), "https", "dsurfURL".to_owned()),
-        (format!(r"{cap}\FileAssociations"), ".html", "dsurfURL".to_owned()),
-        (format!(r"{cap}\FileAssociations"), ".htm", "dsurfURL".to_owned()),
-        (format!(r"{cap}\StartMenu"), "StartMenuInternet", "dsurf".to_owned()),
-        (r"HKCU\Software\RegisteredApplications".to_owned(), "dsurf", r"Software\Clients\StartMenuInternet\dsurf\Capabilities".to_owned()),
-        (r"HKCU\Software\Classes\dsurfURL".to_owned(), "", "dsurf URL".to_owned()),
-        (r"HKCU\Software\Classes\dsurfURL".to_owned(), "URL Protocol", String::new()),
-        (r"HKCU\Software\Classes\dsurfURL\DefaultIcon".to_owned(), "", icon),
-        (r"HKCU\Software\Classes\dsurfURL\shell\open\command".to_owned(), "", open),
+        (
+            format!(r"{cap}\URLAssociations"),
+            "http",
+            "dsurfURL".to_owned(),
+        ),
+        (
+            format!(r"{cap}\URLAssociations"),
+            "https",
+            "dsurfURL".to_owned(),
+        ),
+        (
+            format!(r"{cap}\FileAssociations"),
+            ".html",
+            "dsurfURL".to_owned(),
+        ),
+        (
+            format!(r"{cap}\FileAssociations"),
+            ".htm",
+            "dsurfURL".to_owned(),
+        ),
+        (
+            format!(r"{cap}\StartMenu"),
+            "StartMenuInternet",
+            "dsurf".to_owned(),
+        ),
+        (
+            r"HKCU\Software\RegisteredApplications".to_owned(),
+            "dsurf",
+            r"Software\Clients\StartMenuInternet\dsurf\Capabilities".to_owned(),
+        ),
+        (
+            r"HKCU\Software\Classes\dsurfURL".to_owned(),
+            "",
+            "dsurf URL".to_owned(),
+        ),
+        (
+            r"HKCU\Software\Classes\dsurfURL".to_owned(),
+            "URL Protocol",
+            String::new(),
+        ),
+        (
+            r"HKCU\Software\Classes\dsurfURL\DefaultIcon".to_owned(),
+            "",
+            icon,
+        ),
+        (
+            r"HKCU\Software\Classes\dsurfURL\shell\open\command".to_owned(),
+            "",
+            open,
+        ),
     ];
     for (key, name, value) in entries {
         let mut cmd = std::process::Command::new("reg");
@@ -66,10 +114,19 @@ pub fn make_default() -> Result<String, String> {
         }
         let out = no_window(&mut cmd).output().map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!("registry: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "registry: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
     }
-    let _ = no_window(std::process::Command::new("cmd").args(["/c", "start", "", "ms-settings:defaultapps?registeredAppUser=dsurf"])).spawn();
+    let _ = no_window(std::process::Command::new("cmd").args([
+        "/c",
+        "start",
+        "",
+        "ms-settings:defaultapps?registeredAppUser=dsurf",
+    ]))
+    .spawn();
     Ok("Choose dsurf in the Default apps page that just opened".into())
 }
 
@@ -83,7 +140,9 @@ fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
 #[cfg(not(windows))]
 pub fn make_default() -> Result<String, String> {
     let exe = exe().ok_or("cannot find dsurf")?;
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no HOME")?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("no HOME")?;
     let apps = home.join(".local/share/applications");
     std::fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
     let desktop = format!(
@@ -144,12 +203,20 @@ pub fn check_update() -> Result<Option<(String, String, String)>, String> {
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_owned();
+    let tag = v["tag_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_owned();
     if tag.is_empty() || !newer(&tag, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
     let page = v["html_url"].as_str().unwrap_or("").to_owned();
-    let want = if cfg!(windows) { [".exe", ".msi", "windows"] } else { [".appimage", ".tar.gz", "linux"] };
+    let want = if cfg!(windows) {
+        [".exe", ".msi", "windows"]
+    } else {
+        [".appimage", ".tar.gz", "linux"]
+    };
     let asset = v["assets"]
         .as_array()
         .into_iter()
@@ -163,7 +230,12 @@ pub fn check_update() -> Result<Option<(String, String, String)>, String> {
 
 /// `a` is a newer dotted version than `b`.
 pub fn newer(a: &str, b: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> { s.split(['.', '-', '+']).take(3).map(|x| x.parse().unwrap_or(0)).collect() };
+    let parse = |s: &str| -> Vec<u64> {
+        s.split(['.', '-', '+'])
+            .take(3)
+            .map(|x| x.parse().unwrap_or(0))
+            .collect()
+    };
     parse(a) > parse(b)
 }
 

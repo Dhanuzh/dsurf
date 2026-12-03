@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use dsurf_engine::{Engine, EngineEvent, Lifecycle, TabId};
 
-pub mod feeds;
 pub mod bookmarks;
+pub mod feeds;
 pub mod history;
 pub mod model;
 pub mod omnibox;

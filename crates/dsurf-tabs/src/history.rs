@@ -105,8 +105,11 @@ impl History {
             }
         }
         if self.entries.len() > MAX_ENTRIES {
-            let mut by_age: Vec<(u64, String)> =
-                self.entries.values().map(|v| (v.last, v.url.clone())).collect();
+            let mut by_age: Vec<(u64, String)> = self
+                .entries
+                .values()
+                .map(|v| (v.last, v.url.clone()))
+                .collect();
             by_age.sort_unstable();
             for (_, u) in by_age.into_iter().take(self.entries.len() - MAX_ENTRIES) {
                 self.entries.remove(&u);
@@ -179,7 +182,9 @@ impl History {
     pub fn top_sites(&self, limit: usize) -> Vec<Visit> {
         let mut by_host: HashMap<String, (u32, u64, String)> = HashMap::new();
         for v in self.entries.values() {
-            let Some(rest) = v.url.split("://").nth(1) else { continue };
+            let Some(rest) = v.url.split("://").nth(1) else {
+                continue;
+            };
             let host = rest.split('/').next().unwrap_or("").to_owned();
             if host.is_empty() {
                 continue;

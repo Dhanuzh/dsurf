@@ -21,9 +21,9 @@ mod acp;
 mod agent_host;
 mod browser;
 mod control;
-mod prefs;
 mod default_browser;
 mod launcher;
+mod prefs;
 mod share;
 mod vault;
 
@@ -236,7 +236,11 @@ pub fn run(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut u8) 
     // default browser.
     let url = {
         let v = value("url");
-        if v.is_empty() { url_args(cmd_line).into_iter().next().unwrap_or_default() } else { v }
+        if v.is_empty() {
+            url_args(cmd_line).into_iter().next().unwrap_or_default()
+        } else {
+            v
+        }
     };
 
     let custom_dir = value("user-data-dir");
@@ -303,7 +307,10 @@ pub fn run(main_args: &MainArgs, cmd_line: &CommandLine, sandbox_info: *mut u8) 
             if prefs::with(|p| p.clear_history_on_exit) {
                 let mut dirs = vec![root_cache_path.join("Default")];
                 dirs.extend(prefs::with(|p| {
-                    p.profiles.iter().map(|x| root_cache_path.join(prefs::profile_dir(&x.id))).collect::<Vec<_>>()
+                    p.profiles
+                        .iter()
+                        .map(|x| root_cache_path.join(prefs::profile_dir(&x.id)))
+                        .collect::<Vec<_>>()
                 }));
                 for d in dirs {
                     let _ = std::fs::remove_file(d.join("dsurf-history.json"));
@@ -445,8 +452,15 @@ pub(crate) fn set_sleep_after(minutes: u32) {
 /// Profiles removed in Settings: delete their folders on the next start
 /// (CEF may hold files open while running).
 fn remove_orphan_profiles(root: &std::path::Path) {
-    let keep: Vec<String> = prefs::with(|p| p.profiles.iter().map(|x| prefs::profile_dir(&x.id)).collect());
-    let Ok(dir) = std::fs::read_dir(root) else { return };
+    let keep: Vec<String> = prefs::with(|p| {
+        p.profiles
+            .iter()
+            .map(|x| prefs::profile_dir(&x.id))
+            .collect()
+    });
+    let Ok(dir) = std::fs::read_dir(root) else {
+        return;
+    };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with("Profile-") && !keep.contains(&name) && e.path().is_dir() {
@@ -1054,10 +1068,20 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
     //     Work: the goal runs as a helper task and its finding lands on
     //     the canvas as the answer (offline: no planning/write-up model).
     cmd(serde_json::json!({"cmd": "work_start", "text": "find the answer"}));
-    pump_until("work done", 25, || browser::work_latest().is_some_and(|(s, _)| s == "done"));
+    pump_until("work done", 25, || {
+        browser::work_latest().is_some_and(|(s, _)| s == "done")
+    });
     let (_, nodes) = browser::work_latest().expect("work");
-    assert!(nodes.iter().any(|(k, s, _)| k == "helper" && s == "done"), "helper finished: {nodes:?}");
-    assert!(nodes.iter().any(|(k, _, t)| k == "answer" && t.contains("bg done")), "answer on the canvas: {nodes:?}");
+    assert!(
+        nodes.iter().any(|(k, s, _)| k == "helper" && s == "done"),
+        "helper finished: {nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|(k, _, t)| k == "answer" && t.contains("bg done")),
+        "answer on the canvas: {nodes:?}"
+    );
     let _ = std::fs::remove_file(&bg_script);
 
     // 9c. The agent panel on dcode-ai over ACP (a fake ACP agent): dsurf
@@ -1084,7 +1108,10 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
         let st = browser::task_status(3);
         polls += 1;
         if polls.is_multiple_of(200) && std::env::var_os("DSURF_TRACE").is_some() {
-            log(&format!("[dsurf-trace] task 3: {st:?} {:?}", browser::task_answer(3)));
+            log(&format!(
+                "[dsurf-trace] task 3: {st:?} {:?}",
+                browser::task_answer(3)
+            ));
         }
         assert!(
             !matches!(st.as_deref(), Some("error" | "done")),
@@ -1418,7 +1445,11 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
     let eval_str = |tab: dsurf_engine::TabId, js: &str| -> String {
         with_engine(|e| {
             let call = e
-                .devtools_call(tab, "Runtime.evaluate", serde_json::json!({"expression": js, "returnByValue": true}))
+                .devtools_call(
+                    tab,
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression": js, "returnByValue": true}),
+                )
                 .expect("eval");
             wait_devtools(e, call)
         })["result"]["value"]
@@ -1431,217 +1462,397 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
     pump_until("settings shown", 10, || {
         with_engine(|e| e.dock_page(window)).as_deref() == Some("settings.html")
     });
-    pump_until("settings page ready", 15, || browser::panel_ready_count("settings") > 0);
+    pump_until("settings page ready", 15, || {
+        browser::panel_ready_count("settings") > 0
+    });
     //  b. Settings change behaviour: a custom search engine.
-    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"custom_search": "https://d.test/s?q={q}"}}));
+    cmd(
+        serde_json::json!({"cmd": "pref_set", "patch": {"custom_search": "https://d.test/s?q={q}"}}),
+    );
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"search_engine": "custom"}}));
-    pump_until("search pref", 10, || prefs::with(|p| p.search_engine == "custom"));
+    pump_until("search pref", 10, || {
+        prefs::with(|p| p.search_engine == "custom")
+    });
     cmd(serde_json::json!({"cmd": "dock_close"}));
-    pump_until("settings closed", 10, || with_engine(|e| e.dock_page(window)).is_none());
+    pump_until("settings closed", 10, || {
+        with_engine(|e| e.dock_page(window)).is_none()
+    });
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     cmd(serde_json::json!({"cmd": "navigate", "text": "dsurf words", "tab": a.0}));
-    pump_until("custom search", 10, || url_of(a) == "https://d.test/s?q=dsurf+words");
+    pump_until("custom search", 10, || {
+        url_of(a) == "https://d.test/s?q=dsurf+words"
+    });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"search_engine": "duckduckgo"}}));
     //  c. A Boost restyles the site now and on later loads; deleting it undoes it.
     with_engine(|e| e.navigate(a, "https://a.test/boost")).expect("nav boost");
     pump_until("boost page", 10, || url_of(a) == "https://a.test/boost");
-    cmd(serde_json::json!({"cmd": "boost_set", "host": "a.test", "boost": {"smart_invert": true, "font": "Georgia, serif"}}));
+    cmd(
+        serde_json::json!({"cmd": "boost_set", "host": "a.test", "boost": {"smart_invert": true, "font": "Georgia, serif"}}),
+    );
     let boosted = "(() => { const s = document.getElementById('dsurf-boost'); return (s ? 'style ' : 'none ') + getComputedStyle(document.documentElement).filter; })()";
-    pump_until("boost live", 10, || eval_str(a, boosted).starts_with("style invert(1)"));
+    pump_until("boost live", 10, || {
+        eval_str(a, boosted).starts_with("style invert(1)")
+    });
     with_engine(|e| e.navigate(a, "https://a.test/boost2")).expect("nav boost2");
     pump_until("boost page 2", 10, || url_of(a) == "https://a.test/boost2");
-    pump_until("boost on next load (page hook)", 10, || eval_str(a, boosted).starts_with("style invert(1)"));
+    pump_until("boost on next load (page hook)", 10, || {
+        eval_str(a, boosted).starts_with("style invert(1)")
+    });
     cmd(serde_json::json!({"cmd": "boost_delete", "host": "a.test"}));
-    pump_until("boost removed", 10, || eval_str(a, boosted).starts_with("none"));
+    pump_until("boost removed", 10, || {
+        eval_str(a, boosted).starts_with("none")
+    });
     //  d. Profiles: a space bound to a profile has its own cookies.
-    let _ = eval_str(a, "document.cookie = 'dsurf_home=1; path=/'; document.cookie");
-    pump_until("home cookie", 10, || eval_str(a, "document.cookie").contains("dsurf_home=1"));
+    let _ = eval_str(
+        a,
+        "document.cookie = 'dsurf_home=1; path=/'; document.cookie",
+    );
+    pump_until("home cookie", 10, || {
+        eval_str(a, "document.cookie").contains("dsurf_home=1")
+    });
     cmd(serde_json::json!({"cmd": "profile_new", "name": "Work"}));
-    pump_until("profile created", 10, || prefs::with(|p| p.profiles.iter().any(|x| x.id == "work")));
+    pump_until("profile created", 10, || {
+        prefs::with(|p| p.profiles.iter().any(|x| x.id == "work"))
+    });
     let work_ws = model().workspaces[1].id;
     let before: Vec<_> = model().workspace_tabs(work_ws);
-    cmd(serde_json::json!({"cmd": "set_workspace_profile", "workspace": work_ws, "profile": "work"}));
-    pump_until("space profile", 10, || model().workspaces[1].profile == "work");
+    cmd(
+        serde_json::json!({"cmd": "set_workspace_profile", "workspace": work_ws, "profile": "work"}),
+    );
+    pump_until("space profile", 10, || {
+        model().workspaces[1].profile == "work"
+    });
     let after = model().workspace_tabs(work_ws);
     assert_eq!(before.len(), after.len(), "tabs kept their places");
-    assert!(before.iter().all(|t| !after.contains(t)), "tabs reopened in the profile");
+    assert!(
+        before.iter().all(|t| !after.contains(t)),
+        "tabs reopened in the profile"
+    );
     cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": work_ws}));
     cmd(serde_json::json!({"cmd": "new_tab", "text": "a.test/work"}));
     pump_until("work tab", 10, || {
-        model().active().is_some_and(|t| url_of(t) == "https://a.test/work")
+        model()
+            .active()
+            .is_some_and(|t| url_of(t) == "https://a.test/work")
     });
     let work_tab = model().active().expect("work tab");
-    pump_until("work tab loaded", 10, || eval_str(work_tab, "document.readyState") == "complete");
+    pump_until("work tab loaded", 10, || {
+        eval_str(work_tab, "document.readyState") == "complete"
+    });
     assert!(
         !eval_str(work_tab, "document.cookie").contains("dsurf_home"),
         "the Work profile must not see the default profile's cookie"
     );
     cmd(serde_json::json!({"cmd": "set_workspace_profile", "workspace": work_ws, "profile": ""}));
-    pump_until("space back on default", 10, || model().workspaces[1].profile.is_empty());
+    pump_until("space back on default", 10, || {
+        model().workspaces[1].profile.is_empty()
+    });
     cmd(serde_json::json!({"cmd": "profile_delete", "id": "work"}));
-    pump_until("profile deleted", 10, || prefs::with(|p| p.profiles.is_empty()));
+    pump_until("profile deleted", 10, || {
+        prefs::with(|p| p.profiles.is_empty())
+    });
     cmd(serde_json::json!({"cmd": "prev_workspace"}));
     pump_until("home after profiles", 10, || model().current == 0);
     //  e. Shortcut rebinding: the new combo runs the command, the old one stops.
     let key = |code: i32, ctrl: bool, shift: bool| {
-        browser::accelerator(dsurf_engine_cef::KeyPress { key_code: code, ctrl, shift, alt: false, meta: false })
+        browser::accelerator(dsurf_engine_cef::KeyPress {
+            key_code: code,
+            ctrl,
+            shift,
+            alt: false,
+            meta: false,
+        })
     };
-    assert_eq!(key(0x4F, true, true).as_deref(), Some("open_library"), "Ctrl+Shift+O by default");
-    cmd(serde_json::json!({"cmd": "shortcut_set", "command": "open_library", "combo": "Ctrl+Shift+Y"}));
-    pump_until("shortcut rebound", 10, || key(0x59, true, true).as_deref() == Some("open_library"));
+    assert_eq!(
+        key(0x4F, true, true).as_deref(),
+        Some("open_library"),
+        "Ctrl+Shift+O by default"
+    );
+    cmd(
+        serde_json::json!({"cmd": "shortcut_set", "command": "open_library", "combo": "Ctrl+Shift+Y"}),
+    );
+    pump_until("shortcut rebound", 10, || {
+        key(0x59, true, true).as_deref() == Some("open_library")
+    });
     assert_eq!(key(0x4F, true, true), None, "old combo released");
-    assert_eq!(key(0x54, true, false).as_deref(), Some("new_tab"), "other defaults keep working");
+    assert_eq!(
+        key(0x54, true, false).as_deref(),
+        Some("new_tab"),
+        "other defaults keep working"
+    );
     cmd(serde_json::json!({"cmd": "shortcut_reset", "command": ""}));
     //  f. Mods: enabling one serves its CSS to the UI pages.
     cmd(serde_json::json!({"cmd": "mod_toggle", "id": "hide-close", "enabled": true}));
     pump_until("mod css", 10, || {
-        browser::ui_file("mods.css").is_some_and(|(b, _)| String::from_utf8_lossy(&b).contains(".tab .close"))
+        browser::ui_file("mods.css")
+            .is_some_and(|(b, _)| String::from_utf8_lossy(&b).contains(".tab .close"))
     });
     cmd(serde_json::json!({"cmd": "mod_toggle", "id": "hide-close", "enabled": false}));
     //  g. Space theme from the picker.
     let home_ws = model().workspaces[0].id;
-    cmd(serde_json::json!({"cmd": "space_theme", "workspace": home_ws, "color": "#3fb68b",
-        "theme": {"dots": [{"a": 150, "d": 0.7}], "algo": "triadic", "opacity": 0.5, "texture": 0.3, "mode": "auto"}}));
-    pump_until("space theme", 10, || model().workspaces[0].color == "#3fb68b" && model().workspaces[0].theme.contains("triadic"));
+    cmd(
+        serde_json::json!({"cmd": "space_theme", "workspace": home_ws, "color": "#3fb68b",
+        "theme": {"dots": [{"a": 150, "d": 0.7}], "algo": "triadic", "opacity": 0.5, "texture": 0.3, "mode": "auto"}}),
+    );
+    pump_until("space theme", 10, || {
+        model().workspaces[0].color == "#3fb68b" && model().workspaces[0].theme.contains("triadic")
+    });
     cmd(serde_json::json!({"cmd": "window_bg", "color": "#203028"}));
     //  h. Library and Boost pages load in the dock.
     cmd(serde_json::json!({"cmd": "open_library"}));
-    pump_until("library ready", 15, || browser::panel_ready_count("library") > 0);
+    pump_until("library ready", 15, || {
+        browser::panel_ready_count("library") > 0
+    });
     cmd(serde_json::json!({"cmd": "boost_site"}));
-    pump_until("boost editor", 10, || with_engine(|e| e.dock_page(window)).as_deref() == Some("boost.html"));
-    pump_until("boost ready", 15, || browser::panel_ready_count("boost") > 0);
+    pump_until("boost editor", 10, || {
+        with_engine(|e| e.dock_page(window)).as_deref() == Some("boost.html")
+    });
+    pump_until("boost ready", 15, || {
+        browser::panel_ready_count("boost") > 0
+    });
     cmd(serde_json::json!({"cmd": "open_welcome"}));
-    pump_until("welcome ready", 15, || browser::panel_ready_count("welcome") > 0);
+    pump_until("welcome ready", 15, || {
+        browser::panel_ready_count("welcome") > 0
+    });
     cmd(serde_json::json!({"cmd": "dock_close"}));
-    pump_until("dock closed", 10, || with_engine(|e| e.dock_page(window)).is_none());
+    pump_until("dock closed", 10, || {
+        with_engine(|e| e.dock_page(window)).is_none()
+    });
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
 
     //  i. Per-profile history: a page visited in a profiled space is kept in
     //     that profile's history only.
     cmd(serde_json::json!({"cmd": "profile_new", "name": "Side"}));
-    pump_until("side profile", 10, || prefs::with(|p| p.profiles.iter().any(|x| x.id == "side")));
+    pump_until("side profile", 10, || {
+        prefs::with(|p| p.profiles.iter().any(|x| x.id == "side"))
+    });
     let side_ws = model().workspaces[1].id;
-    cmd(serde_json::json!({"cmd": "set_workspace_profile", "workspace": side_ws, "profile": "side"}));
-    pump_until("side space profile", 10, || model().workspaces[1].profile == "side");
+    cmd(
+        serde_json::json!({"cmd": "set_workspace_profile", "workspace": side_ws, "profile": "side"}),
+    );
+    pump_until("side space profile", 10, || {
+        model().workspaces[1].profile == "side"
+    });
     cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": side_ws}));
     cmd(serde_json::json!({"cmd": "new_tab", "text": "a.test/side-only"}));
-    pump_until("side page", 10, || model().active().is_some_and(|t| url_of(t) == "https://a.test/side-only"));
-    pump_until("side history", 10, || browser::history_in("side", "side-only").iter().any(|u| u.ends_with("/side-only")));
+    pump_until("side page", 10, || {
+        model()
+            .active()
+            .is_some_and(|t| url_of(t) == "https://a.test/side-only")
+    });
+    pump_until("side history", 10, || {
+        browser::history_in("side", "side-only")
+            .iter()
+            .any(|u| u.ends_with("/side-only"))
+    });
     assert!(
         browser::history_in("", "side-only").is_empty(),
         "the default profile must not see the Side profile's history"
     );
     //  j. Bookmarks (Ctrl+Shift+D) belong to the space's profile.
     cmd(serde_json::json!({"cmd": "bookmark_toggle"}));
-    pump_until("bookmarked", 10, || browser::bookmark_urls("side").iter().any(|u| u.ends_with("/side-only")));
-    assert!(!browser::bookmark_urls("").iter().any(|u| u.ends_with("/side-only")), "bookmark stays in its profile");
+    pump_until("bookmarked", 10, || {
+        browser::bookmark_urls("side")
+            .iter()
+            .any(|u| u.ends_with("/side-only"))
+    });
+    assert!(
+        !browser::bookmark_urls("")
+            .iter()
+            .any(|u| u.ends_with("/side-only")),
+        "bookmark stays in its profile"
+    );
     cmd(serde_json::json!({"cmd": "bookmark_toggle"}));
-    pump_until("unbookmarked", 10, || browser::bookmark_urls("side").is_empty());
+    pump_until("unbookmarked", 10, || {
+        browser::bookmark_urls("side").is_empty()
+    });
     cmd(serde_json::json!({"cmd": "set_workspace_profile", "workspace": side_ws, "profile": ""}));
-    pump_until("side space back on default", 10, || model().workspaces[1].profile.is_empty());
+    pump_until("side space back on default", 10, || {
+        model().workspaces[1].profile.is_empty()
+    });
     cmd(serde_json::json!({"cmd": "profile_delete", "id": "side"}));
-    pump_until("side profile deleted", 10, || prefs::with(|p| p.profiles.is_empty()));
+    pump_until("side profile deleted", 10, || {
+        prefs::with(|p| p.profiles.is_empty())
+    });
     cmd(serde_json::json!({"cmd": "prev_workspace"}));
     pump_until("home after side", 10, || model().current == 0);
     //  k. Import from another browser (a fake Chrome profile).
     let fake_home = import_home;
     let now = i64::try_from(
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
     )
     .unwrap_or(0);
     dsurf_import::write_test_chrome(
         &fake_home,
-        &[("Rust", "https://www.rust-lang.org/"), ("Bad", "javascript:alert(1)")],
+        &[
+            ("Rust", "https://www.rust-lang.org/"),
+            ("Bad", "javascript:alert(1)"),
+        ],
         &[("https://docs.rs/imported", "Docs", now - 3600)],
     )
     .expect("import fixture");
     // SAFETY: set once on the UI thread before any import worker starts.
     unsafe { std::env::set_var("DSURF_IMPORT_HOME", &fake_home) };
     assert!(
-        browser::import_sources().as_array().is_some_and(|a| a.iter().any(|s| s["id"] == "chrome")),
+        browser::import_sources()
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s["id"] == "chrome")),
         "fake Chrome found"
     );
-    cmd(serde_json::json!({"cmd": "import_run", "browser": "chrome", "profile": "Default", "bookmarks": true, "history": true}));
-    pump_until("imported bookmarks", 15, || browser::bookmark_urls("").iter().any(|u| u == "https://www.rust-lang.org/"));
-    pump_until("imported history", 10, || !browser::history_in("", "docs.rs/imported").is_empty());
-    assert!(!browser::bookmark_urls("").iter().any(|u| u.starts_with("javascript:")), "script links are never imported");
+    cmd(
+        serde_json::json!({"cmd": "import_run", "browser": "chrome", "profile": "Default", "bookmarks": true, "history": true}),
+    );
+    pump_until("imported bookmarks", 15, || {
+        browser::bookmark_urls("")
+            .iter()
+            .any(|u| u == "https://www.rust-lang.org/")
+    });
+    pump_until("imported history", 10, || {
+        !browser::history_in("", "docs.rs/imported").is_empty()
+    });
+    assert!(
+        !browser::bookmark_urls("")
+            .iter()
+            .any(|u| u.starts_with("javascript:")),
+        "script links are never imported"
+    );
     //  k2. Bookmarks bar above the page, shown once there are bookmarks.
-    pump_until("bookmarks bar shown", 10, || with_engine(|e| e.topbar_visible(window)));
-    pump_until("bookmarks bar drew its bookmarks", 10, || browser::topbar_rendered(window) > 0);
+    pump_until("bookmarks bar shown", 10, || {
+        with_engine(|e| e.topbar_visible(window))
+    });
+    pump_until("bookmarks bar drew its bookmarks", 10, || {
+        browser::topbar_rendered(window) > 0
+    });
     cmd(serde_json::json!({"cmd": "toggle_bookmarks_bar"}));
-    pump_until("bookmarks bar hidden", 10, || !with_engine(|e| e.topbar_visible(window)));
+    pump_until("bookmarks bar hidden", 10, || {
+        !with_engine(|e| e.topbar_visible(window))
+    });
     cmd(serde_json::json!({"cmd": "toggle_bookmarks_bar"}));
-    pump_until("bookmarks bar back", 10, || with_engine(|e| e.topbar_visible(window)));
+    pump_until("bookmarks bar back", 10, || {
+        with_engine(|e| e.topbar_visible(window))
+    });
     //  k3. Page screenshot saved as PNG into the downloads folder.
     let shots = fake_home.with_file_name("shots");
     let _ = std::fs::remove_dir_all(&shots);
-    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}));
+    cmd(
+        serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}),
+    );
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     cmd(serde_json::json!({"cmd": "screenshot"}));
     pump_until("screenshot saved", 15, || {
-        std::fs::read_dir(&shots).into_iter().flatten().flatten().any(|f| {
-            std::fs::read(f.path()).is_ok_and(|b| b.starts_with(b"\x89PNG"))
-        })
+        std::fs::read_dir(&shots)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| std::fs::read(f.path()).is_ok_and(|b| b.starts_with(b"\x89PNG")))
     });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": ""}}));
     //  m. Private window: separate throwaway profile, no history, not in the
     //     session; closing it discards it.
     let before = browser::window_ids();
     cmd(serde_json::json!({"cmd": "new_private_window", "url": "https://a.test/private-page"}));
-    pump_until("private window", 10, || browser::window_ids().iter().any(|w| !before.contains(w) && browser::is_private(*w)));
-    let pw = *browser::window_ids().iter().find(|w| browser::is_private(**w)).expect("private window");
+    pump_until("private window", 10, || {
+        browser::window_ids()
+            .iter()
+            .any(|w| !before.contains(w) && browser::is_private(*w))
+    });
+    let pw = *browser::window_ids()
+        .iter()
+        .find(|w| browser::is_private(**w))
+        .expect("private window");
     pump_until("private page loaded", 10, || {
-        browser::window_tabs(pw).iter().any(|t| url_of(*t) == "https://a.test/private-page")
+        browser::window_tabs(pw)
+            .iter()
+            .any(|t| url_of(*t) == "https://a.test/private-page")
     });
     for _ in 0..50 {
         do_message_loop_work();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(browser::history_in("", "private-page").is_empty(), "private pages stay out of history");
-    assert_eq!(browser::models().expect("models").len(), 1, "private window not in the session");
+    assert!(
+        browser::history_in("", "private-page").is_empty(),
+        "private pages stay out of history"
+    );
+    assert_eq!(
+        browser::models().expect("models").len(),
+        1,
+        "private window not in the session"
+    );
     with_engine(|e| e.close_window(pw)).expect("close private");
-    pump_until("private window closed", 10, || !browser::window_ids().contains(&pw));
+    pump_until("private window closed", 10, || {
+        !browser::window_ids().contains(&pw)
+    });
     //  n. Tasks with natural dates come from the page; here the parsed form.
     cmd(serde_json::json!({"cmd": "task_add", "text": "call Anna", "due": 4_102_444_800u64}));
-    pump_until("task added", 10, || browser::task_list("").iter().any(|(t, d, _)| t == "call Anna" && *d == 4_102_444_800));
+    pump_until("task added", 10, || {
+        browser::task_list("")
+            .iter()
+            .any(|(t, d, _)| t == "call Anna" && *d == 4_102_444_800)
+    });
     //  o. Notes are Markdown files in the notes folder.
     let notes = fake_home.with_file_name("notes");
     let _ = std::fs::remove_dir_all(&notes);
     unsafe { std::env::set_var("DSURF_NOTES_DIR", &notes) };
-    cmd(serde_json::json!({"cmd": "note_save", "name": "", "old": "", "text": "# Trip ideas\n\nLisbon in May"}));
-    pump_until("note saved", 10, || std::fs::read_to_string(notes.join("Trip ideas.md")).is_ok_and(|t| t.contains("Lisbon")));
+    cmd(
+        serde_json::json!({"cmd": "note_save", "name": "", "old": "", "text": "# Trip ideas\n\nLisbon in May"}),
+    );
+    pump_until("note saved", 10, || {
+        std::fs::read_to_string(notes.join("Trip ideas.md")).is_ok_and(|t| t.contains("Lisbon"))
+    });
     //  p. Focus round: a blocked site is paused.
     cmd(serde_json::json!({"cmd": "focus_start", "minutes": 5, "sites": ["b.test"]}));
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     with_engine(|e| e.navigate(a, "https://b.test/fun")).expect("nav focus");
-    pump_until("focus pause page", 10, || eval_str(a, "document.title") == "Focus");
+    pump_until("focus pause page", 10, || {
+        eval_str(a, "document.title") == "Focus"
+    });
     cmd(serde_json::json!({"cmd": "focus_stop"}));
     with_engine(|e| e.navigate(a, "https://a.test/")).expect("nav back");
     pump_until("back after focus", 10, || url_of(a) == "https://a.test/");
     //  q. Save page as MHTML; reader view runs on the page.
-    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}));
+    cmd(
+        serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}),
+    );
     cmd(serde_json::json!({"cmd": "save_page"}));
     pump_until("page saved", 15, || {
-        std::fs::read_dir(&shots).into_iter().flatten().flatten().any(|f| f.path().extension().is_some_and(|x| x == "mhtml"))
+        std::fs::read_dir(&shots)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| f.path().extension().is_some_and(|x| x == "mhtml"))
     });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": ""}}));
     cmd(serde_json::json!({"cmd": "reader_view"}));
     //  r. Tab auto-archive: a regular tab not seen for long enough closes.
     cmd(serde_json::json!({"cmd": "new_tab", "text": "a.test/old-tab"}));
-    pump_until("old tab", 10, || model().active().is_some_and(|t| url_of(t) == "https://a.test/old-tab"));
+    pump_until("old tab", 10, || {
+        model()
+            .active()
+            .is_some_and(|t| url_of(t) == "https://a.test/old-tab")
+    });
     let old = model().active().expect("old tab");
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     pump_until("away from old tab", 10, || model().active() == Some(a));
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"archive_after_hours": 12}}));
-    pump_until("archive pref", 10, || prefs::with(|p| p.archive_after_hours == 12));
+    pump_until("archive pref", 10, || {
+        prefs::with(|p| p.archive_after_hours == 12)
+    });
     browser::age_tab(old, 13 * 3600);
     browser::archive_now();
-    pump_until("old tab archived", 10, || !model().all_tabs().contains(&old));
+    pump_until("old tab archived", 10, || {
+        !model().all_tabs().contains(&old)
+    });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"archive_after_hours": 0}}));
     //  s. Start page opens for a new tab.
     cmd(serde_json::json!({"cmd": "new_tab"}));
-    pump_until("start page", 10, || with_engine(|e| e.dock_page(window)).as_deref() == Some("start.html"));
-    pump_until("start page ready", 15, || browser::panel_ready_count("start") > 0);
+    pump_until("start page", 10, || {
+        with_engine(|e| e.dock_page(window)).as_deref() == Some("start.html")
+    });
+    pump_until("start page ready", 15, || {
+        browser::panel_ready_count("start") > 0
+    });
     cmd(serde_json::json!({"cmd": "dock_close"}));
     cmd(serde_json::json!({"cmd": "open_hub"}));
     pump_until("hub ready", 15, || browser::panel_ready_count("hub") > 0);
@@ -1650,23 +1861,51 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
     //     a tab in the main window; the desktop launcher opens the bar.
     browser::on_command(
         dsurf_engine::WindowId(u64::MAX),
-        serde_json::json!({"cmd": "external_open", "urls": ["https://b.test/from-another-app"]}).to_string(),
+        serde_json::json!({"cmd": "external_open", "urls": ["https://b.test/from-another-app"]})
+            .to_string(),
     );
-    pump_until("external link", 10, || model().all_tabs().iter().any(|t| url_of(*t) == "https://b.test/from-another-app"));
-    let ext = *model().all_tabs().iter().find(|t| url_of(**t) == "https://b.test/from-another-app").expect("ext");
-    browser::on_command(dsurf_engine::WindowId(u64::MAX), serde_json::json!({"cmd": "global_launcher"}).to_string());
-    pump_until("launcher bar", 10, || with_engine(|e| e.float_visible(window)));
+    pump_until("external link", 10, || {
+        model()
+            .all_tabs()
+            .iter()
+            .any(|t| url_of(*t) == "https://b.test/from-another-app")
+    });
+    let ext = *model()
+        .all_tabs()
+        .iter()
+        .find(|t| url_of(**t) == "https://b.test/from-another-app")
+        .expect("ext");
+    browser::on_command(
+        dsurf_engine::WindowId(u64::MAX),
+        serde_json::json!({"cmd": "global_launcher"}).to_string(),
+    );
+    pump_until("launcher bar", 10, || {
+        with_engine(|e| e.float_visible(window))
+    });
     cmd(serde_json::json!({"cmd": "float_close"}));
     //  u. Dragging a sidebar tab onto the page splits the view.
     cmd(serde_json::json!({"cmd": "unsplit"}));
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
-    pump_until("active a", 10, || model().active() == Some(a) && model().split.is_empty());
-    browser::on_event(&dsurf_engine::EngineEvent::TabDroppedOnPage { onto: a, dragged: ext });
-    pump_until("drop split", 10, || model().split.contains(&a) && model().split.contains(&ext));
+    pump_until("active a", 10, || {
+        model().active() == Some(a) && model().split.is_empty()
+    });
+    browser::on_event(&dsurf_engine::EngineEvent::TabDroppedOnPage {
+        onto: a,
+        dragged: ext,
+    });
+    pump_until("drop split", 10, || {
+        model().split.contains(&a) && model().split.contains(&ext)
+    });
     cmd(serde_json::json!({"cmd": "unsplit"}));
     //  l. Share sheet, icons and font.
-    assert!(browser::ui_file("icons.js").is_some() && browser::ui_file("inter.woff2").is_some(), "icons + font served");
-    assert!(browser::qr_svg("https://a.test/").is_some_and(|s| s.contains("<svg")), "share QR code");
+    assert!(
+        browser::ui_file("icons.js").is_some() && browser::ui_file("inter.woff2").is_some(),
+        "icons + font served"
+    );
+    assert!(
+        browser::qr_svg("https://a.test/").is_some_and(|s| s.contains("<svg")),
+        "share QR code"
+    );
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     cmd(serde_json::json!({"cmd": "share"}));
     cmd(serde_json::json!({"cmd": "float_close"}));
@@ -2215,10 +2454,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         "blank" => "about:blank".to_owned(),
         _ => DEFAULT_URL.to_owned(),
     };
-    let mut urls = url
-        .unwrap_or(&first)
-        .split('|')
-        .filter(|u| !u.is_empty());
+    let mut urls = url.unwrap_or(&first).split('|').filter(|u| !u.is_empty());
     if !opened {
         let Some(window) = state.new_window(&mut engine, urls.next().unwrap_or(&first)) else {
             eprintln!("dsurf: could not open the first window");
@@ -2376,7 +2612,9 @@ fn url_args(cmd_line: &CommandLine) -> Vec<String> {
     cmd_line.arguments(Some(&mut list));
     list.into_iter()
         .map(|a| a.trim().to_owned())
-        .filter(|a| a.starts_with("https://") || a.starts_with("http://") || a.starts_with("file:///"))
+        .filter(|a| {
+            a.starts_with("https://") || a.starts_with("http://") || a.starts_with("file:///")
+        })
         .take(20)
         .collect()
 }

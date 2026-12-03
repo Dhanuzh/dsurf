@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use plist::Value;
 
-use crate::{snapshot, ImportError, ImportNode, ImportedVisit, Locations, Os, Profile, Source};
+use crate::{ImportError, ImportNode, ImportedVisit, Locations, Os, Profile, Source, snapshot};
 
 /// Seconds between 1970-01-01 and 2001-01-01, Core Foundation's epoch.
 const EPOCH_OFFSET_SECONDS: f64 = 978_307_200.0;
@@ -168,11 +168,13 @@ mod tests {
         let locations = Locations::scratch(Os::Mac, directory.path());
         std::fs::create_dir_all(root(&locations)).unwrap();
         let path = root(&locations).join("Bookmarks.plist");
-        assert!(std::process::Command::new("/usr/bin/mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         // A pipe reports zero bytes of metadata but supplies more than the limit.
         let writer = std::thread::spawn(move || {
             let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();

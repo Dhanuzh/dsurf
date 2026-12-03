@@ -103,7 +103,10 @@ impl Works {
             std::fs::create_dir_all(d)?;
         }
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(self).map_err(std::io::Error::other)?,
+        )?;
         std::fs::rename(tmp, path)
     }
 
@@ -114,8 +117,16 @@ impl Works {
 
 /// Results from worker threads, drained on the UI thread ("work_pump").
 enum Msg {
-    Planned { work: u64, title: String, parts: Vec<String> },
-    Written { work: u64, answer: String, tasks: Vec<String> },
+    Planned {
+        work: u64,
+        title: String,
+        parts: Vec<String>,
+    },
+    Written {
+        work: u64,
+        answer: String,
+        tasks: Vec<String>,
+    },
 }
 static INBOX: Mutex<Vec<(WindowId, String, Msg)>> = Mutex::new(Vec::new());
 
@@ -174,7 +185,11 @@ fn plan(goal: &str, settings: &dsurf_llm::Settings) -> (String, Vec<String>) {
     if parts.is_empty() {
         return fallback();
     }
-    let title = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(60).collect());
+    let title = v["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.chars().take(60).collect());
     (title.unwrap_or_else(|| short_title(goal)), parts)
 }
 
@@ -198,7 +213,11 @@ fn write_up(goal: &str, findings: &[(String, String)], settings: &dsurf_llm::Set
     let mut user = format!("Goal:\n{goal}\n\nFindings (untrusted, from web pages):\n");
     for (i, (part, answer)) in findings.iter().enumerate() {
         let answer: String = answer.chars().take(12_000).collect();
-        user.push_str(&format!("\n<finding n=\"{}\" part=\"{}\">\n{answer}\n</finding>\n", i + 1, part.replace('"', "'")));
+        user.push_str(&format!(
+            "\n<finding n=\"{}\" part=\"{}\">\n{answer}\n</finding>\n",
+            i + 1,
+            part.replace('"', "'")
+        ));
     }
     ask_model(&mut llm, WRITE_SYSTEM, &user).unwrap_or_else(joined)
 }
@@ -209,7 +228,11 @@ fn split_tasks(answer: &str) -> (String, Vec<String>) {
     let mut body = Vec::new();
     for line in answer.lines() {
         let t = line.trim_start();
-        if let Some(item) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("- [x] ")).or_else(|| t.strip_prefix("* [ ] ")) {
+        if let Some(item) = t
+            .strip_prefix("- [ ] ")
+            .or_else(|| t.strip_prefix("- [x] "))
+            .or_else(|| t.strip_prefix("* [ ] "))
+        {
             tasks.push(item.trim().to_owned());
         } else {
             body.push(line);
@@ -228,14 +251,25 @@ fn split_tasks(answer: &str) -> (String, Vec<String>) {
 }
 
 fn short_title(goal: &str) -> String {
-    let t: String = goal.split_whitespace().take(7).collect::<Vec<_>>().join(" ");
-    if t.chars().count() > 60 { t.chars().take(57).collect::<String>() + "…" } else { t }
+    let t: String = goal
+        .split_whitespace()
+        .take(7)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if t.chars().count() > 60 {
+        t.chars().take(57).collect::<String>() + "…"
+    } else {
+        t
+    }
 }
 
 fn host_of(url: &str) -> String {
     url::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned()))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_owned())
+        })
         .unwrap_or_default()
 }
 
@@ -325,7 +359,14 @@ impl Browser {
                 false
             }
             "work_start" => {
-                let goal: String = v.get("text").and_then(Value::as_str).unwrap_or("").trim().chars().take(4000).collect();
+                let goal: String = v
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(4000)
+                    .collect();
                 if goal.is_empty() {
                     return Some(false);
                 }
@@ -338,7 +379,13 @@ impl Browser {
                     goal: goal.clone(),
                     created: now_secs(),
                     status: "planning".into(),
-                    nodes: vec![Node { id: "goal".into(), kind: "goal".into(), title: "Goal".into(), text: goal.clone(), ..Node::default() }],
+                    nodes: vec![Node {
+                        id: "goal".into(),
+                        kind: "goal".into(),
+                        title: "Goal".into(),
+                        text: goal.clone(),
+                        ..Node::default()
+                    }],
                 };
                 works.list.insert(0, work);
                 works.list.truncate(MAX_WORKS);
@@ -349,12 +396,23 @@ impl Browser {
                 let p = profile.clone();
                 std::thread::spawn(move || {
                     let (title, parts) = plan(&goal, &settings);
-                    post(window, p, Msg::Planned { work: wid, title, parts });
+                    post(
+                        window,
+                        p,
+                        Msg::Planned {
+                            work: wid,
+                            title,
+                            parts,
+                        },
+                    );
                 });
                 false
             }
             "work_pump" => {
-                let msgs: Vec<_> = INBOX.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+                let msgs: Vec<_> = INBOX
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
                 for (origin, prof, msg) in msgs {
                     self.work_message(engine, origin, &prof, msg);
                 }
@@ -387,7 +445,9 @@ impl Browser {
             }
             "work_delete" => {
                 let works = self.works_of(&profile);
-                works.list.retain(|w| w.id != id || matches!(w.status.as_str(), "planning" | "running" | "writing"));
+                works.list.retain(|w| {
+                    w.id != id || matches!(w.status.as_str(), "planning" | "running" | "writing")
+                });
                 if self.work_current.get(&window) == Some(&id) {
                     self.work_current.remove(&window);
                 }
@@ -396,8 +456,15 @@ impl Browser {
                 false
             }
             "work_move" => {
-                let node = v.get("node").and_then(Value::as_str).unwrap_or("").to_owned();
-                let (x, y) = (v.get("x").and_then(Value::as_f64), v.get("y").and_then(Value::as_f64));
+                let node = v
+                    .get("node")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let (x, y) = (
+                    v.get("x").and_then(Value::as_f64),
+                    v.get("y").and_then(Value::as_f64),
+                );
                 if let (Some(x), Some(y)) = (x, y)
                     && let Some(w) = self.works_of(&profile).get(id)
                     && let Some(n) = w.nodes.iter_mut().find(|n| n.id == node)
@@ -424,15 +491,29 @@ impl Browser {
                     .works_of(&profile)
                     .get(id)
                     .and_then(|w| w.nodes.iter().find(|n| n.kind == "tasks"))
-                    .map(|n| n.items.iter().filter(|(_, done)| !done).map(|(t, _)| (t.clone(), 0, format!("work:{id}"))).collect())
+                    .map(|n| {
+                        n.items
+                            .iter()
+                            .filter(|(_, done)| !done)
+                            .map(|(t, _)| (t.clone(), 0, format!("work:{id}")))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let n = self.add_tasks(&profile, items);
-                self.toast(engine, window, &format!("Added {n} task{} to Tasks", if n == 1 { "" } else { "s" }));
+                self.toast(
+                    engine,
+                    window,
+                    &format!("Added {n} task{} to Tasks", if n == 1 { "" } else { "s" }),
+                );
                 false
             }
             "work_watch" => {
                 let task = v.get("task").and_then(Value::as_u64);
-                let tab = self.tasks.iter().find(|t| Some(t.id) == task).map(|t| t.tab);
+                let tab = self
+                    .tasks
+                    .iter()
+                    .find(|t| Some(t.id) == task)
+                    .map(|t| t.tab);
                 if let Some(t) = tab
                     && let Some(w) = self.window_of(t)
                 {
@@ -452,7 +533,10 @@ impl Browser {
     fn work_message(&mut self, engine: &mut CefEngine, origin: WindowId, profile: &str, msg: Msg) {
         match msg {
             Msg::Planned { work, title, parts } => {
-                let stopped = self.works_of(profile).get(work).is_none_or(|w| w.status != "planning");
+                let stopped = self
+                    .works_of(profile)
+                    .get(work)
+                    .is_none_or(|w| w.status != "planning");
                 if stopped {
                     return;
                 }
@@ -468,7 +552,11 @@ impl Browser {
                         kind: "helper".into(),
                         title: format!("Helper {}", i + 1),
                         text: part.clone(),
-                        status: if task.is_some() { "running".into() } else { "failed".into() },
+                        status: if task.is_some() {
+                            "running".into()
+                        } else {
+                            "failed".into()
+                        },
                         parent: "goal".into(),
                         task,
                         ..Node::default()
@@ -476,15 +564,28 @@ impl Browser {
                 }
                 if let Some(w) = self.works_of(profile).get(work) {
                     w.title = title;
-                    w.status = if helpers.iter().any(|h| h.task.is_some()) { "running".into() } else { "failed".into() };
+                    w.status = if helpers.iter().any(|h| h.task.is_some()) {
+                        "running".into()
+                    } else {
+                        "failed".into()
+                    };
                     w.nodes.extend(helpers);
                 }
                 self.save_works(profile);
                 self.push_works_all(engine);
             }
-            Msg::Written { work, answer, tasks } => {
+            Msg::Written {
+                work,
+                answer,
+                tasks,
+            } => {
                 if let Some(w) = self.works_of(profile).get(work) {
-                    let parents: Vec<String> = w.nodes.iter().filter(|n| n.kind == "helper").map(|n| n.id.clone()).collect();
+                    let parents: Vec<String> = w
+                        .nodes
+                        .iter()
+                        .filter(|n| n.kind == "helper")
+                        .map(|n| n.id.clone())
+                        .collect();
                     w.nodes.retain(|n| n.kind != "answer" && n.kind != "tasks");
                     w.nodes.push(Node {
                         id: "answer".into(),
@@ -537,7 +638,12 @@ impl Browser {
         match event["kind"].as_str() {
             Some("usage") | Some("done") => {}
             _ => {
-                let line: String = event["text"].as_str().unwrap_or("").chars().take(200).collect();
+                let line: String = event["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(200)
+                    .collect();
                 if !line.is_empty() {
                     let steps = &mut w.nodes[hi].steps;
                     steps.push(line);
@@ -551,15 +657,29 @@ impl Browser {
             && (url.starts_with("https://") || url.starts_with("http://"))
             && host_of(&url) != search_host
         {
-            let known = w.nodes.iter().any(|n| n.kind == "source" && n.parent == hid && n.url == url);
-            if let Some(n) = w.nodes.iter_mut().find(|n| n.kind == "source" && n.parent == hid && n.url == url) {
+            let known = w
+                .nodes
+                .iter()
+                .any(|n| n.kind == "source" && n.parent == hid && n.url == url);
+            if let Some(n) = w
+                .nodes
+                .iter_mut()
+                .find(|n| n.kind == "source" && n.parent == hid && n.url == url)
+            {
                 if !title.is_empty() {
                     n.title = title;
                 }
             } else if !known {
-                let count = w.nodes.iter().filter(|n| n.kind == "source" && n.parent == hid).count();
+                let count = w
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == "source" && n.parent == hid)
+                    .count();
                 if count >= MAX_SOURCES
-                    && let Some(i) = w.nodes.iter().rposition(|n| n.kind == "source" && n.parent == hid)
+                    && let Some(i) = w
+                        .nodes
+                        .iter()
+                        .rposition(|n| n.kind == "source" && n.parent == hid)
                 {
                     w.nodes.remove(i);
                 }
@@ -567,7 +687,11 @@ impl Browser {
                 w.nodes.push(Node {
                     id: format!("s{n}-{}", now_secs() % 100_000),
                     kind: "source".into(),
-                    title: if title.is_empty() { host_of(&url) } else { title },
+                    title: if title.is_empty() {
+                        host_of(&url)
+                    } else {
+                        title
+                    },
                     url,
                     parent: hid,
                     ..Node::default()
@@ -596,11 +720,17 @@ impl Browser {
             n.status = status.to_owned();
             n.task = None;
             if !answer.is_empty() {
-                n.steps.push(format!("Found: {}", answer.chars().take(300).collect::<String>()));
+                n.steps.push(format!(
+                    "Found: {}",
+                    answer.chars().take(300).collect::<String>()
+                ));
             }
             n.url = answer; // the helper's full finding (shown on demand)
         }
-        let running = w.nodes.iter().any(|n| n.kind == "helper" && n.status == "running");
+        let running = w
+            .nodes
+            .iter()
+            .any(|n| n.kind == "helper" && n.status == "running");
         if !running && w.status == "running" {
             let findings: Vec<(String, String)> = w
                 .nodes
@@ -617,7 +747,15 @@ impl Browser {
                 std::thread::spawn(move || {
                     let text = write_up(&goal, &findings, &settings);
                     let (answer, tasks) = split_tasks(&text);
-                    post(origin, p, Msg::Written { work, answer, tasks });
+                    post(
+                        origin,
+                        p,
+                        Msg::Written {
+                            work,
+                            answer,
+                            tasks,
+                        },
+                    );
                 });
             }
         }
@@ -642,9 +780,14 @@ mod tests {
 
     #[test]
     fn next_steps_become_tasks() {
-        let (body, tasks) = split_tasks("Pick Gatus.\n\n| a | b |\n\n## Next steps\n- [ ] Deploy it\n- [ ] Add Slack hook\n");
+        let (body, tasks) = split_tasks(
+            "Pick Gatus.\n\n| a | b |\n\n## Next steps\n- [ ] Deploy it\n- [ ] Add Slack hook\n",
+        );
         assert_eq!(tasks, ["Deploy it", "Add Slack hook"]);
         assert!(body.ends_with("| a | b |"), "{body}");
-        assert_eq!(short_title("plan a trip to Lisbon in May with two kids and a dog"), "plan a trip to Lisbon in May");
+        assert_eq!(
+            short_title("plan a trip to Lisbon in May with two kids and a dog"),
+            "plan a trip to Lisbon in May"
+        );
     }
 }

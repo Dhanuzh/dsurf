@@ -170,10 +170,19 @@ impl Default for Prefs {
             auto_pip: true,
             start_page: true,
             global_launcher: true,
-            focus_sites: ["youtube.com", "x.com", "twitter.com", "reddit.com", "instagram.com", "facebook.com", "tiktok.com", "netflix.com"]
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            focus_sites: [
+                "youtube.com",
+                "x.com",
+                "twitter.com",
+                "reddit.com",
+                "instagram.com",
+                "facebook.com",
+                "tiktok.com",
+                "netflix.com",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
             archive_after_hours: 0,
             shortcuts: BTreeMap::new(),
             mods: builtin_mods(),
@@ -208,7 +217,9 @@ impl Prefs {
                 p
             }
             Err(e) => {
-                crate::log(&format!("dsurf: settings file unreadable ({e}); using defaults"));
+                crate::log(&format!(
+                    "dsurf: settings file unreadable ({e}); using defaults"
+                ));
                 let _ = std::fs::rename(path, path.with_extension("json.bad"));
                 Self::default()
             }
@@ -221,7 +232,10 @@ impl Prefs {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("prefs serialize"))?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(self).expect("prefs serialize"),
+        )?;
         std::fs::rename(&tmp, path)
     }
 
@@ -233,7 +247,11 @@ impl Prefs {
             }
         };
         pick(&mut self.theme_mode, &["system", "light", "dark"], "system");
-        pick(&mut self.dark_style, &["default", "night", "colorful"], "default");
+        pick(
+            &mut self.dark_style,
+            &["default", "night", "colorful"],
+            "default",
+        );
         pick(&mut self.new_tab_button, &["list", "top", "hidden"], "list");
         pick(
             &mut self.pinned_close,
@@ -247,7 +265,11 @@ impl Prefs {
             ],
             "reset_unload_switch",
         );
-        pick(&mut self.glance_trigger, &["alt", "ctrl", "shift", "meta"], "alt");
+        pick(
+            &mut self.glance_trigger,
+            &["alt", "ctrl", "shift", "meta"],
+            "alt",
+        );
         pick(&mut self.startup, &["restore", "home", "blank"], "restore");
         pick(
             &mut self.shields_default,
@@ -353,11 +375,23 @@ pub const SEARCH_ENGINES: &[(&str, &str, &str)] = &[
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q={q}"),
     ("google", "Google", "https://www.google.com/search?q={q}"),
     ("bing", "Bing", "https://www.bing.com/search?q={q}"),
-    ("brave", "Brave Search", "https://search.brave.com/search?q={q}"),
-    ("startpage", "Startpage", "https://www.startpage.com/do/search?q={q}"),
+    (
+        "brave",
+        "Brave Search",
+        "https://search.brave.com/search?q={q}",
+    ),
+    (
+        "startpage",
+        "Startpage",
+        "https://www.startpage.com/do/search?q={q}",
+    ),
     ("kagi", "Kagi", "https://kagi.com/search?q={q}"),
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q={q}"),
-    ("perplexity", "Perplexity", "https://www.perplexity.ai/search?q={q}"),
+    (
+        "perplexity",
+        "Perplexity",
+        "https://www.perplexity.ai/search?q={q}",
+    ),
 ];
 
 // ------------------------------------------------------------------ profiles
@@ -557,12 +591,22 @@ impl Default for Boost {
 
 impl Boost {
     fn normalize(&mut self) {
-        let unit = |v: &mut f64| *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        let unit = |v: &mut f64| {
+            *v = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        };
         unit(&mut self.strength);
         unit(&mut self.brightness);
         unit(&mut self.saturation);
         unit(&mut self.contrast);
-        self.hue = if self.hue.is_finite() { self.hue.rem_euclid(360.0) } else { 0.0 };
+        self.hue = if self.hue.is_finite() {
+            self.hue.rem_euclid(360.0)
+        } else {
+            0.0
+        };
         self.size = self.size.clamp(50, 200);
         if !["none", "uppercase", "lowercase", "capitalize"].contains(&self.case.as_str()) {
             self.case = "none".into();
@@ -669,7 +713,11 @@ impl Boost {
 /// Site key for boosts: the host without `www.`.
 pub fn boost_host(url: &str) -> Option<String> {
     let host = dsurf_tabs::omnibox::host_of(url)?;
-    Some(host.strip_prefix("www.").unwrap_or(host).to_ascii_lowercase())
+    Some(
+        host.strip_prefix("www.")
+            .unwrap_or(host)
+            .to_ascii_lowercase(),
+    )
 }
 
 /// Script that installs (or replaces) the boost style in a document.
@@ -742,7 +790,9 @@ pub fn icon_value(text: &str) -> Option<String> {
     if let Some(name) = t.strip_prefix("ph:") {
         let ok = !name.is_empty()
             && name.len() <= 40
-            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         return ok.then(|| t.to_owned());
     }
     let mut it = t.chars();
@@ -787,7 +837,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("toggle_pin", "Pin / unpin tab", "Ctrl+D"),
     ("toggle_agent", "Agent panel", "Ctrl+Shift+E"),
     ("copy_url", "Copy current URL", "Ctrl+Shift+C"),
-    ("copy_url_markdown", "Copy current URL as Markdown", "Ctrl+Alt+Shift+C"),
+    (
+        "copy_url_markdown",
+        "Copy current URL as Markdown",
+        "Ctrl+Alt+Shift+C",
+    ),
     ("rename_tab", "Rename tab", "F2"),
     ("show_history", "History", "Ctrl+H"),
     ("open_settings", "Settings", "Ctrl+,"),
@@ -803,7 +857,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("save_page", "Save page as…", "Ctrl+S"),
     ("reader_view", "Reader view", "Ctrl+Alt+R"),
     ("open_hub", "Notes, tasks & focus", "Ctrl+Alt+N"),
-    ("toggle_bookmarks_bar", "Show / hide the bookmarks bar", "Ctrl+Shift+L"),
+    (
+        "toggle_bookmarks_bar",
+        "Show / hide the bookmarks bar",
+        "Ctrl+Shift+L",
+    ),
     ("bookmark_toggle", "Bookmark this page", "Ctrl+Shift+D"),
     ("import_browser", "Import from another browser", ""),
 ];
@@ -954,7 +1012,10 @@ mod tests {
 
     #[test]
     fn combos() {
-        assert_eq!(combo(0x4B, true, true, false).as_deref(), Some("Ctrl+Shift+K"));
+        assert_eq!(
+            combo(0x4B, true, true, false).as_deref(),
+            Some("Ctrl+Shift+K")
+        );
         assert_eq!(combo(0xBC, true, false, false).as_deref(), Some("Ctrl+,"));
         assert_eq!(combo(0x10, false, true, false), None);
         assert!(valid_combo("Ctrl+K"));

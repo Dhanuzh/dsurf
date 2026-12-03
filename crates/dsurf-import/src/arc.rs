@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::{child, chromium, Essential, ImportError, ImportNode, Locations, Os, Profile};
+use crate::{Essential, ImportError, ImportNode, Locations, Os, Profile, child, chromium};
 
 /// The profile of a space that names none, and of Arc's first.
 const DEFAULT: &str = "Default";

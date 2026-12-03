@@ -918,7 +918,10 @@ mod tests {
         m.set_pinned_url(t(1), "https://a.test/");
         m.replace_tab(t(1), t(9));
         assert_eq!(m.workspace().pinned, vec![t(9)]);
-        assert_eq!(m.pinned_urls.get(&t(9)).map(String::as_str), Some("https://a.test/"));
+        assert_eq!(
+            m.pinned_urls.get(&t(9)).map(String::as_str),
+            Some("https://a.test/")
+        );
         assert_eq!(m.workspace_tabs(m.workspace().id), vec![t(9), t(2)]);
     }
 
@@ -934,7 +937,11 @@ mod tests {
         m.prefer_recent = false;
         m.activate(t(2));
         m.remove_tab(t(2));
-        assert_eq!(m.active(), Some(t(3)), "neighbour below, not the recent tab");
+        assert_eq!(
+            m.active(),
+            Some(t(3)),
+            "neighbour below, not the recent tab"
+        );
     }
 
     #[test]

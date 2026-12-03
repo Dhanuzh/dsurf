@@ -58,7 +58,9 @@ impl Browser {
         Some(match cmd {
             // ------------------------------------------------ private window
             "new_private_window" => {
-                let url = Some(s("url")).filter(|u| u.starts_with("http")).unwrap_or_else(|| crate::DEFAULT_URL.to_owned());
+                let url = Some(s("url"))
+                    .filter(|u| u.starts_with("http"))
+                    .unwrap_or_else(|| crate::DEFAULT_URL.to_owned());
                 self.new_private_window(engine, &url);
                 false
             }
@@ -69,14 +71,26 @@ impl Browser {
                     return Some(false);
                 }
                 let id = s("profile");
-                let profile = if id.is_empty() { Some(self.profile) } else { self.profile_named(engine, &id) };
+                let profile = if id.is_empty() {
+                    Some(self.profile)
+                } else {
+                    self.profile_named(engine, &id)
+                };
                 let Some(profile) = profile else {
                     return Some(false);
                 };
                 if self.private_windows.contains(&window) {
                     return Some(false);
                 }
-                match engine.open_tab(window, &url, TabOptions { background: true, profile: Some(profile), ..Default::default() }) {
+                match engine.open_tab(
+                    window,
+                    &url,
+                    TabOptions {
+                        background: true,
+                        profile: Some(profile),
+                        ..Default::default()
+                    },
+                ) {
                     Ok(t) => {
                         self.meta.insert(t, Meta::default());
                         if let Some(m) = self.windows.get_mut(&window) {
@@ -86,7 +100,13 @@ impl Browser {
                         let name = if id.is_empty() {
                             "Default".to_owned()
                         } else {
-                            prefs::with(|p| p.profiles.iter().find(|x| x.id == id).map(|x| x.name.clone())).unwrap_or(id)
+                            prefs::with(|p| {
+                                p.profiles
+                                    .iter()
+                                    .find(|x| x.id == id)
+                                    .map(|x| x.name.clone())
+                            })
+                            .unwrap_or(id)
                         };
                         self.toast(engine, window, &format!("Opened in the {name} profile"));
                     }
@@ -103,7 +123,10 @@ impl Browser {
             }
             "save_page" => {
                 let Some(t) = tab else { return Some(false) };
-                let title = engine.tab_state(t).map(|s| s.current().title.clone()).unwrap_or_default();
+                let title = engine
+                    .tab_state(t)
+                    .map(|s| s.current().title.clone())
+                    .unwrap_or_default();
                 match engine.devtools_call(t, "Page.captureSnapshot", json!({"format": "mhtml"})) {
                     Ok(call) => {
                         self.save_page_calls.insert(call, (window, title));
@@ -115,12 +138,19 @@ impl Browser {
             // ------------------------------------------------ reader view
             "reader_view" => {
                 let Some(t) = tab else { return Some(false) };
-                let url = engine.tab_state(t).map(|s| s.current().url.clone()).unwrap_or_default();
+                let url = engine
+                    .tab_state(t)
+                    .map(|s| s.current().url.clone())
+                    .unwrap_or_default();
                 if !url.starts_with("http") {
                     return Some(false);
                 }
                 let expr = format!("(() => {{ {READABILITY}\n return (\n{READER}\n); }})()");
-                match engine.devtools_call(t, "Runtime.evaluate", json!({"expression": expr, "returnByValue": true})) {
+                match engine.devtools_call(
+                    t,
+                    "Runtime.evaluate",
+                    json!({"expression": expr, "returnByValue": true}),
+                ) {
                     Ok(call) => {
                         self.reader_calls.insert(call, window);
                     }
@@ -139,7 +169,9 @@ impl Browser {
             "check_update" => {
                 std::thread::spawn(move || {
                     let r = match crate::default_browser::check_update() {
-                        Ok(Some((v, page, asset))) => json!({"cmd": "update_result", "state": "available", "version": v, "page": page, "asset": asset}),
+                        Ok(Some((v, page, asset))) => {
+                            json!({"cmd": "update_result", "state": "available", "version": v, "page": page, "asset": asset})
+                        }
                         Ok(None) => json!({"cmd": "update_result", "state": "current"}),
                         Err(e) => json!({"cmd": "update_result", "state": "error", "error": e}),
                     };
@@ -152,7 +184,10 @@ impl Browser {
                     "state": s("state"), "version": s("version"), "page": s("page"),
                     "asset": s("asset"), "error": s("error"),
                 });
-                engine.dock_execute(window, &format!("window.dsurf && dsurf.updateResult && dsurf.updateResult({data})"));
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.updateResult && dsurf.updateResult({data})"),
+                );
                 false
             }
             "open_update" => {
@@ -186,7 +221,12 @@ impl Browser {
                     engine.dock_show(window, "work.html", 0);
                     engine.dock_focus(window);
                 }
-                self.run(engine, window, "work_start", &json!({"cmd": "work_start", "text": goal}));
+                self.run(
+                    engine,
+                    window,
+                    "work_start",
+                    &json!({"cmd": "work_start", "text": goal}),
+                );
                 self.dirty.insert(window);
                 false
             }
@@ -196,7 +236,11 @@ impl Browser {
 
     /// A window in a throwaway profile: no history, no session, its cookies
     /// gone when the last private window closes.
-    pub(super) fn new_private_window(&mut self, engine: &mut CefEngine, url: &str) -> Option<WindowId> {
+    pub(super) fn new_private_window(
+        &mut self,
+        engine: &mut CefEngine,
+        url: &str,
+    ) -> Option<WindowId> {
         let profile = match self.private_profile {
             Some(p) => p,
             None => {
@@ -205,7 +249,10 @@ impl Browser {
                     purpose: dsurf_engine::ProfilePurpose::User,
                     storage: dsurf_engine::ProfileStorage::Ephemeral,
                 };
-                let p = engine.load_profile(&spec).map_err(|e| log(&format!("dsurf: private profile: {e}"))).ok()?;
+                let p = engine
+                    .load_profile(&spec)
+                    .map_err(|e| log(&format!("dsurf: private profile: {e}")))
+                    .ok()?;
                 self.private_profile = Some(p);
                 p
             }
@@ -220,26 +267,52 @@ impl Browser {
     }
 
     /// Write a captured MHTML page snapshot to the downloads folder.
-    pub(super) fn save_page(&mut self, engine: &CefEngine, window: WindowId, title: &str, result: Option<Value>) {
-        let Some(data) = result.as_ref().and_then(|v| v["data"].as_str()).map(str::to_owned) else {
+    pub(super) fn save_page(
+        &mut self,
+        engine: &CefEngine,
+        window: WindowId,
+        title: &str,
+        result: Option<Value>,
+    ) {
+        let Some(data) = result
+            .as_ref()
+            .and_then(|v| v["data"].as_str())
+            .map(str::to_owned)
+        else {
             self.toast(engine, window, "Could not save the page");
             return;
         };
         let safe: String = title
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    ' '
+                }
+            })
             .collect::<String>()
             .split_whitespace()
             .take(10)
             .collect::<Vec<_>>()
             .join(" ");
         let dir = prefs::with(|p| p.download_dir.clone());
-        let dir = if dir.is_empty() { crate::downloads_dir() } else { std::path::PathBuf::from(dir) };
-        let mut path = dir.join(format!("{}.mhtml", if safe.is_empty() { "page" } else { &safe }));
+        let dir = if dir.is_empty() {
+            crate::downloads_dir()
+        } else {
+            std::path::PathBuf::from(dir)
+        };
+        let mut path = dir.join(format!(
+            "{}.mhtml",
+            if safe.is_empty() { "page" } else { &safe }
+        ));
         let mut n = 1;
         while path.exists() {
             n += 1;
-            path = dir.join(format!("{} ({n}).mhtml", if safe.is_empty() { "page" } else { &safe }));
+            path = dir.join(format!(
+                "{} ({n}).mhtml",
+                if safe.is_empty() { "page" } else { &safe }
+            ));
         }
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, data)) {
             Ok(()) => self.toast(engine, window, &format!("Page saved to {}", path.display())),

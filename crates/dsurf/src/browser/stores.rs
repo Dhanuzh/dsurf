@@ -85,7 +85,11 @@ impl Stores {
 
     /// The store of profile `key` (`""` = default).
     pub fn get(&mut self, key: &str) -> &mut ProfileStore {
-        let key = if prefs::valid_profile_id(key) { key } else { "" };
+        let key = if prefs::valid_profile_id(key) {
+            key
+        } else {
+            ""
+        };
         if !self.map.contains_key(key) {
             let dir = self.dir_of(key);
             let s = if dir.as_os_str().is_empty() {
@@ -100,7 +104,11 @@ impl Stores {
 
     /// The store of `key` if already loaded.
     pub fn peek(&self, key: &str) -> Option<&ProfileStore> {
-        self.map.get(if prefs::valid_profile_id(key) { key } else { "" })
+        self.map.get(if prefs::valid_profile_id(key) {
+            key
+        } else {
+            ""
+        })
     }
 
     pub fn save_all(&mut self) {

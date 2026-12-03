@@ -90,7 +90,11 @@ pub(crate) fn scan() -> Value {
 
 /// Read the chosen data (blocking).
 fn read(browser: imp::Browser, profile: &str, what: (bool, bool, bool), target: String) -> Outcome {
-    let mut out = Outcome { target, browser: browser.name().to_owned(), ..Outcome::default() };
+    let mut out = Outcome {
+        target,
+        browser: browser.name().to_owned(),
+        ..Outcome::default()
+    };
     let Some(loc) = locations() else {
         out.errors.push("no home directory".into());
         return out;
@@ -128,7 +132,8 @@ fn read(browser: imp::Browser, profile: &str, what: (bool, bool, bool), target: 
 
 /// QR code of `text` as an SVG document (share sheet).
 pub(crate) fn qr_svg(text: &str) -> Option<String> {
-    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+    let code =
+        qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
     Some(
         code.render::<qrcode::render::svg::Color>()
             .min_dimensions(180, 180)
@@ -143,15 +148,33 @@ pub(crate) fn qr_svg(text: &str) -> Option<String> {
 pub(crate) const SHARE_TARGETS: &[(&str, &str, &str)] = &[
     ("email", "Email", "mailto:?subject={t}&body={u}"),
     ("x", "X", "https://x.com/intent/post?url={u}&text={t}"),
-    ("bluesky", "Bluesky", "https://bsky.app/intent/compose?text={t}%20{u}"),
-    ("reddit", "Reddit", "https://www.reddit.com/submit?url={u}&title={t}"),
-    ("linkedin", "LinkedIn", "https://www.linkedin.com/sharing/share-offsite/?url={u}"),
+    (
+        "bluesky",
+        "Bluesky",
+        "https://bsky.app/intent/compose?text={t}%20{u}",
+    ),
+    (
+        "reddit",
+        "Reddit",
+        "https://www.reddit.com/submit?url={u}&title={t}",
+    ),
+    (
+        "linkedin",
+        "LinkedIn",
+        "https://www.linkedin.com/sharing/share-offsite/?url={u}",
+    ),
     ("whatsapp", "WhatsApp", "https://wa.me/?text={t}%20{u}"),
-    ("telegram", "Telegram", "https://t.me/share/url?url={u}&text={t}"),
+    (
+        "telegram",
+        "Telegram",
+        "https://t.me/share/url?url={u}&text={t}",
+    ),
 ];
 
 fn enc(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>().replace('+', "%20")
+    url::form_urlencoded::byte_serialize(s.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 impl Browser {
@@ -182,7 +205,11 @@ impl Browser {
                     store.bookmarks.remove(id);
                     "Bookmark removed"
                 } else {
-                    let title = if cur.title.is_empty() { &cur.url } else { &cur.title };
+                    let title = if cur.title.is_empty() {
+                        &cur.url
+                    } else {
+                        &cur.title
+                    };
                     store.bookmarks.add(title, &cur.url, now_secs());
                     "Bookmarked"
                 };
@@ -217,20 +244,37 @@ impl Browser {
                 self.topbar_sig.clear();
                 let ids: Vec<WindowId> = self.windows.keys().copied().collect();
                 self.dirty.extend(ids);
-                self.toast(engine, window, if on { "Bookmarks bar on: hover the top edge of the page" } else { "Bookmarks bar off" });
+                self.toast(
+                    engine,
+                    window,
+                    if on {
+                        "Bookmarks bar on: hover the top edge of the page"
+                    } else {
+                        "Bookmarks bar off"
+                    },
+                );
                 false
             }
             "topbar_hover" => {
                 let open = v.get("on").and_then(Value::as_bool).unwrap_or(false);
-                let changed = if open { self.topbar_open.insert(window) } else { self.topbar_open.remove(&window) };
+                let changed = if open {
+                    self.topbar_open.insert(window)
+                } else {
+                    self.topbar_open.remove(&window)
+                };
                 if changed && engine.topbar_visible(window) {
-                    engine.topbar_show(window, "bookmarks.html", if open { TOPBAR_OPEN } else { TOPBAR_CLOSED });
+                    engine.topbar_show(
+                        window,
+                        "bookmarks.html",
+                        if open { TOPBAR_OPEN } else { TOPBAR_CLOSED },
+                    );
                 }
                 false
             }
             "bookmarks_bar_rendered" => {
                 let n = v.get("n").and_then(Value::as_u64).unwrap_or(0);
-                self.topbar_rendered.insert(window, usize::try_from(n).unwrap_or(0));
+                self.topbar_rendered
+                    .insert(window, usize::try_from(n).unwrap_or(0));
                 false
             }
             "bookmarks_bar_ready" => {
@@ -259,14 +303,26 @@ impl Browser {
                     .collect();
                 let data = json!({"title": title, "items": items});
                 self.open_float(engine, window, "bookmarks");
-                engine.float_execute(window, &format!("window.dsurf && dsurf.bookmarkFolder && dsurf.bookmarkFolder({data})"));
+                engine.float_execute(
+                    window,
+                    &format!(
+                        "window.dsurf && dsurf.bookmarkFolder && dsurf.bookmarkFolder({data})"
+                    ),
+                );
                 false
             }
             // ------------------------------------------------ screenshot
             "screenshot" => {
                 let Some(t) = tab else { return Some(false) };
-                let title = engine.tab_state(t).map(|s| s.current().title.clone()).unwrap_or_default();
-                match engine.devtools_call(t, "Page.captureScreenshot", json!({"format": "png", "captureBeyondViewport": false})) {
+                let title = engine
+                    .tab_state(t)
+                    .map(|s| s.current().title.clone())
+                    .unwrap_or_default();
+                match engine.devtools_call(
+                    t,
+                    "Page.captureScreenshot",
+                    json!({"format": "png", "captureBeyondViewport": false}),
+                ) {
                     Ok(call) => {
                         self.screenshot_calls.insert(call, (window, title));
                     }
@@ -288,7 +344,10 @@ impl Browser {
                     "system": cfg!(windows),
                 });
                 self.open_float(engine, window, "share");
-                engine.float_execute(window, &format!("window.dsurf && dsurf.shareSheet && dsurf.shareSheet({data})"));
+                engine.float_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.shareSheet && dsurf.shareSheet({data})"),
+                );
                 false
             }
             "share_to" => {
@@ -298,8 +357,14 @@ impl Browser {
                 let cur = st.current().clone();
                 let id = s("target");
                 if let Some((_, _, tpl)) = SHARE_TARGETS.iter().find(|(i, _, _)| *i == id) {
-                    let title = if cur.title.is_empty() { cur.url.clone() } else { cur.title.clone() };
-                    let target = tpl.replace("{u}", &enc(&cur.url)).replace("{t}", &enc(&title));
+                    let title = if cur.title.is_empty() {
+                        cur.url.clone()
+                    } else {
+                        cur.title.clone()
+                    };
+                    let target = tpl
+                        .replace("{u}", &enc(&cur.url))
+                        .replace("{t}", &enc(&title));
                     if id == "email" {
                         super::open_external(&target);
                     } else {
@@ -323,13 +388,17 @@ impl Browser {
             "import_scan" => {
                 std::thread::spawn(move || {
                     let found = scan();
-                    super::on_command(window, json!({"cmd": "import_sources", "sources": found}).to_string());
+                    super::on_command(
+                        window,
+                        json!({"cmd": "import_sources", "sources": found}).to_string(),
+                    );
                 });
                 false
             }
             "import_sources" => {
                 let data = v.get("sources").cloned().unwrap_or(json!([]));
-                let js = format!("window.dsurf && dsurf.importSources && dsurf.importSources({data})");
+                let js =
+                    format!("window.dsurf && dsurf.importSources && dsurf.importSources({data})");
                 engine.dock_execute(window, &js);
                 false
             }
@@ -378,7 +447,11 @@ impl Browser {
         let bookmarks = if out.bookmarks.is_empty() {
             0
         } else {
-            let n = store.bookmarks.import(&format!("Imported from {}", out.browser), out.bookmarks, now);
+            let n = store.bookmarks.import(
+                &format!("Imported from {}", out.browser),
+                out.bookmarks,
+                now,
+            );
             store.bookmarks_dirty += 1;
             n
         };
@@ -415,7 +488,11 @@ impl Browser {
         let msg = format!(
             "Imported from {}: {bookmarks} bookmarks, {history} history pages{}",
             out.browser,
-            if essentials > 0 { format!(", {essentials} essentials") } else { String::new() }
+            if essentials > 0 {
+                format!(", {essentials} essentials")
+            } else {
+                String::new()
+            }
         );
         self.toast(engine, window, &msg);
         json!({
@@ -448,7 +525,11 @@ impl Browser {
             Vec::new()
         };
         // The bar is a thin strip until hovered (bookmarks + window buttons).
-        let sig = if on { Value::Array(bar).to_string() } else { String::new() };
+        let sig = if on {
+            Value::Array(bar).to_string()
+        } else {
+            String::new()
+        };
         if self.topbar_sig.get(&window) == Some(&sig) {
             return;
         }
@@ -456,32 +537,67 @@ impl Browser {
         if sig.is_empty() {
             engine.topbar_hide(window);
         } else {
-            let h = if self.topbar_open.contains(&window) { TOPBAR_OPEN } else { TOPBAR_CLOSED };
+            let h = if self.topbar_open.contains(&window) {
+                TOPBAR_OPEN
+            } else {
+                TOPBAR_CLOSED
+            };
             engine.topbar_show(window, "bookmarks.html", h);
-            engine.topbar_execute(window, &format!("window.dsurf && dsurf.bar && dsurf.bar({sig})"));
+            engine.topbar_execute(
+                window,
+                &format!("window.dsurf && dsurf.bar && dsurf.bar({sig})"),
+            );
         }
     }
 
     /// Write a captured page screenshot to the downloads folder.
-    pub(super) fn save_screenshot(&mut self, engine: &CefEngine, window: WindowId, title: &str, result: Option<Value>) {
-        let Some(bytes) = result.as_ref().and_then(|v| v["data"].as_str()).and_then(b64) else {
+    pub(super) fn save_screenshot(
+        &mut self,
+        engine: &CefEngine,
+        window: WindowId,
+        title: &str,
+        result: Option<Value>,
+    ) {
+        let Some(bytes) = result
+            .as_ref()
+            .and_then(|v| v["data"].as_str())
+            .and_then(b64)
+        else {
             self.toast(engine, window, "Screenshot failed");
             return;
         };
         let safe: String = title
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    ' '
+                }
+            })
             .collect::<String>()
             .split_whitespace()
             .take(8)
             .collect::<Vec<_>>()
             .join(" ");
-        let name = format!("Screenshot {} {}.png", if safe.is_empty() { "page" } else { &safe }, now_secs());
+        let name = format!(
+            "Screenshot {} {}.png",
+            if safe.is_empty() { "page" } else { &safe },
+            now_secs()
+        );
         let dir = crate::prefs::with(|p| p.download_dir.clone());
-        let dir = if dir.is_empty() { crate::downloads_dir() } else { std::path::PathBuf::from(dir) };
+        let dir = if dir.is_empty() {
+            crate::downloads_dir()
+        } else {
+            std::path::PathBuf::from(dir)
+        };
         let path = dir.join(name);
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
-            Ok(()) => self.toast(engine, window, &format!("Screenshot saved to {}", path.display())),
+            Ok(()) => self.toast(
+                engine,
+                window,
+                &format!("Screenshot saved to {}", path.display()),
+            ),
             Err(e) => self.toast(engine, window, &format!("Screenshot not saved: {e}")),
         }
     }
@@ -506,7 +622,10 @@ fn b64(s: &str) -> Option<Vec<u8>> {
             _ => return None,
         } as u32)
     };
-    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+    let bytes: Vec<u8> = s
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+        .collect();
     let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
     for chunk in bytes.chunks(4) {
         let mut n = 0u32;

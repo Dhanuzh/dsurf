@@ -30,12 +30,12 @@ use serde_json::{Value, json};
 use crate::agent_host::Op;
 use crate::{ENGINE, log};
 
+mod extras;
+mod hub;
 mod import;
 mod panels;
 mod stores;
 mod work;
-mod extras;
-mod hub;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
@@ -432,7 +432,10 @@ fn space_icon_for(name: &str, n: usize) -> String {
     const GUESS: &[(&[&str], &str)] = &[
         (&["work", "job", "office", "meet"], "briefcase"),
         (&["dev", "code", "git", "program"], "code"),
-        (&["study", "school", "learn", "uni", "course"], "graduation-cap"),
+        (
+            &["study", "school", "learn", "uni", "course"],
+            "graduation-cap",
+        ),
         (&["game", "fun", "play"], "game-controller"),
         (&["music", "song"], "music-notes"),
         (&["shop", "buy"], "shopping-bag"),
@@ -445,11 +448,24 @@ fn space_icon_for(name: &str, n: usize) -> String {
         (&["social", "chat", "friends"], "chats"),
         (&["video", "movie", "film", "watch"], "film-strip"),
     ];
-    const ROTATE: &[&str] = &["planet", "leaf", "lightning", "coffee", "diamond", "compass", "heart", "star"];
+    const ROTATE: &[&str] = &[
+        "planet",
+        "leaf",
+        "lightning",
+        "coffee",
+        "diamond",
+        "compass",
+        "heart",
+        "star",
+    ];
     let l = name.to_lowercase();
     let pick = GUESS
         .iter()
-        .find(|(words, _)| words.iter().any(|w| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w)))
+        .find(|(words, _)| {
+            words
+                .iter()
+                .any(|w| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w))
+        })
         .map_or(ROTATE[n % ROTATE.len()], |(_, i)| i);
     format!("ph:{pick}")
 }
@@ -551,7 +567,12 @@ pub fn accelerator(press: dsurf_engine_cef::KeyPress) -> Option<String> {
         },
     );
     // The user's rebinding (Settings › Keyboard shortcuts) wins.
-    match crate::prefs::combo(press.key_code, press.ctrl || press.meta, press.shift, press.alt) {
+    match crate::prefs::combo(
+        press.key_code,
+        press.ctrl || press.meta,
+        press.shift,
+        press.alt,
+    ) {
         Some(combo) => crate::prefs::shortcut_for(&combo, default),
         None => default.map(str::to_owned),
     }
@@ -590,7 +611,15 @@ pub fn history_in(profile: &str, q: &str) -> Vec<String> {
     BROWSER.with(|b| {
         b.borrow_mut()
             .as_mut()
-            .map(|b| b.stores.get(profile).history.search(q, now_secs(), 20).into_iter().map(|v| v.url).collect())
+            .map(|b| {
+                b.stores
+                    .get(profile)
+                    .history
+                    .search(q, now_secs(), 20)
+                    .into_iter()
+                    .map(|v| v.url)
+                    .collect()
+            })
             .unwrap_or_default()
     })
 }
@@ -638,27 +667,56 @@ pub fn archive_now() {
 
 /// Whether `window` is a private window (selftest).
 pub fn is_private(window: WindowId) -> bool {
-    BROWSER.with(|b| b.borrow().as_ref().is_some_and(|b| b.private_windows.contains(&window)))
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .is_some_and(|b| b.private_windows.contains(&window))
+    })
 }
 
 /// Open tasks of profile `key` as (text, due) (selftest).
 pub fn task_list(key: &str) -> Vec<(String, u64, bool)> {
-    BROWSER.with(|b| b.borrow().as_ref().map(|b| b.load_tasks(key).into_iter().map(|t| (t.text, t.due, t.done)).collect()).unwrap_or_default())
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .map(|b| {
+                b.load_tasks(key)
+                    .into_iter()
+                    .map(|t| (t.text, t.due, t.done))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// Tabs of `window` (selftest).
 pub fn window_tabs(window: WindowId) -> Vec<TabId> {
-    BROWSER.with(|b| b.borrow().as_ref().and_then(|b| b.windows.get(&window).map(Model::all_tabs)).unwrap_or_default())
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .and_then(|b| b.windows.get(&window).map(Model::all_tabs))
+            .unwrap_or_default()
+    })
 }
 
 /// Windows dsurf manages (selftest).
 pub fn window_ids() -> Vec<WindowId> {
-    BROWSER.with(|b| b.borrow().as_ref().map(|b| b.windows.keys().copied().collect()).unwrap_or_default())
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .map(|b| b.windows.keys().copied().collect())
+            .unwrap_or_default()
+    })
 }
 
 /// Items the bookmarks bar of `window` reported drawing (selftest).
 pub fn topbar_rendered(window: WindowId) -> usize {
-    BROWSER.with(|b| b.borrow().as_ref().and_then(|b| b.topbar_rendered.get(&window).copied()).unwrap_or(0))
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .and_then(|b| b.topbar_rendered.get(&window).copied())
+            .unwrap_or(0)
+    })
 }
 
 /// Browsers found for import (selftest).
@@ -674,7 +732,15 @@ pub fn work_latest() -> Option<(String, Vec<WorkNode>)> {
     BROWSER.with(|b| {
         let mut b = b.borrow_mut();
         let b = b.as_mut()?;
-        work::latest(b).map(|(s, nodes)| (s, nodes.into_iter().map(|n| (n.kind, n.status, n.text)).collect()))
+        work::latest(b).map(|(s, nodes)| {
+            (
+                s,
+                nodes
+                    .into_iter()
+                    .map(|n| (n.kind, n.status, n.text))
+                    .collect(),
+            )
+        })
     })
 }
 
@@ -1532,14 +1598,14 @@ impl Browser {
                     self.dirty.insert(origin);
                     // Work helpers report on the Work canvas instead.
                     if !self.work_helpers.contains_key(&id) {
-                    self.toast(
-                        engine,
-                        origin,
-                        &format!(
-                            "Background task finished: {}",
-                            goal.chars().take(40).collect::<String>()
-                        ),
-                    );
+                        self.toast(
+                            engine,
+                            origin,
+                            &format!(
+                                "Background task finished: {}",
+                                goal.chars().take(40).collect::<String>()
+                            ),
+                        );
                     }
                 }
                 self.work_on_finished(engine, id);
@@ -1554,7 +1620,11 @@ impl Browser {
 
     /// Commands that do not come from a window.
     fn run_global(&mut self, engine: &mut CefEngine, cmd: &str, v: &Value) -> bool {
-        let main = self.windows.keys().copied().find(|w| Some(*w) != self.mcp_window && !self.private_windows.contains(w));
+        let main = self
+            .windows
+            .keys()
+            .copied()
+            .find(|w| Some(*w) != self.mcp_window && !self.private_windows.contains(w));
         match cmd {
             "global_launcher" => {
                 if let Some(w) = main {
@@ -1568,11 +1638,19 @@ impl Browser {
                 let urls: Vec<String> = v
                     .get("urls")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let w = match main {
                     Some(w) => w,
-                    None => match self.new_window(engine, urls.first().map_or(crate::DEFAULT_URL, String::as_str)) {
+                    None => match self.new_window(
+                        engine,
+                        urls.first().map_or(crate::DEFAULT_URL, String::as_str),
+                    ) {
                         Some(w) => {
                             engine.window_show(w);
                             return true;
@@ -1592,7 +1670,13 @@ impl Browser {
 
     /// Open an MCP tab; answer once its first load is done, so the client's
     /// first clicks reach a painted page.
-    fn mcp_open_now(&mut self, engine: &mut CefEngine, window: WindowId, url: &str, reply: Sender<Result<TabId, String>>) {
+    fn mcp_open_now(
+        &mut self,
+        engine: &mut CefEngine,
+        window: WindowId,
+        url: &str,
+        reply: Sender<Result<TabId, String>>,
+    ) {
         match self.open_tab(engine, window, url, false) {
             Some(t) => {
                 self.mcp_wait_load.insert(t, (reply, now_secs()));
@@ -1621,7 +1705,9 @@ impl Browser {
             .windows
             .keys()
             .copied()
-            .filter(|w| *w != from && Some(*w) != self.mcp_window && !self.private_windows.contains(w))
+            .filter(|w| {
+                *w != from && Some(*w) != self.mcp_window && !self.private_windows.contains(w)
+            })
             .collect();
         for w in targets {
             if let Some(m) = self.windows.get_mut(&w) {
@@ -1723,7 +1809,8 @@ impl Browser {
             if want_visible && state.lifecycle != Lifecycle::Active {
                 // Back in a tab whose video went picture-in-picture.
                 if self.pip_tabs.remove(&tab) {
-                    let _ = engine.devtools_call(tab, "Runtime.evaluate", extras::pip_exit_params());
+                    let _ =
+                        engine.devtools_call(tab, "Runtime.evaluate", extras::pip_exit_params());
                 }
                 let _ = engine.set_lifecycle(tab, Lifecycle::Active);
             } else if !want_visible && state.lifecycle == Lifecycle::Active {
@@ -1731,7 +1818,8 @@ impl Browser {
                 // look first (no user gesture), act only if one plays.
                 if crate::prefs::with(|p| p.auto_pip)
                     && Some(window) != self.mcp_window
-                    && let Ok(call) = engine.devtools_call(tab, "Runtime.evaluate", extras::pip_probe_params())
+                    && let Ok(call) =
+                        engine.devtools_call(tab, "Runtime.evaluate", extras::pip_probe_params())
                 {
                     self.pip_calls.insert(call, tab);
                 }
@@ -1838,14 +1926,22 @@ impl Browser {
     /// Returns true if the session should be saved.
     fn on_engine_event(&mut self, engine: &mut CefEngine, event: EngineEvent) -> bool {
         let is_commit = matches!(event, EngineEvent::NavigationCommitted { .. });
-        if let EngineEvent::LoadingChanged { tab, loading: false } = &event
+        if let EngineEvent::LoadingChanged {
+            tab,
+            loading: false,
+        } = &event
             && let Some((reply, _)) = self.mcp_wait_load.remove(tab)
         {
             let _ = reply.send(Ok(*tab));
         }
         // Never keep an MCP client waiting on a page that does not load.
         let now = now_secs();
-        let late: Vec<TabId> = self.mcp_wait_load.iter().filter(|(_, (_, at))| now.saturating_sub(*at) > 10).map(|(t, _)| *t).collect();
+        let late: Vec<TabId> = self
+            .mcp_wait_load
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_sub(*at) > 10)
+            .map(|(t, _)| *t)
+            .collect();
         for t in late {
             if let Some((reply, _)) = self.mcp_wait_load.remove(&t) {
                 let _ = reply.send(Ok(t));
@@ -1856,10 +1952,15 @@ impl Browser {
             // the first replacement ran before the new document existed.
             let hit = match &event {
                 EngineEvent::NavigationCommitted { tab, url } => Some((*tab, url.clone())),
-                EngineEvent::TitleChanged { tab, title } if title != "Focus" => {
-                    engine.tab_state(*tab).ok().map(|s| (*tab, s.current().url.clone()))
-                }
-                EngineEvent::LoadingChanged { tab, loading: false, .. } => engine
+                EngineEvent::TitleChanged { tab, title } if title != "Focus" => engine
+                    .tab_state(*tab)
+                    .ok()
+                    .map(|s| (*tab, s.current().url.clone())),
+                EngineEvent::LoadingChanged {
+                    tab,
+                    loading: false,
+                    ..
+                } => engine
                     .tab_state(*tab)
                     .ok()
                     .filter(|s| s.current().title != "Focus")
@@ -1918,12 +2019,17 @@ impl Browser {
                 } else if let Some(tab) = self.pip_calls.remove(&call) {
                     let playing = result.as_ref().is_ok_and(|v| v["result"]["value"] == true);
                     if playing
-                        && engine.devtools_call(tab, "Runtime.evaluate", extras::pip_enter_params()).is_ok()
+                        && engine
+                            .devtools_call(tab, "Runtime.evaluate", extras::pip_enter_params())
+                            .is_ok()
                     {
                         self.pip_tabs.insert(tab);
                     }
                 } else if let Some(window) = self.reader_calls.remove(&call) {
-                    let r = result.ok().and_then(|v| v["result"]["value"].as_str().map(str::to_owned)).unwrap_or_default();
+                    let r = result
+                        .ok()
+                        .and_then(|v| v["result"]["value"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
                     if r == "none" {
                         self.toast(engine, window, "No article found on this page");
                     }
@@ -1953,7 +2059,8 @@ impl Browser {
                 self.approvals.remove(&window);
                 self.windows.remove(&window);
                 self.peeking.remove(&window);
-                if self.private_windows.remove(&window) && self.private_windows.is_empty()
+                if self.private_windows.remove(&window)
+                    && self.private_windows.is_empty()
                     && let Some(p) = self.private_profile.take()
                 {
                     // Last private window: its cookies and storage go away.
@@ -1966,7 +2073,11 @@ impl Browser {
                     && self.window_of(dragged) == Some(w)
                     && let Some(m) = self.windows.get_mut(&w)
                 {
-                    let mut tabs = if m.split.contains(&onto) { m.split.clone() } else { vec![onto] };
+                    let mut tabs = if m.split.contains(&onto) {
+                        m.split.clone()
+                    } else {
+                        vec![onto]
+                    };
                     if !tabs.contains(&dragged) && tabs.len() < dsurf_tabs::model::MAX_SPLIT {
                         tabs.push(dragged);
                     }
@@ -2250,7 +2361,10 @@ impl Browser {
                 engine.float_prepare(window);
                 self.dirty.insert(window);
                 // First run: Zen-style onboarding fills the window once.
-                if self.welcome_flag.is_some() && !self.welcome_shown && Some(window) != self.mcp_window {
+                if self.welcome_flag.is_some()
+                    && !self.welcome_shown
+                    && Some(window) != self.mcp_window
+                {
                     self.welcome_shown = true;
                     engine.dock_show(window, "welcome.html", 0);
                 }
@@ -2465,9 +2579,17 @@ impl Browser {
                     let from = m
                         .workspaces
                         .iter()
-                        .find(|w| w.pinned.contains(&tab) || w.tabs.contains(&tab) || w.folders.iter().any(|f| f.tabs.contains(&tab)))
+                        .find(|w| {
+                            w.pinned.contains(&tab)
+                                || w.tabs.contains(&tab)
+                                || w.folders.iter().any(|f| f.tabs.contains(&tab))
+                        })
                         .map(|w| w.profile.clone());
-                    let to = m.workspaces.iter().find(|w| w.id == ws).map(|w| w.profile.clone());
+                    let to = m
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == ws)
+                        .map(|w| w.profile.clone());
                     m.move_to_workspace(tab, ws);
                     // Another space, another profile: reopen it in that jar.
                     if let (Some(from), Some(to)) = (from, to)

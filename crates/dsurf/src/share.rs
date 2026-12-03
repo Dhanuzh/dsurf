@@ -32,8 +32,8 @@ pub fn share(hwnd: cef::sys::cef_window_handle_t, title: &str, url: &str) -> Res
     let title = HSTRING::from(if title.is_empty() { url } else { title });
     let text = HSTRING::from(url);
     let link = Uri::CreateUri(&text).map_err(|e| e.to_string())?;
-    let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(
-        move |_, args| {
+    let handler =
+        TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(move |_, args| {
             if let Some(args) = args.as_ref() {
                 let data = args.Request()?.Data()?;
                 data.Properties()?.SetTitle(&title)?;
@@ -41,11 +41,8 @@ pub fn share(hwnd: cef::sys::cef_window_handle_t, title: &str, url: &str) -> Res
                 data.SetText(&text)?;
             }
             Ok(())
-        },
-    );
-    let token = manager
-        .DataRequested(&handler)
-        .map_err(|e| e.to_string())?;
+        });
+    let token = manager.DataRequested(&handler).map_err(|e| e.to_string())?;
     LAST.with(|l| *l.borrow_mut() = Some((manager, token)));
     // SAFETY: as above.
     unsafe { interop.ShowShareUIForWindow(hwnd) }.map_err(|e| e.to_string())

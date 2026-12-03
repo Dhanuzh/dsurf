@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::{
-    child, snapshot, Browser, ImportError, ImportNode, ImportedVisit, Locations, Os, Profile,
+    Browser, ImportError, ImportNode, ImportedVisit, Locations, Os, Profile, child, snapshot,
 };
 
 /// Microseconds between 1601-01-01 (Chromium's epoch) and 1970-01-01.
@@ -222,7 +222,7 @@ pub(crate) fn bookmarks(profile: &Path) -> Result<Vec<ImportNode>, ImportError> 
         let path = profile.join(name);
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.len() > 32 * 1024 * 1024 => {
-                return Err(ImportError::Unreadable)
+                return Err(ImportError::Unreadable);
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -351,11 +351,13 @@ mod tests {
         use std::io::Write;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Bookmarks");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         // A pipe reports zero bytes of metadata but supplies more than the limit.
         let writer_path = path.clone();
         let (opened, ready) = std::sync::mpsc::channel();

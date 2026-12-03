@@ -1,0 +1,25 @@
+# Privacy policy
+
+dsurf is a web browser. It has **no telemetry**: it does not collect usage data, crash reports or identifiers, and there is no dsurf account or server.
+
+Everything dsurf stores (history, bookmarks, tabs, settings, notes, tasks, time per site, agent chats) stays on your computer, in your dsurf profile folder (`%LOCALAPPDATA%\dsurf` on Windows, `~/.config/dsurf` on Linux) and, for notes, in `Documents/dsurf Notes`.
+
+## Connections dsurf makes
+
+Besides the websites you open, dsurf connects to other services in these cases:
+
+| When | To | What is sent |
+|---|---|---|
+| Automatically, about once a day | The hosts of the ad-blocking filter lists (easylist.to, ublockorigin.github.io, fanboy.co.nz, raw.githubusercontent.com, pgl.yoyo.org) | An ordinary download request for the list files |
+| When a page or the sidebar shows a site's icon | That website | A request for its favicon |
+| When you add a live folder (RSS) | The feed's site | A request for the feed |
+| When you click "Check for updates" | api.github.com (and github.com if you download) | A request for the latest release |
+| When you use the agent, Work or Ask with the Claude API engine | api.anthropic.com, with **your own** API key | Your question and the content of the page or task you asked about |
+| When you use the agent with dcode-ai | Whatever model dcode-ai is configured to use | As decided by dcode-ai |
+| When you start an import | Nothing: other browsers' data is read from your disk | — |
+
+dsurf is built on Chromium (through CEF) without Google's services: no Google sign-in, sync, Safe Browsing or usage statistics.
+
+## Questions
+
+Open an issue at https://github.com/Dhanuzh/dsurf/issues.

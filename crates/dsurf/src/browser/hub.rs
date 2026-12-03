@@ -101,12 +101,21 @@ pub(crate) fn notes_dir(key: &str) -> PathBuf {
     if let Some(d) = std::env::var_os("DSURF_NOTES_DIR") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let base = home.join("Documents").join("dsurf Notes");
     if key.is_empty() {
         base
     } else {
-        let name = prefs::with(|p| p.profiles.iter().find(|x| x.id == key).map(|x| x.name.clone())).unwrap_or_else(|| key.to_owned());
+        let name = prefs::with(|p| {
+            p.profiles
+                .iter()
+                .find(|x| x.id == key)
+                .map(|x| x.name.clone())
+        })
+        .unwrap_or_else(|| key.to_owned());
         base.join(safe_name(&name))
     }
 }
@@ -115,7 +124,13 @@ pub(crate) fn notes_dir(key: &str) -> PathBuf {
 fn safe_name(s: &str) -> String {
     let t: String = s
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -160,7 +175,15 @@ impl Browser {
         let mut tasks = self.load_tasks(key);
         let n = items.len();
         for (id, (text, due, url)) in (now_secs() * 1000 + 1..).zip(items) {
-            tasks.push(Task { id, text: text.chars().take(500).collect(), due, done: false, url, created: now_secs(), reminded: false });
+            tasks.push(Task {
+                id,
+                text: text.chars().take(500).collect(),
+                due,
+                done: false,
+                url,
+                created: now_secs(),
+                reminded: false,
+            });
         }
         self.save_tasks(key, &tasks);
         n
@@ -177,8 +200,15 @@ impl Browser {
             if secs > 0 {
                 let path = self.time_path(&key);
                 if !self.stores.dir(&key).as_os_str().is_empty() {
-                    let mut log: TimeLog = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-                    *log.days.entry(day_key(now)).or_default().entry(host).or_default() += secs;
+                    let mut log: TimeLog = std::fs::read(&path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice(&b).ok())
+                        .unwrap_or_default();
+                    *log.days
+                        .entry(day_key(now))
+                        .or_default()
+                        .entry(host)
+                        .or_default() += secs;
                     while log.days.len() > 30 {
                         let first = log.days.keys().next().cloned();
                         if let Some(k) = first {
@@ -189,7 +219,9 @@ impl Browser {
                 }
             }
         }
-        let Some(w) = window.or_else(|| self.user_window()) else { return };
+        let Some(w) = window.or_else(|| self.user_window()) else {
+            return;
+        };
         if Some(w) == self.mcp_window || self.private_windows.contains(&w) {
             return;
         }
@@ -205,9 +237,16 @@ impl Browser {
     }
 
     fn time_report(&self, key: &str) -> Value {
-        let log: TimeLog = std::fs::read(self.time_path(key)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let log: TimeLog = std::fs::read(self.time_path(key))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let today = day_key(now_secs());
-        let mut sites: Vec<(&String, &u64)> = log.days.get(&today).map(|d| d.iter().collect()).unwrap_or_default();
+        let mut sites: Vec<(&String, &u64)> = log
+            .days
+            .get(&today)
+            .map(|d| d.iter().collect())
+            .unwrap_or_default();
         sites.sort_by(|a, b| b.1.cmp(a.1));
         let week: Vec<Value> = log
             .days
@@ -235,13 +274,19 @@ impl Browser {
         // Our own pause page: draw it (about:blank is stable once loaded).
         if let Some(host) = url.strip_prefix(FOCUS_PAGE) {
             let mins = f.until.saturating_sub(now_secs()).div_ceil(60);
-            let host: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').take(80).collect();
+            let host: String = host
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                .take(80)
+                .collect();
             let page = format!(
                 "<!doctype html><meta charset=utf-8><title>Focus</title><body style=\"margin:0;height:100vh;display:grid;place-items:center;background:#17151f;color:#ece9f5;font:16px system-ui,'Segoe UI',sans-serif\"><div style=text-align:center><div style=font-size:52px>&#9679;</div><h1 style=font-weight:650>Focus time</h1><p style=opacity:.7>{host} is paused for {mins} more minute{}. Stop the round from Notes &amp; Focus in the sidebar.</p></div>",
                 if mins == 1 { "" } else { "s" }
             );
             let html = Value::String(page);
-            let expr = format!("(() => {{ if (document.title === 'Focus') return true; document.open(); document.write({html}); document.close(); return true; }})()");
+            let expr = format!(
+                "(() => {{ if (document.title === 'Focus') return true; document.open(); document.write({html}); document.close(); return true; }})()"
+            );
             let _ = engine.devtools_call(tab, "Runtime.evaluate", json!({"expression": expr}));
             return;
         }
@@ -249,7 +294,10 @@ impl Browser {
         if !blocked(&host, &f.sites) {
             return;
         }
-        if self.window_of(tab).is_some_and(|w| Some(w) == self.mcp_window) {
+        if self
+            .window_of(tab)
+            .is_some_and(|w| Some(w) == self.mcp_window)
+        {
             return;
         }
         // Leave the site before it runs; the pause page is drawn on arrival.
@@ -257,13 +305,22 @@ impl Browser {
     }
 
     // ------------------------------------------------ commands
-    pub(super) fn run_hub(&mut self, engine: &mut CefEngine, window: WindowId, cmd: &str, v: &Value, tab: Option<TabId>) -> Option<bool> {
+    pub(super) fn run_hub(
+        &mut self,
+        engine: &mut CefEngine,
+        window: WindowId,
+        cmd: &str,
+        v: &Value,
+        tab: Option<TabId>,
+    ) -> Option<bool> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let key = self.win_profile(window);
         Some(match cmd {
             "open_hub" => {
                 self.hub_pane = s("pane");
-                if engine.dock_page(window).as_deref() == Some("hub.html") && self.hub_pane.is_empty() {
+                if engine.dock_page(window).as_deref() == Some("hub.html")
+                    && self.hub_pane.is_empty()
+                {
                     engine.dock_hide(window);
                 } else if engine.dock_page(window).as_deref() == Some("hub.html") {
                     self.push_hub(engine, window);
@@ -284,7 +341,10 @@ impl Browser {
                 let path = notes_dir(&key).join(format!("{}.md", safe_name(&s("name"))));
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 let data = json!({"name": safe_name(&s("name")), "text": text});
-                engine.dock_execute(window, &format!("window.dsurf && dsurf.note && dsurf.note({data})"));
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.note && dsurf.note({data})"),
+                );
                 false
             }
             "note_save" => {
@@ -292,22 +352,35 @@ impl Browser {
                 let text = s("text");
                 let mut name = safe_name(&s("name"));
                 if name == "Untitled" {
-                    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Untitled").trim_start_matches('#');
+                    let first = text
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("Untitled")
+                        .trim_start_matches('#');
                     name = safe_name(first);
                 }
                 let old = s("old");
-                let r = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(format!("{name}.md")), text.as_bytes()));
+                let r = std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(dir.join(format!("{name}.md")), text.as_bytes()));
                 if let Err(e) = r {
                     self.toast(engine, window, &format!("Note not saved: {e}"));
                 } else if !old.is_empty() && safe_name(&old) != name {
                     let _ = std::fs::remove_file(dir.join(format!("{}.md", safe_name(&old))));
                 }
-                engine.dock_execute(window, &format!("window.dsurf && dsurf.noteSaved && dsurf.noteSaved({})", Value::String(name)));
+                engine.dock_execute(
+                    window,
+                    &format!(
+                        "window.dsurf && dsurf.noteSaved && dsurf.noteSaved({})",
+                        Value::String(name)
+                    ),
+                );
                 self.push_hub(engine, window);
                 false
             }
             "note_delete" => {
-                let _ = std::fs::remove_file(notes_dir(&key).join(format!("{}.md", safe_name(&s("name")))));
+                let _ = std::fs::remove_file(
+                    notes_dir(&key).join(format!("{}.md", safe_name(&s("name")))),
+                );
                 self.push_hub(engine, window);
                 false
             }
@@ -319,10 +392,15 @@ impl Browser {
             }
             "note_from_page" => {
                 // A new note quoting the page in front.
-                let page = tab.and_then(|t| engine.tab_state(t).ok()).map(|st| (st.current().title.clone(), st.current().url.clone()));
+                let page = tab
+                    .and_then(|t| engine.tab_state(t).ok())
+                    .map(|st| (st.current().title.clone(), st.current().url.clone()));
                 let (title, url) = page.unwrap_or_default();
                 let data = json!({"name": "", "text": format!("# {}\n\n[{}]({url})\n\n", if title.is_empty() { "Note" } else { &title }, if title.is_empty() { &url } else { &title })});
-                engine.dock_execute(window, &format!("window.dsurf && dsurf.note && dsurf.note({data})"));
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.note && dsurf.note({data})"),
+                );
                 false
             }
             // tasks
@@ -333,7 +411,9 @@ impl Browser {
                 }
                 let due = v.get("due").and_then(Value::as_u64).unwrap_or(0);
                 let url = if v.get("link").and_then(Value::as_bool).unwrap_or(false) {
-                    tab.and_then(|t| engine.tab_state(t).ok()).map(|st| st.current().url.clone()).unwrap_or_default()
+                    tab.and_then(|t| engine.tab_state(t).ok())
+                        .map(|st| st.current().url.clone())
+                        .unwrap_or_default()
                 } else {
                     String::new()
                 };
@@ -377,21 +457,40 @@ impl Browser {
             }
             // focus
             "focus_start" => {
-                let minutes = v.get("minutes").and_then(Value::as_u64).unwrap_or(25).clamp(1, 240);
+                let minutes = v
+                    .get("minutes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(25)
+                    .clamp(1, 240);
                 let sites: Vec<String> = v
                     .get("sites")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).take(100).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|x| x.trim().to_lowercase())
+                            .filter(|x| !x.is_empty())
+                            .take(100)
+                            .collect()
+                    })
                     .unwrap_or_else(|| prefs::with(|p| p.focus_sites.clone()));
                 let _ = prefs::update(|p| p.patch(&json!({"focus_sites": sites.clone()})));
-                self.focus = Some(Focus { until: now_secs() + minutes * 60, sites });
+                self.focus = Some(Focus {
+                    until: now_secs() + minutes * 60,
+                    sites,
+                });
                 self.toast(engine, window, &format!("Focus for {minutes} minutes"));
                 // Pages already open on blocked sites pause too.
                 let open: Vec<(TabId, String)> = self
                     .windows
                     .values()
                     .flat_map(|m| m.all_tabs())
-                    .filter_map(|t| engine.tab_state(t).ok().map(|st| (t, st.current().url.clone())))
+                    .filter_map(|t| {
+                        engine
+                            .tab_state(t)
+                            .ok()
+                            .map(|st| (t, st.current().url.clone()))
+                    })
                     .collect();
                 for (t, u) in open {
                     self.focus_check(engine, t, &u);
@@ -447,7 +546,10 @@ impl Browser {
                     .chars()
                     .take(120)
                     .collect();
-                Some((modified, json!({"name": name, "modified": modified, "preview": preview})))
+                Some((
+                    modified,
+                    json!({"name": name, "modified": modified, "preview": preview}),
+                ))
             })
             .collect();
         list.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -484,7 +586,13 @@ impl Browser {
         let works: Vec<Value> = self
             .works
             .get(&key)
-            .map(|w| w.list.iter().take(4).map(|x| json!({"id": x.id, "title": x.title, "status": x.status})).collect())
+            .map(|w| {
+                w.list
+                    .iter()
+                    .take(4)
+                    .map(|x| json!({"id": x.id, "title": x.title, "status": x.status}))
+                    .collect()
+            })
             .unwrap_or_default();
         let data = json!({
             "top": top,
@@ -505,12 +613,18 @@ impl Browser {
         {
             self.focus = None;
             if let Some(w) = self.user_window() {
-                self.toast(engine, w, "Focus round finished: blocked sites are open again");
+                self.toast(
+                    engine,
+                    w,
+                    "Focus round finished: blocked sites are open again",
+                );
             }
         }
         let Some(w) = self.user_window() else { return };
         let mut keys: Vec<String> = vec![String::new()];
-        keys.extend(prefs::with(|p| p.profiles.iter().map(|x| x.id.clone()).collect::<Vec<_>>()));
+        keys.extend(prefs::with(|p| {
+            p.profiles.iter().map(|x| x.id.clone()).collect::<Vec<_>>()
+        }));
         for key in keys {
             let mut tasks = self.load_tasks(&key);
             let mut changed = false;
@@ -518,7 +632,11 @@ impl Browser {
                 if !t.done && !t.reminded && t.due > 0 && t.due <= now {
                     t.reminded = true;
                     changed = true;
-                    self.toast(engine, w, &format!("Task due: {}", t.text.chars().take(60).collect::<String>()));
+                    self.toast(
+                        engine,
+                        w,
+                        &format!("Task due: {}", t.text.chars().take(60).collect::<String>()),
+                    );
                 }
             }
             if changed {
@@ -541,6 +659,9 @@ mod tests {
         assert!(blocked("youtube.com", &sites));
         assert!(blocked("m.youtube.com", &sites));
         assert!(!blocked("notyoutube.com", &sites));
-        assert_eq!(safe_name("Call Anna: tomorrow/3pm?"), "Call Anna tomorrow 3pm");
+        assert_eq!(
+            safe_name("Call Anna: tomorrow/3pm?"),
+            "Call Anna tomorrow 3pm"
+        );
     }
 }

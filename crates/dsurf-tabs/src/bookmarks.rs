@@ -70,7 +70,10 @@ impl Bookmarks {
             std::fs::create_dir_all(d)?;
         }
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(self).map_err(std::io::Error::other)?,
+        )?;
         std::fs::rename(tmp, path)
     }
 
@@ -114,7 +117,13 @@ impl Bookmarks {
     /// Node `id` anywhere in the tree.
     pub fn node(&self, id: u64) -> Option<&Node> {
         fn walk(n: &[Node], id: u64) -> Option<&Node> {
-            n.iter().find_map(|x| if x.id == id { Some(x) } else { walk(&x.children, id) })
+            n.iter().find_map(|x| {
+                if x.id == id {
+                    Some(x)
+                } else {
+                    walk(&x.children, id)
+                }
+            })
         }
         walk(&self.roots, id)
     }
@@ -206,7 +215,13 @@ impl Bookmarks {
                     let kids = self.build(children, now, have, budget, added);
                     if !kids.is_empty() {
                         let id = self.id();
-                        out.push(Node { id, title, url: None, children: kids, added: now });
+                        out.push(Node {
+                            id,
+                            title,
+                            url: None,
+                            children: kids,
+                            added: now,
+                        });
                     }
                 }
                 Item::Link { title, url } => {
@@ -216,7 +231,13 @@ impl Bookmarks {
                     *budget -= 1;
                     *added += 1;
                     let id = self.id();
-                    out.push(Node { id, title, url: Some(url), children: Vec::new(), added: now });
+                    out.push(Node {
+                        id,
+                        title,
+                        url: Some(url),
+                        children: Vec::new(),
+                        added: now,
+                    });
                 }
             }
         }
@@ -234,7 +255,11 @@ impl Bookmarks {
             for x in n {
                 match &x.url {
                     None => {
-                        let p = if path.is_empty() { x.title.clone() } else { format!("{path} / {}", x.title) };
+                        let p = if path.is_empty() {
+                            x.title.clone()
+                        } else {
+                            format!("{path} / {}", x.title)
+                        };
                         walk(&x.children, &p, words, hits);
                     }
                     Some(u) => {
@@ -242,16 +267,30 @@ impl Bookmarks {
                         let ul = u.to_lowercase();
                         if words.iter().all(|w| t.contains(w) || ul.contains(w)) {
                             let host = ul.split("://").nth(1).unwrap_or("");
-                            let score = u32::from(words.iter().any(|w| host.starts_with(w.as_str()) || host.starts_with(&format!("www.{w}")))) * 4
+                            let score = u32::from(words.iter().any(|w| {
+                                host.starts_with(w.as_str())
+                                    || host.starts_with(&format!("www.{w}"))
+                            })) * 4
                                 + u32::from(words.iter().any(|w| t.starts_with(w.as_str()))) * 2;
-                            hits.push((score, Hit { id: x.id, title: x.title.clone(), url: u.clone(), path: path.to_owned() }));
+                            hits.push((
+                                score,
+                                Hit {
+                                    id: x.id,
+                                    title: x.title.clone(),
+                                    url: u.clone(),
+                                    path: path.to_owned(),
+                                },
+                            ));
                         }
                     }
                 }
             }
         }
         walk(&self.roots, "", &words, &mut hits);
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.len().cmp(&b.1.title.len())));
+        hits.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.title.len().cmp(&b.1.title.len()))
+        });
         hits.into_iter().take(limit).map(|(_, h)| h).collect()
     }
 }
@@ -261,7 +300,10 @@ mod tests {
     use super::*;
 
     fn link(t: &str, u: &str) -> Item {
-        Item::Link { title: t.into(), url: u.into() }
+        Item::Link {
+            title: t.into(),
+            url: u.into(),
+        }
     }
 
     #[test]
@@ -272,15 +314,28 @@ mod tests {
             "Imported from Chrome",
             vec![
                 link("Rust again", "https://www.rust-lang.org/"),
-                Item::Folder { title: "Dev".into(), children: vec![link("Docs", "https://docs.rs/"), link("Crates", "https://crates.io/")] },
-                Item::Folder { title: "Empty".into(), children: vec![] },
+                Item::Folder {
+                    title: "Dev".into(),
+                    children: vec![
+                        link("Docs", "https://docs.rs/"),
+                        link("Crates", "https://crates.io/"),
+                    ],
+                },
+                Item::Folder {
+                    title: "Empty".into(),
+                    children: vec![],
+                },
             ],
             2,
         );
         assert_eq!(n, 2);
         assert_eq!(b.links(), 3);
         assert_eq!(b.roots.len(), 2);
-        assert_eq!(b.roots[1].children.len(), 1, "empty folder and duplicate dropped");
+        assert_eq!(
+            b.roots[1].children.len(),
+            1,
+            "empty folder and duplicate dropped"
+        );
         let hits = b.search("docs", 5);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "Imported from Chrome / Dev");

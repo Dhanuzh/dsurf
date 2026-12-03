@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::{mozlz4, Essential, ImportError, ImportNode};
+use crate::{Essential, ImportError, ImportNode, mozlz4};
 
 const SESSION: &str = "zen-sessions.jsonlz4";
 /// The compressed file read at most; real ones are well under a megabyte.

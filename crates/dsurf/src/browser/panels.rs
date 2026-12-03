@@ -76,7 +76,11 @@ impl Browser {
             // Live sidebar resize while the edge is dragged; the final width
             // is saved with pref_set (sidebar_width) on release.
             "sidebar_drag" => {
-                let w = v.get("width").and_then(Value::as_i64).unwrap_or(0).clamp(200, 420);
+                let w = v
+                    .get("width")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(200, 420);
                 let compact = self.windows.get(&window).is_some_and(|m| m.compact);
                 if !compact {
                     engine.set_sidebar_width(window, i32::try_from(w).unwrap_or(264));
@@ -86,7 +90,11 @@ impl Browser {
             // Live resize of the right panel while its edge is dragged; the
             // width is saved with pref_set (agent_width) on release.
             "dock_drag" => {
-                let w = v.get("width").and_then(Value::as_i64).unwrap_or(0).clamp(300, 900);
+                let w = v
+                    .get("width")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(300, 900);
                 if let Some(page) = engine.dock_page(window)
                     && page == "agent.html"
                 {
@@ -138,12 +146,18 @@ impl Browser {
                 }
                 if cmd != "chats_save" {
                     let list = Value::Array(chats);
-                    engine.dock_execute(window, &format!("window.dsurf && dsurf.chats && dsurf.chats({list})"));
+                    engine.dock_execute(
+                        window,
+                        &format!("window.dsurf && dsurf.chats && dsurf.chats({list})"),
+                    );
                 }
                 false
             }
             "theme_picker" => {
-                engine.ui_execute(window, "window.dsurf && dsurf.themePicker && dsurf.themePicker()");
+                engine.ui_execute(
+                    window,
+                    "window.dsurf && dsurf.themePicker && dsurf.themePicker()",
+                );
                 false
             }
             "open_library" => {
@@ -195,7 +209,11 @@ impl Browser {
                 let combo = s("combo");
                 let known = prefs::SHORTCUTS.iter().any(|(c, _, _)| *c == command);
                 if !known || !prefs::valid_combo(&combo) {
-                    self.toast(engine, window, "Use Ctrl or Alt with a key, or a function key");
+                    self.toast(
+                        engine,
+                        window,
+                        "Use Ctrl or Alt with a key, or a function key",
+                    );
                 } else if let Some(other) = (!combo.is_empty())
                     .then(|| self.shortcut_owner(&combo))
                     .flatten()
@@ -252,26 +270,32 @@ impl Browser {
                 let name = s("name").trim().to_owned();
                 let css = s("css");
                 if name.is_empty() || css.len() > 256 * 1024 {
-                    self.toast(engine, window, "A mod needs a name (and at most 256 KB of CSS)");
+                    self.toast(
+                        engine,
+                        window,
+                        "A mod needs a name (and at most 256 KB of CSS)",
+                    );
                     return Some(false);
                 }
                 let id = s("id");
-                prefs::update(|p| match p.mods.iter_mut().find(|m| m.id == id && !id.is_empty()) {
-                    Some(m) if !m.builtin => {
-                        m.name = name;
-                        m.css = css;
-                        m.description = s("description");
-                    }
-                    Some(_) => {}
-                    None => p.mods.push(Mod {
-                        id: format!("user-{}", now_secs()),
-                        name,
-                        description: s("description"),
-                        css,
-                        enabled: true,
-                        builtin: false,
-                    }),
-                });
+                prefs::update(
+                    |p| match p.mods.iter_mut().find(|m| m.id == id && !id.is_empty()) {
+                        Some(m) if !m.builtin => {
+                            m.name = name;
+                            m.css = css;
+                            m.description = s("description");
+                        }
+                        Some(_) => {}
+                        None => p.mods.push(Mod {
+                            id: format!("user-{}", now_secs()),
+                            name,
+                            description: s("description"),
+                            css,
+                            enabled: true,
+                            builtin: false,
+                        }),
+                    },
+                );
                 self.reload_mods(engine);
                 self.refresh_settings(engine);
                 false
@@ -284,9 +308,15 @@ impl Browser {
                 false
             }
             "mods_export" => {
-                let mine: Vec<Mod> = prefs::with(|p| p.mods.iter().filter(|m| !m.builtin).cloned().collect());
+                let mine: Vec<Mod> =
+                    prefs::with(|p| p.mods.iter().filter(|m| !m.builtin).cloned().collect());
                 let text = serde_json::to_string_pretty(&mine).unwrap_or_default();
-                self.copy_to_clipboard(engine, window, &text, &format!("Copied {} mods as JSON", mine.len()));
+                self.copy_to_clipboard(
+                    engine,
+                    window,
+                    &text,
+                    &format!("Copied {} mods as JSON", mine.len()),
+                );
                 false
             }
             "mods_import" => {
@@ -314,7 +344,11 @@ impl Browser {
             }
             // ------------------------------------------------ profiles
             "profile_new" => {
-                let name = Some(s("name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| text.to_owned()).trim().to_owned();
+                let name = Some(s("name"))
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| text.to_owned())
+                    .trim()
+                    .to_owned();
                 if name.is_empty() {
                     return Some(false);
                 }
@@ -323,8 +357,11 @@ impl Browser {
                     let info = ProfileInfo {
                         id,
                         name,
-                        icon: prefs::icon_value(&s("icon")).unwrap_or_else(|| "ph:user-circle".into()),
-                        color: Some(s("color")).filter(|c| parse_hex(c).is_some()).unwrap_or_else(|| "#4aa3df".into()),
+                        icon: prefs::icon_value(&s("icon"))
+                            .unwrap_or_else(|| "ph:user-circle".into()),
+                        color: Some(s("color"))
+                            .filter(|c| parse_hex(c).is_some())
+                            .unwrap_or_else(|| "#4aa3df".into()),
                     };
                     p.profiles.push(info.clone());
                     info
@@ -363,14 +400,22 @@ impl Browser {
                     .flat_map(|m| &m.workspaces)
                     .any(|w| w.profile == id);
                 if used {
-                    self.toast(engine, window, "A space still uses this profile; change that space first");
+                    self.toast(
+                        engine,
+                        window,
+                        "A space still uses this profile; change that space first",
+                    );
                 } else {
                     prefs::update(|p| p.profiles.retain(|x| x.id != id));
                     self.stores.drop_profile(&id);
                     if let Some(pid) = self.profile_ids.remove(&id) {
                         let _ = engine.unload_profile(pid);
                     }
-                    self.toast(engine, window, "Profile removed; its data is deleted on next start");
+                    self.toast(
+                        engine,
+                        window,
+                        "Profile removed; its data is deleted on next start",
+                    );
                 }
                 self.refresh_settings(engine);
                 self.dirty_all();
@@ -475,7 +520,9 @@ impl Browser {
                     store.history.clear();
                     n
                 } else {
-                    store.history.clear_since(now_secs().saturating_sub(hours * 3600))
+                    store
+                        .history
+                        .clear_since(now_secs().saturating_sub(hours * 3600))
                 };
                 store.history_dirty += 1;
                 self.save_history();
@@ -487,7 +534,8 @@ impl Browser {
                 let url = s("url");
                 if url.starts_with("https://") || url.starts_with("http://") {
                     engine.dock_hide(window);
-                    match tab.filter(|_| !v.get("new_tab").and_then(Value::as_bool).unwrap_or(true)) {
+                    match tab.filter(|_| !v.get("new_tab").and_then(Value::as_bool).unwrap_or(true))
+                    {
                         Some(t) => {
                             let _ = engine.navigate(t, &url);
                             engine.focus_tab(t);
@@ -552,7 +600,12 @@ impl Browser {
                             if let Some(Err(e)) = other {
                                 log(&format!("dsurf: share sheet unavailable: {e}"));
                             }
-                            self.copy_to_clipboard(engine, window, &cur.url, "Copied link to share");
+                            self.copy_to_clipboard(
+                                engine,
+                                window,
+                                &cur.url,
+                                "Copied link to share",
+                            );
                         }
                     }
                 }
@@ -592,7 +645,11 @@ impl Browser {
                         }
                     }
                 }
-                if let Some(color) = v.get("color").and_then(Value::as_str).filter(|c| parse_hex(c).is_some()) {
+                if let Some(color) = v
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .filter(|c| parse_hex(c).is_some())
+                {
                     let m = self.windows.get_mut(&window)?;
                     let ws = m.current;
                     color.clone_into(&mut m.workspaces[ws].color);
@@ -833,7 +890,9 @@ impl Browser {
             .flat_map(dsurf_tabs::model::Model::all_tabs)
             .collect();
         for t in tabs {
-            let Ok(st) = engine.tab_state(t) else { continue };
+            let Ok(st) = engine.tab_state(t) else {
+                continue;
+            };
             if prefs::boost_host(&st.current().url).as_deref() != Some(host) {
                 continue;
             }
@@ -879,7 +938,9 @@ impl Browser {
         let profile = self.profile_named(engine, id);
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in ids {
-            let Some(m) = self.windows.get_mut(&w) else { continue };
+            let Some(m) = self.windows.get_mut(&w) else {
+                continue;
+            };
             let Some(space) = m.workspaces.iter_mut().find(|x| x.id == ws) else {
                 continue;
             };

@@ -325,9 +325,18 @@ impl CefEngine {
     pub fn set_window_background(&self, window: WindowId, argb: u32) {
         let parts = {
             let st = self.shared.state();
-            st.windows.get(&window).map(|w| (w.window.clone(), w.content.clone(), w.grid.clone(), w.column.clone()))
+            st.windows.get(&window).map(|w| {
+                (
+                    w.window.clone(),
+                    w.content.clone(),
+                    w.grid.clone(),
+                    w.column.clone(),
+                )
+            })
         };
-        let Some((native, content, grid, column)) = parts else { return };
+        let Some((native, content, grid, column)) = parts else {
+            return;
+        };
         content.set_background_color(argb);
         column.set_background_color(argb);
         if let Some((a, b)) = grid {
@@ -479,7 +488,12 @@ impl CefEngine {
             let Some(w) = st.windows.get(&window) else {
                 return;
             };
-            (w.dock.clone(), w.window.clone(), w.column.clone(), w.dock_page.clone())
+            (
+                w.dock.clone(),
+                w.window.clone(),
+                w.column.clone(),
+                w.dock_page.clone(),
+            )
         };
         let Some(native) = native else { return };
         let url = format!("https://{}/{page}?w={}", ui_host::UI_HOST, window.0);
@@ -549,13 +563,24 @@ impl CefEngine {
 
     /// Open the next window hidden (shown later with [`Self::window_show`]).
     pub fn open_next_window_hidden(&self) {
-        self.shared.hide_next_window.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shared
+            .hide_next_window
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Show a window opened hidden, and bring it to the front.
     pub fn window_show(&self, window: WindowId) {
-        self.shared.hidden_windows.lock().expect("hidden").remove(&window);
-        let native = self.shared.state().windows.get(&window).and_then(|w| w.window.clone());
+        self.shared
+            .hidden_windows
+            .lock()
+            .expect("hidden")
+            .remove(&window);
+        let native = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .and_then(|w| w.window.clone());
         if let Some(n) = native {
             n.show();
             n.activate();
@@ -564,7 +589,11 @@ impl CefEngine {
 
     /// Whether `window` is (still) hidden.
     pub fn window_hidden(&self, window: WindowId) -> bool {
-        self.shared.hidden_windows.lock().expect("hidden").contains(&window)
+        self.shared
+            .hidden_windows
+            .lock()
+            .expect("hidden")
+            .contains(&window)
     }
 
     /// Show a UI page as a bar `height` DIP tall above the tab area (the
@@ -572,7 +601,9 @@ impl CefEngine {
     pub fn topbar_show(&self, window: WindowId, page: &str, height: i32) {
         let (existing, column, native) = {
             let st = self.shared.state();
-            let Some(w) = st.windows.get(&window) else { return };
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
             (w.topbar.clone(), w.column.clone(), w.window.clone())
         };
         let url = format!("https://{}/{page}?w={}", ui_host::UI_HOST, window.0);
@@ -588,13 +619,18 @@ impl CefEngine {
                 view.invalidate_layout();
             }
             None => {
-                let Some(mut context) = self.shared.ui_context.lock().expect("ui context").clone() else {
+                let Some(mut context) = self.shared.ui_context.lock().expect("ui context").clone()
+                else {
                     return;
                 };
                 let cell = Arc::new(std::sync::atomic::AtomicI32::new(height));
                 let mut client = UiClient::new(self.shared.clone(), window, false);
-                let mut delegate = BarViewDelegate::new(Arc::clone(&cell), self.shared.config.style.runtime());
-                let settings = BrowserSettings { background_color: UI_BACKGROUND, ..Default::default() };
+                let mut delegate =
+                    BarViewDelegate::new(Arc::clone(&cell), self.shared.config.style.runtime());
+                let settings = BrowserSettings {
+                    background_color: UI_BACKGROUND,
+                    ..Default::default()
+                };
                 let Some(view) = browser_view_create(
                     Some(&mut client),
                     Some(&s(&url)),
@@ -623,7 +659,9 @@ impl CefEngine {
     pub fn topbar_hide(&self, window: WindowId) {
         let (bar, column) = {
             let st = self.shared.state();
-            let Some(w) = st.windows.get(&window) else { return };
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
             (w.topbar.clone(), w.column.clone())
         };
         if let Some((v, _)) = bar
@@ -646,7 +684,12 @@ impl CefEngine {
 
     /// Run `script` in the top bar page.
     pub fn topbar_execute(&self, window: WindowId, script: &str) {
-        let view = self.shared.state().windows.get(&window).and_then(|w| w.topbar.as_ref().map(|(v, _)| v.clone()));
+        let view = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .and_then(|w| w.topbar.as_ref().map(|(v, _)| v.clone()));
         if let Some(frame) = view.and_then(|v| v.browser()).and_then(|b| b.main_frame()) {
             frame.execute_java_script(Some(&s(script)), Some(&s("dsurf://ui/push.js")), 0);
         }
@@ -1121,7 +1164,12 @@ impl CefEngine {
 
     /// Open the print dialog for `tab`.
     pub fn print(&self, tab: TabId) {
-        let view = self.shared.state().tabs.get(&tab).and_then(|t| t.view.clone());
+        let view = self
+            .shared
+            .state()
+            .tabs
+            .get(&tab)
+            .and_then(|t| t.view.clone());
         if let Some(host) = view.and_then(|v| v.browser()).and_then(|b| b.host()) {
             host.print();
         }
@@ -1762,8 +1810,16 @@ impl Engine for CefEngine {
                 sidebar_right: false,
             },
         );
-        if self.shared.hide_next_window.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            self.shared.hidden_windows.lock().expect("hidden").insert(id);
+        if self
+            .shared
+            .hide_next_window
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.shared
+                .hidden_windows
+                .lock()
+                .expect("hidden")
+                .insert(id);
         }
         let mut delegate = DsurfWindowDelegate::new(self.shared.clone(), id);
         let window = window_create_top_level(Some(&mut delegate));
@@ -3297,11 +3353,15 @@ wrap_window_delegate! {
 
 /// dsurf's icon for the window and taskbar (instead of Chromium's).
 fn set_app_icon(window: &Window) {
-    let Some(mut image) = image_create() else { return };
+    let Some(mut image) = image_create() else {
+        return;
+    };
     image.add_png(1.0, Some(dsurf_branding::ICON_PNG_32));
     image.add_png(2.0, Some(dsurf_branding::ICON_PNG_64));
     window.set_window_icon(Some(&mut image));
-    let Some(mut big) = image_create() else { return };
+    let Some(mut big) = image_create() else {
+        return;
+    };
     big.add_png(1.0, Some(dsurf_branding::ICON_PNG_256));
     window.set_window_app_icon(Some(&mut big));
 }
