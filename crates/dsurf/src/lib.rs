@@ -1430,15 +1430,19 @@ fn ui_check(root_cache_path: PathBuf, sandboxed: bool) {
     cmd(serde_json::json!({"cmd": "media_mute", "tab": a.0}));
     pump_until("unmuted", 10, || with_engine(|e| !e.is_audio_muted(a)));
 
-    // 11. Frameless window buttons (sidebar commands).
-    cmd(serde_json::json!({"cmd": "window_maximize"}));
-    pump_until("maximized", 10, || {
-        with_engine(|e| e.window_is_maximized(window))
-    });
-    cmd(serde_json::json!({"cmd": "window_maximize"}));
-    pump_until("restored", 10, || {
-        with_engine(|e| !e.window_is_maximized(window))
-    });
+    // 11. Frameless window buttons (sidebar commands). Needs a window
+    //     manager; a bare X server (CI's Xvfb) has none, so CI sets
+    //     DSURF_SELFTEST_NO_WM=1 to skip it.
+    if std::env::var_os("DSURF_SELFTEST_NO_WM").is_none() {
+        cmd(serde_json::json!({"cmd": "window_maximize"}));
+        pump_until("maximized", 10, || {
+            with_engine(|e| e.window_is_maximized(window))
+        });
+        cmd(serde_json::json!({"cmd": "window_maximize"}));
+        pump_until("restored", 10, || {
+            with_engine(|e| !e.window_is_maximized(window))
+        });
+    }
 
     // 13. Settings, search, Boosts, profiles, shortcuts, mods, space theme,
     //     and the full-page panels (Zen-style UI).

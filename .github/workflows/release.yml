@@ -125,7 +125,7 @@ jobs:
       - name: selftest
         run: |
           cd target/dsurf
-          LD_LIBRARY_PATH=$PWD xvfb-run -a ./dsurf --selftest
+          DSURF_SELFTEST_NO_WM=1 LD_LIBRARY_PATH=$PWD xvfb-run -a ./dsurf --selftest
       - uses: actions/upload-artifact@v4
         with:
           name: dsurf-linux

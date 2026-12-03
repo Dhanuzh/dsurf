@@ -87,7 +87,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cd target/bundle
-          LD_LIBRARY_PATH=$PWD xvfb-run -a ./dsurf --selftest
+          DSURF_SELFTEST_NO_WM=1 LD_LIBRARY_PATH=$PWD xvfb-run -a ./dsurf --selftest
       - name: selftest (Windows, sandboxed)
         if: runner.os == 'Windows'
         shell: pwsh
