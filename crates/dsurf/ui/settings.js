@@ -615,9 +615,10 @@ const BUILD = {
       ),
       h2("Where agents browse"),
       group(
-        select("agent_profile", "Logins the agent uses", "Background tasks, Work helpers and connected tools such as dcode-ai work in their own window. With a separate profile they have their own logins; with one of yours they are signed in wherever you are.", [
-          ["agent", "Separate agent profile (safest)"],
-          ["default", "My default profile (shares my logins)"],
+        select("agent_profile", "Where agents browse", "Background tasks, Work helpers and connected tools such as dcode-ai work in their own window. With a separate profile they have their own logins; with one of yours they are signed in wherever you are.", [
+          ["agent", "Separate agent window, own logins (safest)"],
+          ["window", "My window: agent tabs open next to mine"],
+          ["default", "Separate window with my logins"],
           ...D.prefs.profiles.map((p) => [p.id, `${p.name} profile (shares its logins)`]),
         ]),
         D.prefs.agent_profile !== "agent" ? el("div", "row warn-row", "Agents can now act on sites where you are signed in: read your mail, post, buy. Risky actions still ask you first, and dcode-ai must be allowed at the doorbell. To let an agent use only the tab in front of you instead, use “/browser dsurf tab” in dcode-ai.") : null,

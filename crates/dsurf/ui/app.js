@@ -1059,7 +1059,7 @@ window.dsurf = {
     // Which logins the client gets (Settings › AI Agent keeps the choice).
     const sel = $("doorbell-profile");
     const cur = (S && S.prefs && S.prefs.agent_profile) || "agent";
-    const opts = [["agent", "Separate agent profile (safest)"], ["default", "My default profile (my logins)"],
+    const opts = [["agent", "Separate agent window (safest)"], ["window", "My window (my logins)"], ["default", "Separate window, my logins"],
       ...((S && S.profiles) || []).map((p) => [p.id, `${p.name} profile`])];
     sel.replaceChildren(...opts.map(([v, t]) => { const o = el("option", "", t); o.value = v; o.selected = v === cur; return o; }));
     $("doorbell").hidden = false;

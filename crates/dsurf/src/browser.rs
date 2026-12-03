@@ -52,6 +52,11 @@ fn search_template() -> String {
     crate::prefs::with(crate::prefs::Prefs::search_template)
 }
 /// Width of the agent panel docked on the right.
+/// Settings › AI Agent › "My window": MCP clients work in the user's window.
+fn agent_in_my_window() -> bool {
+    crate::prefs::with(|p| p.agent_profile == "window")
+}
+
 /// Agent panel width (Settings, or dragged by its edge).
 fn agent_width() -> i32 {
     crate::prefs::with(|p| i32::try_from(p.agent_width).unwrap_or(380))
@@ -299,6 +304,8 @@ pub struct Browser {
     mcp_wait_load: HashMap<TabId, (Sender<Result<TabId, String>>, u64)>,
     /// MCP tab opens waiting for the new agent window's UI.
     mcp_pending: Vec<(String, Sender<Result<TabId, String>>)>,
+    /// Tabs MCP clients opened in the user's own window ("My window").
+    mcp_tabs: HashSet<TabId>,
     /// Create the agent window visible (an MCP client asked for it).
     mcp_open_visible: bool,
     /// Reader view requests in flight: call → window.
@@ -1012,6 +1019,7 @@ impl Browser {
             reader_calls: HashMap::new(),
             mcp_open_visible: false,
             mcp_pending: Vec::new(),
+            mcp_tabs: HashSet::new(),
             mcp_wait_load: HashMap::new(),
             pip_calls: HashMap::new(),
             pip_tabs: HashSet::new(),
@@ -1327,7 +1335,7 @@ impl Browser {
         // the user's own profiles, so agents can use the user's logins.
         let choice = crate::prefs::with(|p| p.agent_profile.clone());
         let profile = match choice.as_str() {
-            "default" => self.profile,
+            "default" | "window" => self.profile,
             "agent" => engine
                 .load_profile(&dsurf_engine::ProfileSpec::agent())
                 .map_err(|e| e.to_string())?,
@@ -1447,6 +1455,19 @@ impl Browser {
                     let _ = reply.send(Err("only http(s) URLs".into()));
                     return;
                 }
+                // Settings › AI Agent › "My window": tabs open right in the
+                // user's window, signed in like everything else there.
+                if agent_in_my_window()
+                    && let Some(w) = self.user_window()
+                {
+                    if let Some(t) = self.open_tab(engine, w, &url, false) {
+                        self.mcp_tabs.insert(t);
+                        self.mcp_wait_load.insert(t, (reply, now_secs()));
+                    } else {
+                        let _ = reply.send(Err("could not open the tab".to_owned()));
+                    }
+                    return;
+                }
                 // An MCP client drives this window: let the user see it.
                 self.mcp_open_visible = true;
                 match self.mcp_window(engine) {
@@ -1470,11 +1491,15 @@ impl Browser {
                 }
             }
             Op::McpList { reply } => {
-                let tabs = self
+                let mut tabs: Vec<TabId> = self
                     .mcp_window
                     .and_then(|w| self.windows.get(&w))
                     .map(|m| m.all_tabs())
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                self.mcp_tabs
+                    .retain(|t| self.windows.values().any(|m| m.contains(*t)));
+                tabs.extend(self.mcp_tabs.iter().copied());
+                let tabs = tabs
                     .into_iter()
                     .filter_map(|t| {
                         engine.tab_state(t).ok().map(|s| {
@@ -1486,9 +1511,10 @@ impl Browser {
                 let _ = reply.send(tabs);
             }
             Op::McpClose { tab } => {
-                if self
-                    .mcp_window
-                    .is_some_and(|w| self.windows.get(&w).is_some_and(|m| m.contains(tab)))
+                if self.mcp_tabs.remove(&tab)
+                    || self
+                        .mcp_window
+                        .is_some_and(|w| self.windows.get(&w).is_some_and(|m| m.contains(tab)))
                 {
                     self.close_tab(engine, tab);
                 }
@@ -1530,7 +1556,11 @@ impl Browser {
                     let _ = reply.send(false);
                 }
             },
-            Op::McpApprove { why, reply } => match self.mcp_window {
+            Op::McpApprove { why, reply } => match self
+                .mcp_window
+                .filter(|_| !agent_in_my_window())
+                .or_else(|| self.user_window())
+            {
                 Some(w) => {
                     self.approvals.insert(w, reply);
                     let why = Value::String(why);
@@ -1758,7 +1788,7 @@ impl Browser {
         self.windows
             .keys()
             .copied()
-            .find(|w| Some(*w) != self.mcp_window)
+            .find(|w| Some(*w) != self.mcp_window && !self.private_windows.contains(w))
     }
 
     fn window_of(&self, tab: TabId) -> Option<WindowId> {

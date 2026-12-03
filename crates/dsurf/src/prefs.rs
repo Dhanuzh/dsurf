@@ -291,8 +291,7 @@ impl Prefs {
         }
         self.ui_font_size = self.ui_font_size.clamp(11, 18);
         self.sidebar_width = self.sidebar_width.clamp(200, 420);
-        if self.agent_profile != "agent"
-            && self.agent_profile != "default"
+        if !matches!(self.agent_profile.as_str(), "agent" | "default" | "window")
             && !self.profiles.iter().any(|p| p.id == self.agent_profile)
         {
             self.agent_profile = "agent".into();
