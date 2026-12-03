@@ -739,6 +739,14 @@ impl Browser {
                 }
             }
         }
+        if has("agent_profile") && !all {
+            // The agent window keeps the profile it was opened with: close
+            // it so the next agent task opens with the new choice.
+            if let Some(w) = self.mcp_window.take() {
+                let _ = engine.close_window(w);
+                self.windows.remove(&w);
+            }
+        }
         if has("bookmarks_bar") {
             self.topbar_sig.clear();
         }

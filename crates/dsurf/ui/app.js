@@ -1056,6 +1056,12 @@ window.dsurf = {
       `"${client}" wants to control dsurf through MCP.` + (exe ? `\nProgram: ${exe}` : "\nProgram: unknown (cannot be always-allowed)") +
       `\nIt works in a separate agent window with its own cookies and cannot see your tabs.`;
     $("doorbell-always").hidden = !exe;
+    // Which logins the client gets (Settings › AI Agent keeps the choice).
+    const sel = $("doorbell-profile");
+    const cur = (S && S.prefs && S.prefs.agent_profile) || "agent";
+    const opts = [["agent", "Separate agent profile (safest)"], ["default", "My default profile (my logins)"],
+      ...((S && S.profiles) || []).map((p) => [p.id, `${p.name} profile`])];
+    sel.replaceChildren(...opts.map(([v, t]) => { const o = el("option", "", t); o.value = v; o.selected = v === cur; return o; }));
     $("doorbell").hidden = false;
     $("doorbell-deny").focus();
   },
@@ -1078,7 +1084,7 @@ $("side").addEventListener("wheel", (e) => {
   }
 }, { passive: true });
 $("welcome-close").onclick = () => api("welcome_dismiss");
-const answerDoorbell = (allow, always = false) => { $("doorbell").hidden = true; api("doorbell_answer", { allow, always }); };
+const answerDoorbell = (allow, always = false) => { $("doorbell").hidden = true; api("doorbell_answer", { allow, always, profile: $("doorbell-profile").value }); };
 $("doorbell-allow").onclick = () => answerDoorbell(true);
 $("doorbell-always").onclick = () => answerDoorbell(true, true);
 $("doorbell-deny").onclick = () => answerDoorbell(false);

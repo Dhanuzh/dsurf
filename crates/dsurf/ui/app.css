@@ -96,6 +96,8 @@ button:focus-visible, input:focus-visible, .tab:focus-visible { outline: none; b
 .zap-row .btn:disabled { display: none; }
 .panel-title > span:not(.grow):not(.muted) { white-space: nowrap; }
 .big-num { font-size: 22px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.doorbell-profile { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.doorbell-profile select { flex: 1; min-width: 0; padding: 4px 6px; font-size: 12px; }
 #doorbell-text { white-space: pre-wrap; word-break: break-all; font-size: 12px; color: var(--text-2); }
 #welcome ul { margin: 0; padding-left: 16px; font-size: 12px; color: var(--text-2); display: flex; flex-direction: column; gap: 4px; }
 #glance-title { font-weight: 400; }

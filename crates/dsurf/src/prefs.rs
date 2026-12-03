@@ -114,6 +114,10 @@ pub struct Prefs {
     /// Empty = the user's Downloads folder.
     pub download_dir: String,
     pub download_animation: bool,
+    /// Where agents and MCP clients (dcode-ai) browse: "agent" = a separate
+    /// profile with its own logins (safest), "default" = your default
+    /// profile, or a profile id. They always work in their own window.
+    pub agent_profile: String,
     /// Ctrl+Shift+Space anywhere on the desktop opens dsurf's command bar
     /// (Windows; applies after a restart).
     pub global_launcher: bool,
@@ -170,6 +174,7 @@ impl Default for Prefs {
             auto_pip: true,
             start_page: true,
             global_launcher: true,
+            agent_profile: "agent".into(),
             focus_sites: [
                 "youtube.com",
                 "x.com",
@@ -286,6 +291,12 @@ impl Prefs {
         }
         self.ui_font_size = self.ui_font_size.clamp(11, 18);
         self.sidebar_width = self.sidebar_width.clamp(200, 420);
+        if self.agent_profile != "agent"
+            && self.agent_profile != "default"
+            && !self.profiles.iter().any(|p| p.id == self.agent_profile)
+        {
+            self.agent_profile = "agent".into();
+        }
         self.agent_width = self.agent_width.clamp(300, 900);
         self.sleep_after_minutes = self.sleep_after_minutes.min(24 * 60);
         if !(self.home_url.starts_with("https://") || self.home_url.starts_with("http://")) {
@@ -362,6 +373,7 @@ impl Prefs {
             "auto_pip": self.auto_pip,
             "start_page": self.start_page,
             "global_launcher": self.global_launcher,
+            "agent_profile": self.agent_profile,
             "archive_after_hours": self.archive_after_hours,
             "glance": self.glance,
             "glance_trigger": self.glance_trigger,

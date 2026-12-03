@@ -1323,9 +1323,21 @@ impl Browser {
         if let Some(w) = self.mcp_window.filter(|w| self.windows.contains_key(w)) {
             return Ok(w);
         }
-        let profile = engine
-            .load_profile(&dsurf_engine::ProfileSpec::agent())
-            .map_err(|e| e.to_string())?;
+        // Settings › AI Agent: a separate agent profile (default) or one of
+        // the user's own profiles, so agents can use the user's logins.
+        let choice = crate::prefs::with(|p| p.agent_profile.clone());
+        let profile = match choice.as_str() {
+            "default" => self.profile,
+            "agent" => engine
+                .load_profile(&dsurf_engine::ProfileSpec::agent())
+                .map_err(|e| e.to_string())?,
+            id => match self.profile_named(engine, id) {
+                Some(p) => p,
+                None => engine
+                    .load_profile(&dsurf_engine::ProfileSpec::agent())
+                    .map_err(|e| e.to_string())?,
+            },
+        };
         // Background agents work out of sight; "Watch" (or an MCP client)
         // shows the window.
         if !std::mem::take(&mut self.mcp_open_visible) {
@@ -3557,6 +3569,16 @@ impl Browser {
                 let always = v.get("always").and_then(Value::as_bool).unwrap_or(false);
                 if let Some((identity, tx)) = self.doorbell.take() {
                     let client = identity.split('\n').next().unwrap_or("").to_owned();
+                    // The profile picked on the card becomes the agent's.
+                    let profile = v.get("profile").and_then(Value::as_str).unwrap_or("");
+                    if allow
+                        && !profile.is_empty()
+                        && crate::prefs::with(|p| p.agent_profile != profile)
+                        && crate::prefs::update(|p| p.patch(&json!({"agent_profile": profile})))
+                            .is_ok()
+                    {
+                        self.apply_prefs(engine, &["agent_profile".to_owned()]);
+                    }
                     if allow {
                         log(&format!(
                             "dsurf control: user allowed MCP client {client:?}"
