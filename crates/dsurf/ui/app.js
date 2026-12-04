@@ -33,7 +33,9 @@ function iconBtn(name, cls, title, fn) {
 function setIcon(btn, name, cls) {
   if (btn.dataset.icon === name) return;
   btn.dataset.icon = name;
-  const old = btn.querySelector("svg.ic");
+  // A placeholder <i data-ic> not yet turned into an svg counts too, or
+  // a window that renders early ends up with two icons in one button.
+  const old = btn.querySelector("svg.ic, i[data-ic]");
   const n = icon(name, cls);
   if (old) old.replaceWith(n); else btn.prepend(n);
 }

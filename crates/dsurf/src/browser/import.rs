@@ -507,7 +507,7 @@ impl Browser {
 
     /// Show, update or hide the bookmarks bar of `window`.
     pub(super) fn sync_topbar(&mut self, engine: &mut CefEngine, window: WindowId) {
-        if Some(window) == self.mcp_window || !self.windows.contains_key(&window) {
+        if !self.windows.contains_key(&window) {
             return;
         }
         let on = crate::prefs::with(|p| p.bookmarks_bar);
