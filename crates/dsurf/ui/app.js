@@ -225,6 +225,59 @@ document.addEventListener("mousemove", () => {
 
 function text(node, t) { if (node.textContent !== t) node.textContent = t; }
 
+// Compact sidebar: closing keeps the content until the glide has covered
+// it; opening uncovers it with a short fade.
+let edgeTimer = 0;
+let edgeNow = null;
+function setEdge(on) {
+  if (on === edgeNow) return;
+  const first = edgeNow === null;
+  edgeNow = on;
+  clearTimeout(edgeTimer);
+  const b = document.body;
+  if (on) {
+    if (first) b.classList.add("edge");
+    else edgeTimer = setTimeout(() => b.classList.add("edge"), 200);
+  } else if (b.classList.contains("edge")) {
+    b.classList.remove("edge");
+    b.classList.add("opening");
+    edgeTimer = setTimeout(() => b.classList.remove("opening"), 300);
+  }
+}
+
+// Page loading line: grows while loading, sweeps to the end when done.
+// Redirect hops (off and on again within a moment) do not restart it.
+let loadOffTimer = 0;
+let loadOn = false;
+function setLoading(on) {
+  const bar = $("load-bar");
+  if (on) {
+    clearTimeout(loadOffTimer);
+    loadOffTimer = 0;
+    if (loadOn) return;
+    loadOn = true;
+    bar.classList.remove("done");
+    const i = bar.firstElementChild;
+    if (i) { i.style.transform = ""; void i.offsetWidth; }
+    bar.classList.add("on");
+    return;
+  }
+  if (!loadOn || loadOffTimer) return;
+  loadOffTimer = setTimeout(() => {
+    loadOffTimer = 0;
+    loadOn = false;
+    const i = bar.firstElementChild;
+    if (i) {
+      // Freeze the line where it is, then sweep it to the end.
+      i.style.transform = getComputedStyle(i).transform;
+      bar.classList.remove("on");
+      void i.offsetWidth;
+      bar.classList.add("done");
+      i.style.transform = "";
+    } else bar.classList.remove("on");
+  }, 160);
+}
+
 let lastSpace = null;
 let lastSpaceIndex = 0;
 let lastBlocked = 0;
@@ -232,7 +285,7 @@ let rendered = false;
 
 function render() {
   if (!S) return;
-  document.body.classList.toggle("edge", S.compact && !S.peeking);
+  setEdge(S.compact && !S.peeking);
   document.body.classList.toggle("right", !!S.sidebar_right);
   document.body.classList.toggle("private", !!S.private);
   // The bookmarks bar carries the window buttons when it is on.
@@ -270,7 +323,7 @@ function render() {
   const loading = !!(nav && nav.loading);
   setIcon($("reload"), loading ? "x" : "arrow-clockwise");
   $("reload").title = loading ? "Stop" : "Reload (Ctrl+R)";
-  $("load-bar").classList.toggle("on", loading);
+  setLoading(loading);
   text($("domain"), nav && nav.url && nav.url !== "about:blank"
     ? (P.domain_only === false ? nav.url.replace(/^https?:\/\//, "") : domainOf(nav.url))
     : "Search or enter address");

@@ -2749,7 +2749,12 @@ impl Browser {
             "toggle_compact" => {
                 let m = model(self, window);
                 m.compact = !m.compact;
+                let compact = m.compact;
                 self.peeking.remove(&window);
+                engine.animate_sidebar_width(
+                    window,
+                    if compact { EDGE_WIDTH } else { sidebar_width() },
+                );
                 self.apply(engine, window);
                 true
             }
@@ -2764,7 +2769,7 @@ impl Browser {
             "peek" => {
                 let compact = self.windows.get(&window).is_some_and(|m| m.compact);
                 if compact && self.peeking.insert(window) {
-                    engine.set_sidebar_width(window, sidebar_width());
+                    engine.animate_sidebar_width(window, sidebar_width());
                     self.dirty.insert(window);
                 }
                 false
@@ -3731,7 +3736,8 @@ impl Browser {
     fn end_peek(&mut self, engine: &mut CefEngine, window: WindowId) {
         if self.peeking.remove(&window) {
             let compact = self.windows.get(&window).is_some_and(|m| m.compact);
-            engine.set_sidebar_width(window, if compact { EDGE_WIDTH } else { sidebar_width() });
+            engine
+                .animate_sidebar_width(window, if compact { EDGE_WIDTH } else { sidebar_width() });
             self.dirty.insert(window);
         }
     }

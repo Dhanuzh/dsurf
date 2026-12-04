@@ -1112,6 +1112,53 @@ impl CefEngine {
     /// Set the sidebar width (compact mode uses a thin edge strip that the
     /// sidebar page expands on hover).
     pub fn set_sidebar_width(&self, window: WindowId, width: i32) {
+        // A glide already heading to this width keeps going; anything else
+        // (dragging the edge, a different target) stops it and jumps.
+        {
+            let mut anims = sidebar_anims();
+            if anims.get(&window).is_some_and(|a| a.1 == width) {
+                return;
+            }
+            anims.remove(&window);
+        }
+        self.apply_sidebar_width(window, width);
+    }
+
+    /// Glide the sidebar to `width` (opening, closing, compact peek):
+    /// about 14 frames with an ease-out curve instead of a jump.
+    pub fn animate_sidebar_width(&self, window: WindowId, width: i32) {
+        let from = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            w.sidebar_width.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let generation = {
+            let mut anims = sidebar_anims();
+            if anims.get(&window).is_some_and(|a| a.1 == width) {
+                return;
+            }
+            if from == width {
+                anims.remove(&window);
+                return;
+            }
+            let g = anims.get(&window).map_or(1, |a| a.0 + 1);
+            anims.insert(window, (g, width));
+            g
+        };
+        let mut task = SidebarGlide::new(
+            self.shared.clone(),
+            window,
+            from,
+            width,
+            std::time::Instant::now(),
+            generation,
+        );
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+
+    fn apply_sidebar_width(&self, window: WindowId, width: i32) {
         let (view, native, cell) = {
             let st = self.shared.state();
             let Some(w) = st.windows.get(&window) else {
@@ -2714,6 +2761,57 @@ wrap_task! {
             {
                 v.request_focus();
             }
+        }
+    }
+}
+
+/// Running sidebar glides: window → (generation, target width).
+fn sidebar_anims() -> MutexGuard<'static, HashMap<WindowId, (u64, i32)>> {
+    static ANIMS: std::sync::OnceLock<Mutex<HashMap<WindowId, (u64, i32)>>> =
+        std::sync::OnceLock::new();
+    ANIMS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sidebar glide length.
+const SIDEBAR_GLIDE_MS: f64 = 220.0;
+
+wrap_task! {
+    struct SidebarGlide {
+        shared: Arc<Shared>,
+        window: WindowId,
+        from: i32,
+        to: i32,
+        start: std::time::Instant,
+        generation: u64,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if sidebar_anims().get(&self.window).map(|a| a.0) != Some(self.generation) {
+                return;
+            }
+            let t = (self.start.elapsed().as_secs_f64() * 1000.0 / SIDEBAR_GLIDE_MS).min(1.0);
+            // ease-out quint: quick start, soft landing
+            let e = 1.0 - (1.0 - t).powi(5);
+            let w = self.from + ((f64::from(self.to - self.from)) * e).round() as i32;
+            let engine = CefEngine { shared: self.shared.clone() };
+            engine.apply_sidebar_width(self.window, if t >= 1.0 { self.to } else { w });
+            if t >= 1.0 {
+                sidebar_anims().remove(&self.window);
+                return;
+            }
+            let mut next = SidebarGlide::new(
+                self.shared.clone(),
+                self.window,
+                self.from,
+                self.to,
+                self.start,
+                self.generation,
+            );
+            post_delayed_task(ThreadId::UI, Some(&mut next), 16);
         }
     }
 }

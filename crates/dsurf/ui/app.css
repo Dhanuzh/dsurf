@@ -8,6 +8,16 @@ html, body {
 #side { display: flex; flex-direction: column; height: 100%; padding: 6px 8px 6px; gap: 8px; position: relative; isolation: isolate; container-type: inline-size;
   background: var(--space-gradient); transition: background var(--d4) var(--ease); }
 #side > .grain { z-index: -1; }
+/* While the window glides the sidebar open or shut, its content keeps its
+   width and is uncovered/covered instead of squeezing and re-wrapping. */
+#side { min-width: 200px; }
+body.edge #side { min-width: 0; }
+body.right { display: flex; justify-content: flex-end; }
+body.right #side { flex: none; width: 100%; }
+body.opening #side > *:not(.grain) { animation: side-in 260ms cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes side-in { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+body.right.opening #side > *:not(.grain) { animation-name: side-in-r; }
+@keyframes side-in-r { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 button { font: inherit; color: inherit; background: none; border: 0; border-radius: 8px; cursor: default; padding: 4px 8px;
   transition: background var(--d1) var(--ease), color var(--d1) var(--ease), transform var(--d1) var(--ease), opacity var(--d1) var(--ease); }
 button:hover { background: var(--hover); }
@@ -63,13 +73,17 @@ button:focus-visible, input:focus-visible, .tab:focus-visible { outline: none; b
 #bookmark.on svg { animation: bump var(--d3) var(--spring); }
 /* page loading: a thin shimmer along the bottom edge of the address pill.
    Shown only after a short delay so fast loads do not flash. */
+/* A progress line that runs quickly at first, slows as it waits, and
+   finishes with a short sweep to the end before fading (app.js). */
 #load-bar { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none;
-  background: color-mix(in srgb, var(--accent) 18%, transparent); opacity: 0; transition: opacity var(--d2) var(--ease); }
-#load-bar.on { opacity: 1; transition-delay: 250ms; }
-#load-bar i { display: block; height: 100%; width: 30%; border-radius: 2px; transform: translateX(-110%);
-  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent); }
-#load-bar.on i { animation: loadslide 3.2s cubic-bezier(.45, .05, .55, .95) infinite; }
-@keyframes loadslide { from { transform: translateX(-110%); } to { transform: translateX(340%); } }
+  opacity: 0; transition: opacity 320ms var(--ease) 120ms; }
+#load-bar.on { opacity: 1; transition: opacity 200ms var(--ease) 180ms; }
+#load-bar i { display: block; height: 100%; width: 100%; border-radius: 2px; transform-origin: left center; transform: scaleX(0);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 40%, transparent), var(--accent) 60%, var(--accent-2));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
+#load-bar.on i { animation: loadgrow 9s cubic-bezier(.08, .82, .17, 1) forwards; }
+#load-bar.done i { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); transform: scaleX(1); }
+@keyframes loadgrow { from { transform: scaleX(0); } 12% { transform: scaleX(.35); } to { transform: scaleX(.9); } }
 
 /* ------------------------------------------------------- cards / panels */
 .card { background: var(--panel); border-radius: var(--radius-lg); padding: 10px 11px; box-shadow: inset 0 0 0 .5px var(--border);
@@ -169,7 +183,9 @@ button:focus-visible, input:focus-visible, .tab:focus-visible { outline: none; b
 @keyframes fav-out { to { opacity: 0; } }
 .loading .fav::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--accent) 22%, transparent); border-top-color: var(--accent);
-  animation: spin 2s linear infinite, fade-in var(--d3) 250ms both; }
+  animation: spin 1.4s cubic-bezier(.45, .05, .55, .95) infinite, fade-in 280ms var(--ease) 250ms both; }
+/* the favicon comes back softly when loading ends */
+.tab:not(.loading) .fav > * { animation: fade-in 260ms var(--ease) both; }
 .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
 .tab:hover .title, .tab.active .title { color: var(--text); }
 .tab.active .title { font-weight: 500; }
