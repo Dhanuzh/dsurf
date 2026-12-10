@@ -80,7 +80,9 @@ function layout() {
   const order = (l && Array.isArray(l.order) ? l.order : []).filter((k) => k in WIDGETS);
   for (const k of Object.keys(WIDGETS)) if (!order.includes(k)) order.push(k);
   return { order, hidden: (l && Array.isArray(l.hidden) ? l.hidden : []).filter((k) => k in WIDGETS), tiles: !(l && l.tiles === false),
-    style: l && l.style === "dashboard" ? "dashboard" : "sky" };
+    // The dashboard by default; "Calm" (only the time and three chips) is
+    // a choice under Customize.
+    style: l && l.style === "sky" ? "sky" : "dashboard" };
 }
 function saveLayout(l) {
   localStorage.setItem("dsurf.start.layout", JSON.stringify(l));
@@ -473,7 +475,10 @@ function render() {
     a.onclick = () => openUrl(s.url);
     return a;
   }));
-  $("widgets").replaceChildren(...l.order.filter((k) => !l.hidden.includes(k)).map((k) => BUILD[k]()));
+  const shown = l.order.filter((k) => !l.hidden.includes(k));
+  // As many columns as list widgets, so a hidden one leaves no gap.
+  $("widgets").style.setProperty("--wcols", String(Math.max(1, shown.filter((k) => k !== "focus").length)));
+  $("widgets").replaceChildren(...shown.map((k) => BUILD[k]()));
 }
 
 $("close").onclick = () => api("dock_close");

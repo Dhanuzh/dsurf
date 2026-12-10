@@ -2252,6 +2252,13 @@ fn cosmetic_injector(css: &str) -> String {
 fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bool {
     match event {
         DownloadEvent::Requested { url, destination } => {
+            if is_extension_package(url.as_str()) {
+                shared.emit(EngineEvent::ExtensionOffered {
+                    tab,
+                    url: url.to_string(),
+                });
+                return false;
+            }
             let Some(dir) = lock(&shared.download_dir).clone() else {
                 return false;
             };
@@ -2286,6 +2293,9 @@ fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bo
             true
         }
         DownloadEvent::Finished { url, path, success } => {
+            if is_extension_package(url.as_str()) {
+                return true; // cancelled above; no download row
+            }
             let id = {
                 let mut st = shared.state();
                 let id = st
@@ -2317,6 +2327,19 @@ fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bo
         }
         _ => true,
     }
+}
+
+/// A Chrome extension package download (Web Store update service, its
+/// blob host, or a `.crx` file).
+fn is_extension_package(url: &str) -> bool {
+    let Ok(u) = Url::parse(url) else {
+        return false;
+    };
+    let host = u.host_str().unwrap_or("");
+    let path = u.path().to_ascii_lowercase();
+    (host == "clients2.google.com" && path.starts_with("/service/update2/crx"))
+        || (host == "clients2.googleusercontent.com" && path.starts_with("/crx/"))
+        || path.ends_with(".crx")
 }
 
 fn unique_path(p: &std::path::Path) -> PathBuf {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.2 (2026-12-10)
+
+### Fixed
+- **Ctrl+F** opens the find field for the page instead of the address popup.
+- **Ctrl+Shift+T** works for pinned tabs too: the page a pinned tab was reset from comes back as a tab. With nothing closed in this session, it reopens the most recent page from history that is not open.
+- **Add to Chrome** on the Chrome Web Store installs the extension in dsurf (the package is checked the same way as a pasted link) instead of failing as a download.
+- The window buttons showed twice (sidebar and bookmarks bar) over full-page views such as the Start page; only the bookmarks bar has them now.
+- Start page: the widget dashboard is the default again (Calm stays a choice under Customize), and hiding a widget no longer leaves an empty column.
+
 ## 0.0.1 (2026-12-10)
 
 First release of dsurf on the system web view. Version numbers start again at 0.0.1. The earlier Chromium-based builds (0.1.x) are retired.

@@ -234,6 +234,13 @@ pub enum EngineEvent {
         /// Requested as a floating preview (Alt+click).
         glance: bool,
     },
+    /// A page started downloading a Chrome extension package (the Chrome
+    /// Web Store's "Add to Chrome"). The download itself was cancelled;
+    /// the browser may install the extension instead.
+    ExtensionOffered {
+        tab: TabId,
+        url: String,
+    },
     /// Download progress. `tab` is the tab that started it, if known.
     DownloadUpdated {
         tab: Option<TabId>,

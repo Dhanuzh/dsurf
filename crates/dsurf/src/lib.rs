@@ -568,6 +568,14 @@ fn root_cache_path_ui(_engine: &WebEngine) -> PathBuf {
 
 /// Pump the message loop until `cond` holds (selftest only). `cond` may
 /// borrow ENGINE; nothing is borrowed while the web view runs.
+fn pump_for_ms(ms: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < until {
+        dsurf_engine_tauri::pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn pump_until(what: &str, secs: u64, mut cond: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !cond() {
@@ -1234,6 +1242,15 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     pump_until("float bar hidden", 10, || {
         with_engine(|e| !e.float_visible(window))
     });
+    // Ctrl+F is find in page: the sidebar's find field, never the
+    // address popup.
+    cmd(serde_json::json!({"cmd": "find"}));
+    pump_for_ms(500);
+    assert!(
+        !with_engine(|e| e.float_visible(window)),
+        "find must not open the address popup"
+    );
+    cmd(serde_json::json!({"cmd": "escape"}));
     //  b. Glance: a `_dsurf_glance` popup opens a floating preview that is
     //     not a sidebar tab; "Open as tab" turns it into one.
     let before = model().all_tabs().len();

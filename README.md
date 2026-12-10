@@ -43,8 +43,8 @@ System web view (WebView2) · written in Rust · 22 MB · Windows (Linux preview
 - **Split view**: drag a tab onto the page, up to four panes
 - **Glance**: Alt+click a link to preview it
 - **Command bar** (`Ctrl+K`): tabs, history, bookmarks, commands
-- **Start page**: a calm dithered sky with the time and three glanceable chips, or a dashboard of widgets (Today, Notes, Recent, Focus & Work) you can hide and reorder
-- **Chrome extensions** (Windows): paste a Chrome Web Store link; popups open from the address row
+- **Start page** over a dithered sky: search, quick actions, frequent sites and widgets (Today, Notes, Recent, Focus & Work) you can hide and reorder, or a Calm layout with just the time and three glanceable chips
+- **Chrome extensions** (Windows): press *Add to Chrome* on the Web Store or paste its link; popups open from the address row
 - **Compact mode**, hover **bookmarks bar**, reader view
 
 </td>
@@ -122,8 +122,8 @@ dsurf
 
 On Windows, dsurf runs Chrome extensions through Microsoft Edge WebView2.
 
-1. Open the extension's page on the [Chrome Web Store](https://chromewebstore.google.com) and copy the link (or its 32-letter ID).
-2. Paste it in **Settings › Extensions** and press **Add**. A few popular ones (Bitwarden, 1Password, Dark Reader, Vimium…) are one click away.
+1. Open the extension's page on the [Chrome Web Store](https://chromewebstore.google.com) in dsurf and press **Add to Chrome**, or
+2. paste the page's link (or the 32-letter ID) in **Settings › Extensions** and press **Add**. A few popular ones (Bitwarden, 1Password, Dark Reader, Vimium…) are one click away there.
 
 dsurf downloads the package from Google, checks its CRX3 signature against the ID, and unpacks it into your profile. You can also add an unpacked extension folder. Extensions with a popup appear under the puzzle button in the address row; each can be switched off, opened (options) or removed. Every profile keeps its own extensions; private windows run none. Extensions that need APIs WebView2 lacks may not work.
 

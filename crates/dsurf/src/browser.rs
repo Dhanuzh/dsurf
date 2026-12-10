@@ -2432,28 +2432,58 @@ impl Browser {
     }
 
     fn reopen_closed(&mut self, engine: &mut WebEngine, window: WindowId) {
-        let Some(c) = self.closed.pop() else { return };
-        let target = if self.windows.contains_key(&c.window) {
-            c.window
-        } else {
-            window
-        };
-        let Ok(tab) = engine.restore_tab(
-            target,
-            c.history,
-            c.index,
-            TabOptions {
-                background: true,
-                ..Default::default()
-            },
-        ) else {
+        while let Some(c) = self.closed.pop() {
+            let target = if self.windows.contains_key(&c.window) {
+                c.window
+            } else {
+                window
+            };
+            let profile = self.space_profile(engine, target, None);
+            let Ok(tab) = engine.restore_tab(
+                target,
+                c.history,
+                c.index,
+                TabOptions {
+                    background: true,
+                    profile,
+                    ..Default::default()
+                },
+            ) else {
+                continue; // a page that cannot come back: try the one before
+            };
+            self.meta.insert(tab, Meta::default());
+            if let Some(m) = self.windows.get_mut(&target) {
+                m.add_tab(tab, false);
+            }
+            self.apply(engine, target);
+            engine.focus_tab(tab);
             return;
-        };
-        self.meta.insert(tab, Meta::default());
-        if let Some(m) = self.windows.get_mut(&target) {
-            m.add_tab(tab, false);
         }
-        self.apply(engine, target);
+        // Nothing closed this session: the latest page in history that is
+        // not open (after a restart, or tabs that were reset, not closed).
+        let open: std::collections::HashSet<String> = self
+            .windows
+            .get(&window)
+            .map(|m| m.all_tabs())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| engine.tab_state(t).ok().map(|s| s.current().url.clone()))
+            .collect();
+        let key = self.win_profile(window);
+        let url = self
+            .stores
+            .get(&key)
+            .history
+            .recent(50)
+            .into_iter()
+            .map(|v| v.url)
+            .find(|u| !open.contains(u) && u.starts_with("http"));
+        match url {
+            Some(u) => {
+                self.open_tab(engine, window, &u, false);
+            }
+            None => self.toast(engine, window, "No recently closed tabs"),
+        }
     }
 
     /// Returns true if the session should be saved.
@@ -2667,6 +2697,10 @@ impl Browser {
                     }
                 }
                 true
+            }
+            EngineEvent::ExtensionOffered { tab, url } => {
+                self.on_extension_offered(engine, tab, &url);
+                false
             }
             EngineEvent::DownloadUpdated {
                 tab,
@@ -3089,8 +3123,21 @@ impl Browser {
                             let reset = how.starts_with("reset");
                             let switch = how.ends_with("switch");
                             let unload = how.contains("unload");
-                            let current = engine.tab_state(t).map(|s| s.current().url.clone()).ok();
+                            let state = engine.tab_state(t).ok();
+                            let current = state.as_ref().map(|s| s.current().url.clone());
                             if reset && current.as_deref() != Some(url.as_str()) {
+                                // The page left behind can come back with
+                                // Ctrl+Shift+T, like a closed tab.
+                                if let Some(st) = state {
+                                    self.closed.push(ClosedTab {
+                                        window,
+                                        history: st.history,
+                                        index: st.history_index,
+                                    });
+                                    if self.closed.len() > MAX_CLOSED {
+                                        self.closed.remove(0);
+                                    }
+                                }
                                 let _ = engine.navigate(t, &url);
                             }
                             let m = model(self, window);
@@ -3450,8 +3497,15 @@ impl Browser {
             }
             "find" => {
                 if text.is_empty() && v.get("text").is_none() {
-                    // Shortcut: open the find field in the sidebar.
-                    self.focus_address(engine, window, false);
+                    // Shortcut: the find field in the sidebar (not the
+                    // address popup). A compact sidebar slides out for it.
+                    let compact = self.windows.get(&window).is_some_and(|m| m.compact);
+                    if compact && self.peeking.insert(window) {
+                        engine.animate_sidebar_width(window, sidebar_width());
+                        self.dirty.insert(window);
+                    }
+                    engine.float_hide(window);
+                    engine.focus_sidebar(window);
                     engine.ui_execute(window, "window.dsurf && dsurf.find()");
                 } else if let Some(tab) = tab {
                     let forward = v.get("forward").and_then(Value::as_bool).unwrap_or(true);

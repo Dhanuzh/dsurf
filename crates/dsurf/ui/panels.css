@@ -244,7 +244,7 @@ textarea.code { width: 100%; min-height: 140px; font: 12px/1.45 var(--mono); res
 .srow .tfav { width: 26px; height: 26px; border-radius: 8px; font-size: 12px; }
 .srow .tfav img { width: 16px; height: 16px; }
 .tn { font-size: 11.5px; color: var(--text-2); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; width: 100%; margin-top: 8px; }
+.widgets { --wcols: 3; display: grid; grid-template-columns: repeat(auto-fit, minmax(max(280px, calc((100% - (var(--wcols) - 1) * 12px) / var(--wcols))), 1fr)); gap: 12px; width: 100%; margin-top: 8px; }
 .scard { background: var(--pop); border-radius: var(--radius-lg); padding: 14px 14px 10px; box-shadow: var(--shadow); display: flex; flex-direction: column;
   gap: 4px; min-height: 140px; animation: rise-in var(--d3) var(--ease) both; }
 .sh { display: flex; align-items: center; gap: 7px; font-weight: 650; font-size: 13px; padding: 0 2px 6px; }

@@ -606,6 +606,29 @@ pub(crate) fn fetch_store(
     Ok((id, dir))
 }
 
+/// The extension ID in a package URL: the update service's `id=` (inside
+/// its `x` parameter) or a `.crx` file named `<ID>_<version>.crx`.
+fn id_in(url: &str) -> Option<String> {
+    let ok = |c: &str| c.len() == 32 && c.bytes().all(|b| matches!(b, b'a'..=b'p'));
+    let decoded = url
+        .replace("%3D", "=")
+        .replace("%3d", "=")
+        .replace("%26", "&");
+    if let Some(at) = decoded.find("id=") {
+        let c: String = decoded[at + 3..]
+            .chars()
+            .take(32)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if ok(&c) {
+            return Some(c);
+        }
+    }
+    let file = url.split(['?', '#']).next()?.rsplit('/').next()?;
+    let c = file.get(..32)?.to_ascii_lowercase();
+    ok(&c).then_some(c)
+}
+
 // ---------------------------------------------------------------- browser
 
 use dsurf_engine::{CallId, Engine, TabId, WindowId};
@@ -896,6 +919,28 @@ impl Browser {
         }
     }
 
+    /// A page (the Chrome Web Store's "Add to Chrome") tried to download
+    /// an extension package: install it the checked way instead.
+    pub(super) fn on_extension_offered(&mut self, engine: &mut WebEngine, tab: TabId, url: &str) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        // The store page names the extension; else the package URL does.
+        let page = engine
+            .tab_state(tab)
+            .ok()
+            .map(|s| s.current().url.clone())
+            .unwrap_or_default();
+        let id = store_id(&page).or_else(|| id_in(url));
+        match id {
+            Some(id) => {
+                self.toast(engine, window, "Adding the extension to dsurf…");
+                self.run(engine, window, "ext_install", &json!({"cmd": "ext_install", "text": id}));
+            }
+            None => self.toast(engine, window, "Could not tell which extension this is. Paste its Chrome Web Store link in Settings › Extensions."),
+        }
+    }
+
     /// A store package finished downloading (worker thread).
     pub(super) fn on_ext_package(
         &mut self,
@@ -1138,6 +1183,19 @@ mod tests {
         let m = read_manifest(&dir).unwrap();
         assert_eq!(m["name"], "T");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ids_in_package_urls() {
+        assert_eq!(
+            id_in("https://clients2.googleusercontent.com/crx/blobs/AV8Xwo/DBEPGGEOGBAIBHGNHHNDOJPEPIIHCMEB_2_1_0_0.crx").as_deref(),
+            Some("dbepggeogbaibhgnhhndojpepiihcmeb")
+        );
+        assert_eq!(
+            id_in("https://clients2.google.com/service/update2/crx?response=redirect&x=id%3Ddbepggeogbaibhgnhhndojpepiihcmeb%26uc").as_deref(),
+            Some("dbepggeogbaibhgnhhndojpepiihcmeb")
+        );
+        assert_eq!(id_in("https://example.com/aaaa"), None);
     }
 
     /// Live: downloads Dark Reader from the Chrome Web Store, checks its

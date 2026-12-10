@@ -331,11 +331,9 @@ function render() {
   document.body.classList.toggle("private", !!S.private);
   document.body.classList.toggle("little", !!S.little);
   $("little-expand").hidden = !S.little;
-  // The bookmarks bar carries the window buttons when it is on.
-  // Full-page panels (settings, library, work…) hide the bar: keep the
-  // sidebar's buttons then.
-  const fullPage = ["settings.html", "library.html", "work.html", "agents.html", "tasks.html", "notes.html", "welcome.html", "start.html"].includes(S.dock);
-  document.body.classList.toggle("topbar", (S.little || !S.prefs || S.prefs.bookmarks_bar !== false) && !fullPage);
+  // The bookmarks bar carries the window buttons when it is on (it stays
+  // over full-page panels too), so the sidebar drops its own then.
+  document.body.classList.toggle("topbar", S.little || !S.prefs || S.prefs.bookmarks_bar !== false);
   const ws = S.workspaces.find((w) => w.id === S.current) || S.workspaces[0];
   const P = S.prefs || {};
   dsurfTheme.apply(S);
