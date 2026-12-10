@@ -132,7 +132,7 @@
       const opacity = t && typeof t.opacity === "number" ? t.opacity : 0.14;
       const glass = !!p.glass;
       setAttr(root, "data-glass", glass ? "1" : null);
-      if (designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
+      if (glass || designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
       else { last.delete("--space-gradient"); root.style.removeProperty("--space-gradient"); }
       setVar(root, "--grain", String(t && typeof t.texture === "number" ? clamp(t.texture, 0, 1) * 0.6 : 0));
       setVar(root, "--ui-font", (p.ui_font_size || 13) + "px");
