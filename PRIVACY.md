@@ -13,7 +13,7 @@ Besides the websites you open, dsurf connects to other services in these cases:
 | Automatically, about once a day | The hosts of the ad-blocking filter lists (easylist.to, ublockorigin.github.io, fanboy.co.nz, raw.githubusercontent.com, pgl.yoyo.org) | An ordinary download request for the list files |
 | When a page or the sidebar shows a site's icon | That website | A request for its favicon |
 | When you add a live folder (RSS) | The feed's site | A request for the feed |
-| When you click "Check for updates" | api.github.com (and github.com if you download) | A request for the latest release |
+| When you click "Check for updates", and (installed Windows copy, "Update automatically" on) a minute after start and every 6 hours | api.github.com (and github.com to download a new installer) | A request for the latest release; no identifier is sent |
 | When you use the agent, Work, Translate or Ask with the built-in agent | The provider you chose in Settings › AI Agent: api.anthropic.com, api.openai.com, openrouter.ai, generativelanguage.googleapis.com, or the server address you entered, with **your own** key | Your question and the content of the page or task you asked about. With Ollama or LM Studio on your computer, nothing leaves it |
 | When you add an extension from the Chrome Web Store (Settings › Extensions) | Google (`clients2.google.com`) | The extension's ID and the WebView2 version; dsurf downloads the package and checks its signature. After that, the extension's own network use is its own |
 | When you press "Load models" or "Test connection" in Settings › AI Agent | The chosen provider | A model-list request, or a one-line test message |

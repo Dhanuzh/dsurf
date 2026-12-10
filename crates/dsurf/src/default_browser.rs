@@ -255,6 +255,13 @@ const UPDATE_PREFIX: &str = "https://github.com/Dhanuzh/dsurf/releases/download/
 /// start it silently. The caller quits dsurf right after; the installer
 /// replaces the files and starts dsurf again.
 pub fn install_update(url: &str, sha256: &str) -> Result<(), String> {
+    let file = download_update(url, sha256)?;
+    run_installer(&file, true)
+}
+
+/// Download the installer and check it against the published SHA-256.
+/// Kept under dsurf's data folder (not Temp, which cleanup tools empty).
+pub fn download_update(url: &str, sha256: &str) -> Result<std::path::PathBuf, String> {
     use sha2::Digest;
     use std::io::Read;
     if !url.starts_with(UPDATE_PREFIX) || sha256.len() != 64 {
@@ -279,16 +286,83 @@ pub fn install_update(url: &str, sha256: &str) -> Result<(), String> {
     if got != sha256 {
         return Err("the download did not match the published checksum".into());
     }
-    let dir = std::env::temp_dir().join("dsurf-update");
+    let dir = crate::profile_root()
+        .and_then(|r| r.parent().map(|p| p.join("updates")))
+        .unwrap_or_else(|| std::env::temp_dir().join("dsurf-update"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("dsurf-setup.exe");
     std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
-    std::process::Command::new(&file)
-        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+    Ok(file)
+}
+
+/// Start a downloaded installer silently. It waits for dsurf to quit,
+/// replaces the files and, with `relaunch`, starts dsurf again.
+pub fn run_installer(file: &std::path::Path, relaunch: bool) -> Result<(), String> {
+    let mut args = vec!["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
+    if !relaunch {
+        args.push("/NOLAUNCH");
+    }
+    std::process::Command::new(file)
+        .args(args)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Background updates run only in the installed copy (per-user install
+/// under `%LOCALAPPDATA%\Programs\dsurf`), never in a zip or a dev build.
+pub fn auto_update_allowed() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let (Ok(exe), Some(local)) = (std::env::current_exe(), std::env::var_os("LOCALAPPDATA")) else {
+        return false;
+    };
+    let home = std::path::Path::new(&local).join("Programs").join("dsurf");
+    let norm = |p: &std::path::Path| p.to_string_lossy().to_ascii_lowercase();
+    norm(&exe).starts_with(&norm(&home))
+}
+
+/// Background updates: shortly after start and then every 6 hours, look
+/// for a newer release; download and check its installer, then tell the
+/// browser it is ready (installed on restart or when dsurf quits).
+pub fn start_auto_update() {
+    if !auto_update_allowed() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("dsurf-updater".into())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            let mut ready: Option<String> = None;
+            loop {
+                if crate::prefs::with(|p| p.auto_update) {
+                    match check_update() {
+                        Ok(Some(Update {
+                            version,
+                            setup: Some((url, sum)),
+                            ..
+                        })) if ready.as_deref() != Some(version.as_str()) => {
+                            match download_update(&url, &sum) {
+                                Ok(path) => {
+                                    crate::log(&format!("dsurf: update {version} downloaded"));
+                                    ready = Some(version.clone());
+                                    crate::agent_host::post(crate::agent_host::Op::UpdateReady {
+                                        version,
+                                        path: path.display().to_string(),
+                                    });
+                                }
+                                Err(e) => crate::log(&format!("dsurf: update download: {e}")),
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => crate::log(&format!("dsurf: update check: {e}")),
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            }
+        });
 }
 
 /// `a` is a newer dotted version than `b`.
@@ -304,6 +378,40 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Live: downloads the v0.0.2 installer and checks it against GitHub's
+    /// digest. `cargo test -- --ignored update_download_live`
+    #[test]
+    #[ignore = "network"]
+    fn update_download_live() {
+        let v: serde_json::Value =
+            ureq::get("https://api.github.com/repos/Dhanuzh/dsurf/releases/tags/v0.0.2")
+                .header("User-Agent", "dsurf-test")
+                .call()
+                .expect("api")
+                .body_mut()
+                .read_json()
+                .expect("json");
+        let a = v["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"].as_str().unwrap().ends_with("-setup.exe"))
+            .expect("setup asset");
+        let url = a["browser_download_url"].as_str().unwrap();
+        let sum = a["digest"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap();
+        let f = super::download_update(url, sum).expect("verified download");
+        assert!(std::fs::metadata(&f).unwrap().len() > 1_000_000);
+        let bad = "0".repeat(64);
+        assert!(
+            super::download_update(url, &bad).is_err(),
+            "a wrong checksum is refused"
+        );
+    }
+
     #[test]
     fn versions_compare() {
         assert!(super::newer("0.0.2", "0.0.1"));

@@ -116,7 +116,7 @@ dsurf
 ```
 
 ### Update
-**Settings › About › Check for updates** tells you when a new release is out and installs it. Your profile lives separately (`%LOCALAPPDATA%\dsurf` on Windows, `~/.config/dsurf` on Linux) and is kept.
+On Windows the installed dsurf updates itself: it checks for a new release in the background, downloads the installer, checks its SHA-256 against the one GitHub publishes, and installs it when you press **Restart now** or quit dsurf. Turn it off with **Settings › About › Update automatically**; **Check for updates** there checks on demand. Your profile lives separately (`%LOCALAPPDATA%\dsurf` on Windows, `~/.config/dsurf` on Linux) and is kept.
 
 ## Chrome extensions
 
@@ -209,7 +209,7 @@ See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the roadmap and status,
 
 ## Privacy
 
-dsurf has **no telemetry** and no account. Besides the sites you visit it only contacts filter-list hosts (daily), GitHub when you check for updates, the Chrome Web Store when you add an extension, and the AI provider you choose when you use the agent. Details: [PRIVACY.md](PRIVACY.md).
+dsurf has **no telemetry** and no account. Besides the sites you visit it only contacts filter-list hosts (daily), GitHub for updates, the Chrome Web Store when you add an extension, and the AI provider you choose when you use the agent. Details: [PRIVACY.md](PRIVACY.md).
 
 ## Code signing policy
 

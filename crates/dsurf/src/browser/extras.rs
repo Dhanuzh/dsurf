@@ -213,6 +213,21 @@ impl Browser {
                 });
                 false
             }
+            // Install the update downloaded in the background, now.
+            "update_apply" => {
+                if let Some((_, path)) = self.update_ready.take() {
+                    match crate::default_browser::run_installer(&path, true) {
+                        Ok(()) => {
+                            crate::log("dsurf: restarting for the update");
+                            dsurf_engine_tauri::quit();
+                        }
+                        Err(e) => {
+                            self.toast(engine, window, &format!("Could not start the update: {e}"));
+                        }
+                    }
+                }
+                false
+            }
             "quit_for_update" => {
                 crate::log("dsurf: quitting for the update");
                 dsurf_engine_tauri::quit();

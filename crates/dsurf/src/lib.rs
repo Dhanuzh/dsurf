@@ -227,6 +227,10 @@ pub fn run() -> i32 {
                 open_zen_window(first.as_deref(), root, shields_on)
             });
             let _ = app.run_return(|_, _| {});
+            // A background update not installed yet goes in now (no relaunch).
+            if let Some(setup) = browser::pending_update() {
+                let _ = default_browser::run_installer(&setup, false);
+            }
             if let Some(p) = running {
                 let _ = std::fs::remove_file(p);
             }
@@ -2992,6 +2996,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     browser::install(state);
     schedule_governor();
     control::start();
+    default_browser::start_auto_update();
 }
 
 /// Settings › Tabs "restore pinned tabs to their pinned URL": rewrite the

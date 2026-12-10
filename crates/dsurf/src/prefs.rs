@@ -148,6 +148,8 @@ pub struct Prefs {
     pub archive_after_hours: u32,
     /// Bookmarks bar above the page (shown when there are bookmarks).
     pub bookmarks_bar: bool,
+    /// Check for, download and install updates in the background.
+    pub auto_update: bool,
     // ---- Shortcuts: command → combo ("Ctrl+Shift+K"; "" = disabled).
     pub shortcuts: BTreeMap<String, String>,
     // ---- Mods (CSS for dsurf's own UI)
@@ -190,6 +192,7 @@ impl Default for Prefs {
             download_animation: true,
             bookmarks_bar: true,
             auto_pip: true,
+            auto_update: true,
             start_page: true,
             global_launcher: true,
             agent_profile: "agent".into(),

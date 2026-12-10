@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.3 (2026-12-10)
+
+### New
+- **Background updates** (installed Windows copy): dsurf looks for a new release a minute after it starts and every 6 hours, downloads the installer, checks it against GitHub's published SHA-256, and offers **Restart now**. If you do not restart, the update installs when you quit dsurf. Settings › About › "Update automatically" turns it off. Zip copies and builds from source never update themselves.
+
 ## 0.0.2 (2026-12-10)
 
 ### Fixed

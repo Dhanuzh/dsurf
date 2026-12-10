@@ -983,6 +983,8 @@ impl Browser {
                 "downloads_default": crate::downloads_dir().display().to_string(),
                 "os": std::env::consts::OS,
                 "is_default": crate::default_browser::is_default(),
+                "update_ready": self.update_ready.as_ref().map(|u| u.0.clone()),
+                "auto_update_here": crate::default_browser::auto_update_allowed(),
             },
         });
         engine.dock_execute(window, &format!("window.dsurf && dsurf.settings({data})"));

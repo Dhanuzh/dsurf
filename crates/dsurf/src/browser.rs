@@ -396,6 +396,8 @@ pub struct Browser {
     ext_calls: HashMap<dsurf_engine::CallId, extensions::ExtCall>,
     /// What the extension installer is doing (shown in Settings).
     ext_busy: Option<String>,
+    /// A downloaded, checked update: (version, installer).
+    update_ready: Option<(String, PathBuf)>,
     /// Extensions of profiles that keep nothing on disk.
     ext_mem: HashMap<String, Vec<extensions::Installed>>,
     thumbs: HashMap<TabId, String>,
@@ -919,6 +921,15 @@ pub fn extension_list(window: WindowId) -> Vec<(String, bool)> {
     })
 }
 
+/// A downloaded update not installed yet (run when dsurf quits).
+pub fn pending_update() -> Option<PathBuf> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .and_then(|b| b.update_ready.as_ref().map(|u| u.1.clone()))
+    })
+}
+
 /// Selftest: the extension IDs of `window`'s profile.
 #[cfg(windows)]
 pub fn extension_ids(window: WindowId) -> Vec<String> {
@@ -1249,6 +1260,7 @@ impl Browser {
             thumb_calls: HashMap::new(),
             ext_calls: HashMap::new(),
             ext_busy: None,
+            update_ready: None,
             ext_mem: HashMap::new(),
             thumbs: HashMap::new(),
             media_meta: HashMap::new(),
@@ -2026,6 +2038,19 @@ impl Browser {
                     self.dirty.insert(t.origin);
                 }
                 self.work_on_event(engine, id, &event);
+            }
+            Op::UpdateReady { version, path } => {
+                self.update_ready = Some((version.clone(), PathBuf::from(path)));
+                if let Some(&w) = self.windows.keys().next() {
+                    self.toast_action(
+                        engine,
+                        w,
+                        &format!("dsurf {version} is ready. It installs when you quit dsurf."),
+                        "Restart now",
+                        "update_apply",
+                    );
+                }
+                self.refresh_settings(engine);
             }
             Op::ExtPackage {
                 window,

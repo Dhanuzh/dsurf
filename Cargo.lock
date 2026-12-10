@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-agent"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dsurf-llm",
  "serde",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-app"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dsurf-branding",
  "dsurf-engine",
@@ -1146,11 +1146,11 @@ dependencies = [
 
 [[package]]
 name = "dsurf-branding"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "dsurf-engine"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-engine-mock"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dsurf-engine",
  "serde_json",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-engine-tauri"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dsurf-engine",
  "serde_json",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-import"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "plist",
  "rusqlite",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-llm"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "keyring",
  "serde",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-mcp"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "interprocess",
  "serde",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-shields"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "adblock",
  "dsurf-engine",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "dsurf-tabs"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dsurf-engine",
  "dsurf-engine-mock",
@@ -5935,7 +5935,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "yoke"

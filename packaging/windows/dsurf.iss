@@ -77,7 +77,8 @@ Name: "{autodesktop}\dsurf"; Filename: "{app}\dsurf.exe"; Tasks: desktopicon; Co
 [Run]
 ; Interactive: a "Launch dsurf" checkbox. Silent (in-app update): starts dsurf
 ; again on its own.
-Filename: "{app}\dsurf.exe"; Description: "{cm:LaunchProgram,dsurf}"; Flags: nowait postinstall
+; With /NOLAUNCH (an update installed as dsurf quits) it does not.
+Filename: "{app}\dsurf.exe"; Description: "{cm:LaunchProgram,dsurf}"; Flags: nowait postinstall; Check: ShouldLaunch
 
 [UninstallDelete]
 Type: files; Name: "{localappdata}\dsurf\running.json"
@@ -85,6 +86,12 @@ Type: files; Name: "{localappdata}\dsurf\running.json"
 [Code]
 var
   RemoveData: Boolean;
+
+{ False when started with /NOLAUNCH. }
+function ShouldLaunch(): Boolean;
+begin
+  Result := Pos('/NOLAUNCH', Uppercase(GetCmdTail())) = 0;
+end;
 
 { True while any dsurf.exe process is alive. }
 function DsurfRunning(): Boolean;

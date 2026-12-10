@@ -54,6 +54,11 @@ pub enum Op {
         task: Option<u64>,
         ok: bool,
     },
+    /// A newer dsurf was downloaded and checked in the background.
+    UpdateReady {
+        version: String,
+        path: String,
+    },
     /// A Chrome Web Store package was downloaded, verified and unpacked
     /// (the folder), or failed.
     ExtPackage {

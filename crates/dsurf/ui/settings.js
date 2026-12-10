@@ -897,7 +897,14 @@ const BUILD = {
     const upd = el("span", "muted", "");
     upd.id = "update-state";
     const updBtn = button("Check for updates", () => { upd.textContent = "Checking…"; api("check_update"); });
-    const updates = row("Updates", `You have version ${a.version}.`, [upd, updBtn]);
+    if (a.update_ready) {
+      upd.replaceChildren(`Version ${a.update_ready} is downloaded. `);
+      upd.append(button("Restart to update", () => api("update_apply"), "btn primary"));
+    }
+    const updates = row("Updates", `You have version ${a.version}.`, a.update_ready ? [upd] : [upd, updBtn]);
+    const autoUpd = toggle("auto_update", "Update automatically",
+      a.auto_update_here ? "dsurf checks for a new version now and then, downloads it in the background, and installs it when you restart or quit."
+        : "Works in the installed dsurf (the setup from the release page), not in a zip or a build from source.");
     const launcher = toggle("global_launcher", "Desktop launcher (Ctrl+Shift+Space)", "Opens dsurf's command bar from anywhere on the desktop: tabs, history, bookmarks, commands. Windows; applies after restarting dsurf.");
     const acts = el("div", "toolbar");
     acts.append(
@@ -908,7 +915,7 @@ const BUILD = {
         else { b.dataset.armed = "1"; b.textContent = "Click again to reset"; }
       }, "btn danger"),
     );
-    return [group(hero, kv), group(def, updates, launcher), acts, el("p", "muted", "dsurf's interface is inspired by Zen Browser; it is an independent project and not affiliated with Zen.")];
+    return [group(hero, kv), group(def, updates, autoUpd, launcher), acts, el("p", "muted", "dsurf's interface is inspired by Zen Browser; it is an independent project and not affiliated with Zen.")];
   },
 };
 
