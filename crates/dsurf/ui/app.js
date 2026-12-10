@@ -1013,7 +1013,7 @@ function appMenu(anchor) {
     ["Settings", () => api("open_settings"), "gear-six", { kbd: "Ctrl+," }],
     ["More tools", null, "wrench", { sub: [
       ["Boost this site", () => api("boost_site"), "magic-wand", { kbd: "Ctrl+Shift+B" }],
-      ["Mods", () => api("open_settings_mods"), "puzzle-piece"],
+      ["Mods", () => api("open_settings_mods"), "paint-brush"],
       ["Keyboard shortcuts", () => api("open_settings_shortcuts"), "keyboard"],
       ["Space theme…", () => openThemePicker(), "palette"],
       ["Developer tools", () => api("devtools"), "terminal-window", { kbd: "F12" }],

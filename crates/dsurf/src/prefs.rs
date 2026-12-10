@@ -860,11 +860,15 @@ pub fn glance_script(trigger: &str) -> String {
 /// that the tab is on the store and installs the extension it names.
 const STORE_SCRIPT: &str = r#"(()=>{if(window.top!==window)return;
 const ID=/\/detail\/(?:[^/]+\/)?([a-p]{32})(?:[/?#]|$)/;
+const add=()=>{const b=document.getElementById('__dsurf_ext_add');if(b){b.textContent='Adding…';setTimeout(()=>{b.textContent='Add to dsurf';},5000);}window.open(location.href,'_dsurf_ext');};
+// The store's own "Add to Chrome" button installs into dsurf too.
+document.addEventListener('click',e=>{if(!ID.test(location.pathname))return;const t=e.target.closest&&e.target.closest('button,a,[role=button]');
+if(!t||t.id==='__dsurf_ext_add'||!/^\s*(add to chrome|add to browser)\s*$/i.test(t.textContent||''))return;e.preventDefault();e.stopImmediatePropagation();add();},true);
 const sync=()=>{if(!document.body)return;let b=document.getElementById('__dsurf_ext_add');
 if(!ID.test(location.pathname)){if(b)b.remove();return;}
 if(b)return;b=document.createElement('button');b.id='__dsurf_ext_add';b.type='button';b.textContent='Add to dsurf';
 b.style.cssText='position:fixed;right:28px;bottom:28px;z-index:2147483647;padding:12px 22px;border-radius:999px;border:0;background:#1f1f22;color:#f4f4f6;font:600 14px system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.3);cursor:pointer';
-b.onclick=()=>{b.textContent='Adding…';window.open(location.href,'_dsurf_ext');setTimeout(()=>{b.textContent='Add to dsurf';},5000);};
+b.onclick=add;
 document.body.appendChild(b);};
 document.addEventListener('DOMContentLoaded',sync);setInterval(sync,700);})();"#;
 

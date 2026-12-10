@@ -1548,6 +1548,18 @@ impl WebEngine {
         self.relayout(window);
     }
 
+    /// Whether the pointer is over the top `logical_h` pixels of `window`'s
+    /// client area (the bookmarks strip). `None` when it cannot tell.
+    pub fn cursor_in_top(&self, window: WindowId, logical_h: f64) -> Option<bool> {
+        let native = self.native(window)?;
+        let c = native.cursor_position().ok()?;
+        let p = native.inner_position().ok()?;
+        let s = native.inner_size().ok()?;
+        let k = native.scale_factor().ok()?;
+        let (x, y) = (c.x - f64::from(p.x), c.y - f64::from(p.y));
+        Some(x >= 0.0 && x < f64::from(s.width) && y >= 0.0 && y < logical_h * k)
+    }
+
     pub fn topbar_visible(&self, window: WindowId) -> bool {
         self.shared
             .state()

@@ -54,6 +54,11 @@ pub enum Op {
         task: Option<u64>,
         ok: bool,
     },
+    /// The bookmarks strip is open: close it once the pointer has left
+    /// (its own mouseleave does not always fire across web views).
+    TopbarCheck {
+        window: WindowId,
+    },
     /// A newer dsurf was downloaded and checked in the background.
     UpdateReady {
         version: String,

@@ -64,7 +64,7 @@ impl Browser {
                 self.open_page_tab(engine, window, "settings.html");
                 false
             }
-            "open_settings_shortcuts" | "open_settings_mods" => {
+            "open_settings_shortcuts" | "open_settings_mods" | "open_settings_extensions" => {
                 self.panel_pane = cmd.trim_start_matches("open_settings_").to_owned();
                 if self.page_open(engine, window, "settings.html") {
                     self.push_settings(engine, window);

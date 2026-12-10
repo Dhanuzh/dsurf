@@ -865,6 +865,15 @@ pub fn topbar_rendered(window: WindowId) -> usize {
     })
 }
 
+/// Whether the bookmarks strip of `window` is open (hovered; selftest).
+pub fn topbar_open(window: WindowId) -> bool {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .is_some_and(|b| b.topbar_open.contains(&window))
+    })
+}
+
 /// Browsers found for import (selftest).
 pub fn import_sources() -> Value {
     import::scan()
@@ -2049,6 +2058,7 @@ impl Browser {
                 }
                 self.work_on_event(engine, id, &event);
             }
+            Op::TopbarCheck { window } => self.topbar_check(engine, window),
             Op::UpdateReady { version, path } => {
                 self.update_ready = Some((version.clone(), PathBuf::from(path)));
                 if let Some(&w) = self.windows.keys().next() {

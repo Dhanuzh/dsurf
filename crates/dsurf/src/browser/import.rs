@@ -299,6 +299,9 @@ impl Browser {
                         "bookmarks.html",
                         if open { TOPBAR_OPEN } else { TOPBAR_CLOSED },
                     );
+                    if open {
+                        schedule_topbar_check(window);
+                    }
                 }
                 false
             }
@@ -626,6 +629,25 @@ impl Browser {
         (n_spaces, n_tabs)
     }
 
+    /// While the strip is open: close it when the pointer is elsewhere,
+    /// else look again shortly.
+    pub(super) fn topbar_check(&mut self, engine: &mut WebEngine, window: WindowId) {
+        if !self.topbar_open.contains(&window) || self.little.contains(&window) {
+            return;
+        }
+        // A menu or the command bar opened from the strip keeps it open.
+        let busy = engine.float_visible(window);
+        let inside = engine.cursor_in_top(window, f64::from(TOPBAR_OPEN) + 6.0);
+        if inside == Some(false) && !busy {
+            self.topbar_open.remove(&window);
+            if engine.topbar_visible(window) {
+                engine.topbar_show(window, "bookmarks.html", TOPBAR_CLOSED);
+            }
+        } else if inside.is_some() {
+            schedule_topbar_check(window);
+        }
+    }
+
     /// Show, update or hide the bookmarks bar of `window`.
     pub(super) fn sync_topbar(&mut self, engine: &mut WebEngine, window: WindowId) {
         if !self.windows.contains_key(&window) {
@@ -769,6 +791,13 @@ fn b64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// Look at the bookmarks strip's pointer again in a moment.
+fn schedule_topbar_check(window: WindowId) {
+    dsurf_engine_tauri::post_ui_delayed(400, move || {
+        crate::browser::on_op(crate::agent_host::Op::TopbarCheck { window });
+    });
 }
 
 #[cfg(test)]

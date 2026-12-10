@@ -2016,6 +2016,16 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     pump_until("bookmarks bar back", 10, || {
         with_engine(|e| e.topbar_visible(window))
     });
+    //  k2b. The strip opens on hover and closes again once the pointer is
+    //  elsewhere, even when the strip never hears it leave.
+    if with_engine(|e| e.cursor_in_top(window, 44.0)) == Some(false) {
+        cmd(serde_json::json!({"cmd": "topbar_hover", "on": true}));
+        pump_until("bookmarks strip opened", 5, || browser::topbar_open(window));
+        pump_until("bookmarks strip closes by itself", 5, || {
+            !browser::topbar_open(window)
+        });
+        eprintln!("dsurf selftest: bookmarks strip closed by itself");
+    }
     //  k3. Page screenshot saved as PNG into the downloads folder.
     let shots = fake_home.with_file_name("shots");
     let _ = std::fs::remove_dir_all(&shots);

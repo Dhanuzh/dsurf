@@ -766,6 +766,11 @@ impl Browser {
                 let text = s("text");
                 if let Some(id) = store_id(&text) {
                     self.ext_busy = Some(format!("Downloading {id} from the Chrome Web Store…"));
+                    self.toast(
+                        engine,
+                        window,
+                        "Adding the extension from the Chrome Web Store…",
+                    );
                     let root = self.ext_root(&key);
                     let chromium = dsurf_engine_tauri::engine_version()
                         .rsplit(' ')
@@ -1028,7 +1033,11 @@ impl Browser {
                         source: source.into(),
                     });
                     self.ext_save(&key, &list);
-                    self.toast(engine, window, &format!("Added {name}"));
+                    self.toast(
+                        engine,
+                        window,
+                        &format!("Added {name}. Reload open pages to use it there."),
+                    );
                     self.dirty.insert(window);
                 }
                 Err(e) => {

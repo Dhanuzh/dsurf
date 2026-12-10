@@ -85,7 +85,7 @@ const COMMANDS = [
   ["Notes", "note-pencil", "open_notes", "notes write markdown"],
   ["Library: history, downloads, bookmarks", "books", "open_library", "library history downloads bookmarks"],
   ["Settings", "gear-six", "open_settings", "settings preferences options"],
-  ["Extensions", "puzzle-piece", "open_settings", "extensions chrome web store add-ons", { pane: "extensions" }],
+  ["Extensions", "puzzle-piece", "open_settings_extensions", "extensions chrome web store add-ons"],
   ["Reopen closed tab", "arrow-counter-clockwise", "reopen_closed_tab", "reopen closed restore undo"],
   ["New private window", "eye-slash", "new_private_window", "private incognito window"],
   ["New window", "app-window", "new_window", "window"],

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.5 (2026-12-10)
+
+### Fixed
+- The Chrome Web Store's own **Add to Chrome** button now installs the extension into dsurf (as does the **Add to dsurf** button). A message shows as soon as the download starts.
+- **Extensions** is in the command bar (Ctrl+K) and the Start page search.
+- The bookmarks strip at the top hides again once the pointer leaves it. Before, it could stay open.
+
 ## 0.0.4 (2026-12-10)
 
 ### New
