@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.4 (2026-12-10)
+
+### New
+- **New tab is a real tab**: Ctrl+T adds a "New tab" to the list showing the Start page, with the cursor already in its search field. What you open from there takes that tab's place.
+- **Search on the Start page** suggests as you type, right under the field: open tabs (switch to them), bookmarks, history, dsurf places (Agent Center, Tasks, Notes, Library, Settings, Extensions…) and "Ask the agent". An empty field shows the sites you visited last. Arrow keys pick, Enter opens, Ctrl+Enter asks the agent.
+- **Add to dsurf** button on Chrome Web Store extension pages (the store shows WebView2 only "Switch to Chrome").
+
+### Fixed
+- Ctrl+F puts the cursor in the find field so you can type at once.
+- Failed downloads can be retried (or removed) from the sidebar.
+
 ## 0.0.3 (2026-12-10)
 
 ### New

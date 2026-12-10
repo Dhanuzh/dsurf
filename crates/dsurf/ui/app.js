@@ -694,6 +694,14 @@ function downloadRow(d) {
     box.append(bar);
   }
   const inProg = d.state === "in_progress";
+  if (failed) {
+    // A failed download can be tried again, or dropped from the list.
+    info.title = `${d.url || d.path}\nDownload ${d.state}. Retry to try again.`;
+    row.append(dic, box,
+      iconBtn("arrow-clockwise", "mini", "Retry", () => api("download_retry", { id: d.id })),
+      iconBtn("x", "mini", "Remove from the list", () => api("download_remove", { id: d.id })));
+    return row;
+  }
   row.append(dic, box, iconBtn(inProg ? "x" : "folder-open", "mini", inProg ? "Cancel" : "Show in folder",
     () => api(inProg ? "download_cancel" : "download_show", { id: d.id })));
   return row;
@@ -1487,8 +1495,10 @@ window.dsurf = {
   },
   find() {
     $("find-bar").hidden = false;
-    $("find").focus();
-    $("find").select();
+    const go = () => { $("find").focus(); $("find").select(); };
+    go();
+    // Again once the view has keyboard focus (Ctrl+F came from the page).
+    setTimeout(go, 90);
   },
   doorbell(client, exe) {
     $("doorbell-text").textContent =

@@ -1907,6 +1907,22 @@ impl WebEngine {
             .map(|w| format!("{}-ui", w.label));
         if let Some(v) = label.and_then(|l| self.view(&l)) {
             let _ = v.set_focus();
+            // A shortcut's key press is still being handled by the page's
+            // view, which keeps focus: take it again once that is over.
+            post_ui_delayed(60, move || {
+                let _ = v.set_focus();
+            });
+        }
+    }
+
+    /// Focus `tab` now and again a moment later (a new view, or a key
+    /// press still being handled elsewhere, can take focus back).
+    pub fn focus_tab_soon(&self, tab: TabId) {
+        self.focus_tab(tab);
+        if let Some(v) = self.tab_view(tab) {
+            post_ui_delayed(120, move || {
+                let _ = v.set_focus();
+            });
         }
     }
 

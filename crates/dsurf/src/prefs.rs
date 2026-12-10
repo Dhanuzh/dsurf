@@ -855,6 +855,19 @@ pub fn glance_script(trigger: &str) -> String {
     )
 }
 
+/// The store is a single-page app: the button follows the address.
+/// Clicking sends the page's address to dsurf (`_dsurf_ext`), which checks
+/// that the tab is on the store and installs the extension it names.
+const STORE_SCRIPT: &str = r#"(()=>{if(window.top!==window)return;
+const ID=/\/detail\/(?:[^/]+\/)?([a-p]{32})(?:[/?#]|$)/;
+const sync=()=>{if(!document.body)return;let b=document.getElementById('__dsurf_ext_add');
+if(!ID.test(location.pathname)){if(b)b.remove();return;}
+if(b)return;b=document.createElement('button');b.id='__dsurf_ext_add';b.type='button';b.textContent='Add to dsurf';
+b.style.cssText='position:fixed;right:28px;bottom:28px;z-index:2147483647;padding:12px 22px;border-radius:999px;border:0;background:#1f1f22;color:#f4f4f6;font:600 14px system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.3);cursor:pointer';
+b.onclick=()=>{b.textContent='Adding…';window.open(location.href,'_dsurf_ext');setTimeout(()=>{b.textContent='Add to dsurf';},5000);};
+document.body.appendChild(b);};
+document.addEventListener('DOMContentLoaded',sync);setInterval(sync,700);})();"#;
+
 /// Early document script for a navigation (engine page hook): Glance with
 /// the chosen modifier, plus the site's boost.
 pub fn page_hook(url: &str) -> String {
@@ -865,6 +878,12 @@ pub fn page_hook(url: &str) -> String {
     let mut out = String::new();
     if p.glance {
         out.push_str(&glance_script(&p.glance_trigger));
+        out.push('\n');
+    }
+    // Chrome Web Store: an "Add to dsurf" button on extension pages (the
+    // store offers WebView2 only "Switch to Chrome").
+    if url.starts_with("https://chromewebstore.google.com/") {
+        out.push_str(STORE_SCRIPT);
         out.push('\n');
     }
     if let Some(host) = boost_host(url)

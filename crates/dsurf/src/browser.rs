@@ -1117,6 +1117,16 @@ pub fn models() -> Option<Vec<Model>> {
     })
 }
 
+/// The live active tab of `window`, dsurf page tabs included (selftest;
+/// `models()` leaves those out).
+pub fn active_tab(window: WindowId) -> Option<TabId> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .and_then(|b| b.windows.get(&window).and_then(Model::active))
+    })
+}
+
 /// The tab showing dsurf page `page` in `window`, if open (selftest).
 pub fn page_tab(engine: &WebEngine, window: WindowId, page: &str) -> Option<TabId> {
     BROWSER.with(|b| {
@@ -2811,6 +2821,8 @@ impl Browser {
                     self.on_password_sent(engine, tab, &payload);
                 } else if channel == "ctx" {
                     self.on_link_menu(engine, tab, &payload);
+                } else if channel == "ext" {
+                    self.on_store_add(engine, tab, &payload);
                 }
                 false
             }
@@ -3071,7 +3083,7 @@ impl Browser {
                     && !self.private_windows.contains(&window)
                     && Some(window) != self.mcp_window
                 {
-                    self.show_start(engine, window);
+                    self.open_start_tab(engine, window);
                     return false;
                 }
                 if text.is_empty() {
@@ -3479,6 +3491,60 @@ impl Browser {
             }
             "open_start" => {
                 self.show_start(engine, window);
+                false
+            }
+            // The Start page's search: open what was typed. From a New tab
+            // (Start page tab) the page takes that tab's place.
+            "start_go" => {
+                if text.trim().is_empty() {
+                    return false;
+                }
+                let active = self.windows.get(&window).and_then(Model::active);
+                let start_tab = tab
+                    .or(active)
+                    .filter(|t| engine.ui_tab_page(*t).as_deref() == Some("start.html"));
+                engine.dock_hide(window);
+                self.run(
+                    engine,
+                    window,
+                    "navigate",
+                    &json!({"cmd": "navigate", "text": text, "new_tab": true}),
+                );
+                if let Some(t) = start_tab {
+                    // Gone without a trace (not a "recently closed" tab).
+                    if let Some(m) = self.windows.get_mut(&window) {
+                        m.remove_tab(t);
+                    }
+                    self.meta.remove(&t);
+                    self.page_tabs.remove(&t);
+                    let _ = engine.close_tab(t);
+                    self.apply(engine, window);
+                }
+                true
+            }
+            // Suggestions under the Start page's search field.
+            "start_suggest" => {
+                let q = Value::String(text.to_owned());
+                let key = self.win_profile(window);
+                let store = self.stores.get(&key);
+                let off = crate::prefs::with(|p| !p.search_suggestions);
+                // Empty field: the sites visited last.
+                let (hits, marks) = if off {
+                    (Vec::new(), Vec::new())
+                } else if text.trim().is_empty() {
+                    (store.history.recent(6), Vec::new())
+                } else {
+                    (
+                        store.history.search(text, now_secs(), 6),
+                        store.bookmarks.search(text, 3),
+                    )
+                };
+                let list = serde_json::to_value(&hits).unwrap_or(Value::Null);
+                let marks = serde_json::to_value(&marks).unwrap_or(Value::Null);
+                engine.dock_execute(
+                    window,
+                    &format!("window.dsurf && dsurf.startSuggest && dsurf.startSuggest({q}, {list}, {marks})"),
+                );
                 false
             }
             "start_search" => {

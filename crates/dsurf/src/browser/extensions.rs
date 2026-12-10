@@ -941,6 +941,32 @@ impl Browser {
         }
     }
 
+    /// "Add to dsurf" on a Chrome Web Store page. Only a tab that is on
+    /// the store counts (any page can send this message), and only an
+    /// extension page's ID; the package is signature-checked as always.
+    pub(super) fn on_store_add(&mut self, engine: &mut WebEngine, tab: TabId, payload: &str) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        let page = engine
+            .tab_state(tab)
+            .ok()
+            .map(|s| s.current().url.clone())
+            .unwrap_or_default();
+        let on_store = |u: &str| u.starts_with("https://chromewebstore.google.com/");
+        if !on_store(&page) || !on_store(payload) {
+            return;
+        }
+        if let Some(id) = store_id(payload) {
+            self.run(
+                engine,
+                window,
+                "ext_install",
+                &json!({"cmd": "ext_install", "text": id}),
+            );
+        }
+    }
+
     /// A store package finished downloading (worker thread).
     pub(super) fn on_ext_package(
         &mut self,

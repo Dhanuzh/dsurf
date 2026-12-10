@@ -610,3 +610,19 @@ body.calm .sky-foot { display: flex; justify-content: center; flex-wrap: wrap; g
 body.sky-bg:not(.calm) .start-head { color: #fff; text-shadow: 0 1px 12px rgba(0, 0, 0, .3); }
 body.sky-bg:not(.calm) .start-head .when { color: rgba(255, 255, 255, .85); }
 body.calm .start-custom { top: 50px; }
+
+/* Start page: suggestions under the search field. */
+.start-search { position: relative; z-index: 40; }
+.start-search.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.start-sugg { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; display: flex; flex-direction: column; padding: 6px; gap: 1px;
+  background: var(--pop); border-radius: 0 0 14px 14px; box-shadow: var(--shadow-lg); backdrop-filter: blur(18px); }
+.start-sugg .sg { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 10px; text-align: left; color: var(--text); background: none; border: 0; font: inherit; cursor: default; }
+.start-sugg .sg.sel { background: var(--row-active); }
+.start-sugg .sg .fav, .start-sugg .sg img, .start-sugg .sg .ic { width: 16px; height: 16px; flex: none; }
+.start-sugg .sg-body { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
+.start-sugg .sg-body .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 60%; }
+.start-sugg .sg-body .sub { color: var(--muted); font-size: .9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.start-sugg .sg-tag { color: var(--muted); font-size: 11px; flex: none; }
+body.calm .start-sugg { border-radius: 0 0 18px 18px; }
+.start-sugg .sg .tfav { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 600; flex: none; overflow: hidden; }
+.start-sugg .sg .tfav img { width: 16px; height: 16px; }

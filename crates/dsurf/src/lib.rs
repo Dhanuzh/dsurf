@@ -2232,9 +2232,8 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"archive_after_hours": 0}}));
     //  s. The Start page opens from the command bar, and a new tab opens
-    //     onto it (Zephium-style) even with a tab open; typing there hands
-    //     off to the command bar. With the Start page off, a new tab opens
-    //     the command bar.
+    //     as a tab on it. With the Start page off, a new tab opens the
+    //     command bar.
     cmd(serde_json::json!({"cmd": "open_start"}));
     pump_until("start page", 10, || {
         with_engine(|e| e.dock_page(window)).as_deref() == Some("start.html")
@@ -2246,15 +2245,26 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     pump_until("start page closed", 10, || {
         with_engine(|e| e.dock_page(window)).is_none()
     });
+    // A new tab is a real tab on the Start page; searching there puts the
+    // page in that tab's place.
+    let tabs_before = model().all_tabs().len();
     cmd(serde_json::json!({"cmd": "new_tab"}));
-    pump_until("new tab opens the Start page", 10, || {
-        with_engine(|e| e.dock_page(window)).as_deref() == Some("start.html")
+    pump_until("new tab opens the Start page as a tab", 10, || {
+        browser::active_tab(window)
+            .is_some_and(|t| with_engine(|e| e.ui_tab_page(t)).as_deref() == Some("start.html"))
     });
-    cmd(serde_json::json!({"cmd": "start_search", "text": "b"}));
-    pump_until("typing hands off to the command bar", 10, || {
-        with_engine(|e| e.float_visible(window) && e.dock_page(window).is_none())
+    assert!(
+        with_engine(|e| browser::page_tab(e, window, "start.html")).is_some(),
+        "a New tab is in the list"
+    );
+    cmd(serde_json::json!({"cmd": "start_go", "text": "b.test/from-start"}));
+    pump_until("the page takes the New tab's place", 10, || {
+        model()
+            .active()
+            .is_some_and(|t| url_of(t) == "https://b.test/from-start")
+            && model().all_tabs().len() == tabs_before + 1
+            && with_engine(|e| browser::page_tab(e, window, "start.html")).is_none()
     });
-    cmd(serde_json::json!({"cmd": "float_close"}));
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
     pump_until("start page pref off", 10, || prefs::with(|p| !p.start_page));
     cmd(serde_json::json!({"cmd": "new_tab"}));

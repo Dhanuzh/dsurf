@@ -43,20 +43,136 @@ function clock() {
 clock();
 setInterval(clock, 1000 * 15);
 
-// Typing hands off to the command bar, which has suggestions.
+// Search right here: suggestions (history, bookmarks) open under the
+// field; Enter or a click goes there. In a New tab the page takes the
+// tab's place.
+const IN_TAB = new URLSearchParams(location.search).get("tab") === "1";
+if (IN_TAB) document.title = "New tab";
+const go = (text) => { if (text.trim()) api("start_go", { text: text.trim() }); };
+let sugTimer = null, sugSel = 0, sugItems = [];
+function sugRender() {
+  const box = $("sugg");
+  box.replaceChildren(...sugItems.map((it, i) => {
+    const b = el("button", "sg" + (i === sugSel ? " sel" : ""));
+    b.type = "button";
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(i === sugSel));
+    b.append(it.url ? favicon(it.url) : ic(it.icon, "sm"));
+    const body = el("span", "sg-body");
+    body.append(el("span", "t", it.text));
+    if (it.sub) body.append(el("span", "sub", it.sub));
+    b.append(body);
+    if (it.tag) b.append(el("span", "sg-tag", it.tag));
+    b.onmousedown = (e) => { e.preventDefault(); pick(it); };
+    b.onmouseenter = () => { sugSel = i; for (const [j, c] of [...box.children].entries()) c.classList.toggle("sel", j === i); };
+    return b;
+  }));
+  box.hidden = !sugItems.length;
+  $("search").classList.toggle("open", sugItems.length > 0);
+}
+function looksLikeUrl(t) { return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || (/^[^\s]+\.[a-z]{2,}(\/.*)?$/i.test(t) && !t.includes(" ")); }
+function sugBase(q) {
+  return q ? [looksLikeUrl(q)
+    ? { icon: "globe-simple", text: q, sub: "Go to this address", go: q, tag: "Enter" }
+    : { icon: "magnifying-glass", text: q, sub: "Search the web", go: q, tag: "Enter" }] : [];
+}
+// dsurf's own places and actions, offered when what you type matches.
+const COMMANDS = [
+  ["Agent Center", "robot", "open_agents", "agents running finished scheduled"],
+  ["Ask the agent", "sparkle", "toggle_agent", "agent ai chat assistant"],
+  ["Research a topic (Work)", "tree-structure", "open_work", "work research canvas"],
+  ["Tasks", "list-checks", "open_tasks", "todo tasks list week"],
+  ["Notes", "note-pencil", "open_notes", "notes write markdown"],
+  ["Library: history, downloads, bookmarks", "books", "open_library", "library history downloads bookmarks"],
+  ["Settings", "gear-six", "open_settings", "settings preferences options"],
+  ["Extensions", "puzzle-piece", "open_settings", "extensions chrome web store add-ons", { pane: "extensions" }],
+  ["Reopen closed tab", "arrow-counter-clockwise", "reopen_closed_tab", "reopen closed restore undo"],
+  ["New private window", "eye-slash", "new_private_window", "private incognito window"],
+  ["New window", "app-window", "new_window", "window"],
+];
+function openTabs(q) {
+  if (!S || !q) return [];
+  const ql = q.toLowerCase();
+  const out = [];
+  const tabs = [...(S.essentials || [])];
+  for (const w of S.workspaces || []) tabs.push(...(w.pinned || []), ...(w.tabs || []));
+  for (const t of tabs) {
+    if (!t || !t.url || /^https:\/\/dsurf\.localhost/.test(t.url)) continue;
+    if (`${t.title || ""} ${t.url}`.toLowerCase().includes(ql)) out.push(t);
+  }
+  return out.slice(0, 3);
+}
+let sugQ = "", sugHits = [], sugMarks = [];
+function sugBuild() {
+  const q = sugQ;
+  const ql = q.toLowerCase();
+  const rows = sugBase(q);
+  const seen = new Set();
+  for (const t of openTabs(q)) {
+    seen.add(t.url);
+    rows.push({ url: t.url, text: t.title || host(t.url), sub: host(t.url), tag: "Switch to tab", run: () => api("activate", { tab: t.id }) });
+  }
+  for (const b of sugMarks) {
+    if (!b.url || seen.has(b.url)) continue;
+    seen.add(b.url);
+    rows.push({ url: b.url, text: b.title || host(b.url), sub: host(b.url), go: b.url, tag: "Bookmark" });
+  }
+  for (const h of sugHits) {
+    if (!h.url || seen.has(h.url)) continue;
+    seen.add(h.url);
+    rows.push({ url: h.url, text: h.title || host(h.url), sub: h.url.replace(/^https?:\/\/(www\.)?/, ""), go: h.url, tag: q ? "" : "Recent" });
+  }
+  if (q.length >= 2) {
+    for (const [label, icon, cmd, words, args] of COMMANDS) {
+      if (`${label} ${words}`.toLowerCase().includes(ql)) rows.push({ icon, text: label, sub: "dsurf", tag: "Open", run: () => api(cmd, args || {}) });
+    }
+    rows.push({ icon: "sparkle", text: `Ask the agent: ${q}`, sub: "Answers with the page and the web", tag: "Ctrl+Enter", run: () => api("agent_ask", { text: q }) });
+  }
+  sugItems = rows.slice(0, 10);
+  if (sugSel >= sugItems.length) sugSel = 0;
+  sugRender();
+}
+function sugAsk() {
+  clearTimeout(sugTimer);
+  sugTimer = setTimeout(() => api("start_suggest", { text: sugQ }), sugQ ? 60 : 0);
+}
 $("q").addEventListener("input", () => {
-  const t = $("q").value;
-  if (!t) return;
-  $("q").value = "";
-  api("start_search", { text: t });
+  sugQ = $("q").value.trim();
+  sugSel = 0;
+  if (!sugQ) { sugHits = []; sugMarks = []; }
+  sugBuild();
+  sugAsk();
 });
+// Focusing the empty field shows the sites you visited last.
+$("q").addEventListener("focus", () => { if (!$("q").value.trim()) { sugQ = ""; sugAsk(); } });
+$("q").addEventListener("keydown", (e) => {
+  if (!sugItems.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    sugSel = (sugSel + (e.key === "ArrowDown" ? 1 : sugItems.length - 1)) % sugItems.length;
+    sugRender();
+  } else if (e.key === "Escape") {
+    e.stopPropagation();
+    sugItems = [];
+    sugRender();
+  }
+});
+$("q").addEventListener("blur", () => setTimeout(() => { sugItems = []; sugRender(); }, 120));
+function pick(it) {
+  if (it.run) { it.run(); sugItems = []; sugRender(); } else go(it.go);
+}
 $("search").onsubmit = (e) => {
   e.preventDefault();
-  const t = $("q").value.trim();
-  if (!t) return;
-  api("navigate", { text: t, new_tab: true });
-  api("dock_close");
+  const it = sugItems[sugSel];
+  if (it) pick(it); else go($("q").value);
 };
+$("q").addEventListener("keydown", (e) => {
+  // Ctrl+Enter: ask the agent about what was typed.
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && $("q").value.trim()) {
+    e.preventDefault();
+    api("agent_ask", { text: $("q").value.trim() });
+  }
+});
 
 // Quick actions: each runs a real dsurf command.
 const CHIPS = [
@@ -284,7 +400,7 @@ function favicon(url) {
   f.append(img);
   return f;
 }
-const openUrl = (url) => { api("navigate", { text: url, new_tab: true }); api("dock_close"); };
+const openUrl = (url) => go(url);
 
 function card(key, iconName, title, action) {
   const c = el("section", "scard w-" + key);
@@ -481,8 +597,11 @@ function render() {
   $("widgets").replaceChildren(...shown.map((k) => BUILD[k]()));
 }
 
-$("close").onclick = () => api("dock_close");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") api("dock_close"); });
+// In a tab the corner button closes the tab; over the page it closes the
+// Start page.
+$("close").onclick = () => api(IN_TAB ? "close_tab" : "dock_close");
+$("close").title = IN_TAB ? "Close tab" : "Close";
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !IN_TAB) api("dock_close"); });
 window.dsurf = {
   update(state) {
     dsurfTheme.apply(state);
@@ -491,7 +610,20 @@ window.dsurf = {
     if (D && document.body.classList.contains("calm")) foot();
   },
   start(d) { D = d; render(); },
+  startSuggest(q, hits, marks) {
+    if (q !== $("q").value.trim()) return; // typed on since
+    if (!q && document.activeElement !== $("q")) return;
+    sugQ = q;
+    sugHits = hits || [];
+    sugMarks = marks || [];
+    sugBuild();
+  },
 };
 applyBg();
-setTimeout(() => $("q").focus(), 50);
+// The caret starts in the search field, and comes back to it whenever the
+// page gets focus with nothing else focused.
+const focusQ = () => { if (!document.activeElement || document.activeElement === document.body) $("q").focus(); };
+setTimeout(() => $("q").focus(), 30);
+setTimeout(focusQ, 200);
+window.addEventListener("focus", focusQ);
 api("start_ready");

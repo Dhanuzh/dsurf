@@ -805,6 +805,39 @@ impl Browser {
         self.dirty.insert(window);
     }
 
+    /// A new tab on the Start page: a real tab ("New tab" in the list),
+    /// focused, its search field ready. Searching replaces it with the
+    /// page (see `start_go`).
+    pub(super) fn open_start_tab(&mut self, engine: &mut WebEngine, window: WindowId) {
+        if engine.dock_page(window).as_deref() == Some("start.html") {
+            engine.dock_hide(window);
+        }
+        let url = format!(
+            "{}/start.html?w={}&tab=1",
+            dsurf_engine_tauri::ui_origin(),
+            window.0
+        );
+        let Ok(t) = engine.open_tab(
+            window,
+            &url,
+            dsurf_engine::TabOptions {
+                background: true,
+                ui: true,
+                ..Default::default()
+            },
+        ) else {
+            return;
+        };
+        self.meta.insert(t, super::Meta::default());
+        self.page_tabs.insert(t);
+        if let Some(m) = self.windows.get_mut(&window) {
+            m.add_tab(t, false);
+        }
+        self.apply(engine, window);
+        engine.focus_tab_soon(t);
+        self.dirty.insert(window);
+    }
+
     /// Show `page` in the dock, or hide the dock if it already shows it.
     fn toggle_dock(&mut self, engine: &mut WebEngine, window: WindowId, page: &str, width: i32) {
         if engine.dock_page(window).as_deref() == Some(page) {
