@@ -77,6 +77,14 @@ pub enum Op {
     },
     /// Time to look for newer versions of Web Store extensions.
     ExtCheck,
+    /// Time to fetch subscribed calendars again.
+    CalendarRefresh,
+    /// A subscribed calendar fetched (ICS text) or failed.
+    CalendarFetched {
+        key: String,
+        id: String,
+        result: Result<String, String>,
+    },
     /// Live-folder feed fetched (or failed).
     FeedItems {
         folder: u32,

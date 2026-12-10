@@ -28,7 +28,7 @@ use dsurf_engine::{
 };
 use serde_json::{Value, json};
 use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
-use tauri::window::{Color, WindowBuilder};
+use tauri::window::{Color, Effect, EffectsBuilder, WindowBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
 pub use ui_host::{UiCommand, UiConfig, UiFiles, query_param, ui_origin, ui_url};
@@ -270,6 +270,8 @@ struct Shared {
     flushing: AtomicBool,
     download_dir: Mutex<Option<PathBuf>>,
     hide_next_window: AtomicBool,
+    /// Windows 11 Mica behind the sidebar and window frame.
+    glass: AtomicBool,
 }
 
 #[derive(Default)]
@@ -574,6 +576,7 @@ impl WebEngine {
             flushing: AtomicBool::new(false),
             download_dir: Mutex::new(download_dir),
             hide_next_window: AtomicBool::new(false),
+            glass: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&shared);
         match SHARED.get() {
@@ -844,7 +847,11 @@ impl WebEngine {
                 w.background,
             )
         };
-        let _ = native.set_background_color(Some(argb_color(bg)));
+        apply_window_fill(
+            &native,
+            bg,
+            self.shared.glass.load(Ordering::Relaxed),
+        );
         // Sidebar.
         if let Some(ui) = self.view(&format!("{label}-ui")) {
             if side_visible && side_w > 0.0 {
@@ -1067,14 +1074,17 @@ impl WebEngine {
             .inner_size(1280.0, 800.0)
             .min_inner_size(480.0, 360.0)
             .decorations(false)
+            .transparent(true)
             .visible(!hidden)
             .build()
             .map_err(|e| EngineError::Backend(format!("window: {e}")))?;
-        let _ = native.set_background_color(Some(argb_color(UI_BACKGROUND)));
+        apply_window_fill(&native, UI_BACKGROUND, self.shared.glass.load(Ordering::Relaxed));
         if let Some(ui) = &self.shared.config.ui {
             let url = Url::parse(&ui_url(window, "index.html"))
                 .map_err(|e| EngineError::Backend(e.to_string()))?;
-            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, false);
+            // Transparent so the glass behind it shows; the page paints its
+            // own opaque background when glass is off.
+            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true);
             native
                 .add_child(
                     b,
@@ -1312,7 +1322,26 @@ impl WebEngine {
             w.background = argb;
         }
         if let Some(n) = self.native(window) {
-            let _ = n.set_background_color(Some(argb_color(argb)));
+            apply_window_fill(&n, argb, self.shared.glass.load(Ordering::Relaxed));
+        }
+    }
+
+    /// Turn the Mica glass behind the sidebar and window frame on or off.
+    /// Windows 11 only; elsewhere the window keeps its solid colour.
+    pub fn set_glass(&self, on: bool) {
+        let on = on && glass_supported();
+        self.shared.glass.store(on, Ordering::Relaxed);
+        let ids: Vec<(WindowId, u32)> = self
+            .shared
+            .state()
+            .windows
+            .iter()
+            .map(|(id, w)| (*id, w.background))
+            .collect();
+        for (id, bg) in ids {
+            if let Some(n) = self.native(id) {
+                apply_window_fill(&n, bg, on);
+            }
         }
     }
 
@@ -2250,6 +2279,34 @@ impl WebEngine {
 
 fn dsurf_title() -> &'static str {
     "dsurf"
+}
+
+/// Whether this system can draw the glass (Windows 11).
+pub fn glass_supported() -> bool {
+    #[cfg(windows)]
+    {
+        win::supports_mica()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Paint the window behind the views: solid, or clear with Mica on top.
+fn apply_window_fill(native: &tauri::Window, argb: u32, glass: bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        if glass {
+            let _ = native.set_background_color(Some(Color(0, 0, 0, 0)));
+            let _ = native.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
+            return;
+        }
+        let _ = native.set_effects(None::<tauri::utils::config::WindowEffectsConfig>);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (glass, Effect::Mica, EffectsBuilder::new());
+    let _ = native.set_background_color(Some(argb_color(argb)));
 }
 
 fn argb_color(argb: u32) -> Color {

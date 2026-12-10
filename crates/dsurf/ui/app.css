@@ -8,6 +8,9 @@ html, body {
 #side { display: flex; flex-direction: column; height: 100%; padding: 6px 8px 6px; gap: 8px; position: relative; isolation: isolate; container-type: inline-size;
   background: var(--space-gradient); transition: background var(--d4) var(--ease); }
 #side > .grain { z-index: -1; }
+/* Glass: the window behind shows Mica through a see-through sidebar. */
+html[data-glass] body { background: color-mix(in srgb, var(--bg) 38%, transparent); }
+html[data-glass] #side { background: var(--space-gradient, transparent); }
 /* While the window glides the sidebar open or shut, its content keeps its
    width and is uncovered/covered instead of squeezing and re-wrapping. */
 #side { min-width: 200px; }
@@ -257,6 +260,21 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 /* ------------------------------------------------------- quick access */
 /* Agents, Tasks, Notes, Library: labelled, one tap away (Arc keeps its
    Library here too). */
+#cal-card { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 4px; padding: 6px; border-radius: 12px; background: var(--panel, rgba(255,255,255,.04)); box-shadow: var(--row-rim); }
+#cal-card[hidden] { display: none; }
+#cal-card .cal-head { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; padding: 2px 4px 4px; cursor: pointer; text-align: left; border-radius: 8px; }
+#cal-card .cal-head:hover { background: var(--hover); }
+#cal-card .cal-head .muted { font-weight: 500; font-size: .92em; }
+#cal-card .cal-warn { margin-left: auto; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; background: #e5484d; color: #fff; font-size: 11px; font-weight: 700; }
+#cal-card .cal-ev { display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: 8px; cursor: pointer; }
+#cal-card .cal-ev:hover { background: var(--row-hover); }
+#cal-card .cal-bar { width: 3px; align-self: stretch; min-height: 26px; border-radius: 2px; flex: none; }
+#cal-card .cal-txt { flex: 1; min-width: 0; line-height: 1.25; }
+#cal-card .cal-txt b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cal-card .cal-txt small { display: block; color: var(--muted); font-size: .86em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cal-card .cal-ev.now small { color: var(--accent); }
+#cal-card .cal-join { border: 0; border-radius: 7px; padding: 3px 9px; font: inherit; font-size: .88em; font-weight: 650; cursor: pointer; background: var(--accent); color: var(--on-accent, #fff); flex: none; }
+#cal-card .cal-more, #cal-card .cal-allday { color: var(--muted); font-size: .86em; padding: 2px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #quick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
 .qk { position: relative; height: 46px; padding: 5px 2px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   border-radius: 11px; color: var(--icon); font-size: 10.5px; font-weight: 550; letter-spacing: .005em; }

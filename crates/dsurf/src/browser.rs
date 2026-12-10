@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use crate::agent_host::Op;
 use crate::{ENGINE, log};
 
+mod calendar;
+pub(crate) use calendar::ics_utc;
 mod extensions;
 mod extras;
 mod hub;
@@ -496,6 +498,9 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "tasks.html" => (include_bytes!("../ui/tasks.html"), "text/html"),
         "tasks.js" => (include_bytes!("../ui/tasks.js"), "text/javascript"),
         "notes.html" => (include_bytes!("../ui/notes.html"), "text/html"),
+        "calendar.html" => (include_bytes!("../ui/calendar.html"), "text/html"),
+        "calendar.js" => (include_bytes!("../ui/calendar.js"), "text/javascript"),
+        "cal.js" => (include_bytes!("../ui/cal.js"), "text/javascript"),
         "notes.js" => (include_bytes!("../ui/notes.js"), "text/javascript"),
         "library.js" => (include_bytes!("../ui/library.js"), "text/javascript"),
         "boost.html" => (include_bytes!("../ui/boost.html"), "text/html"),
@@ -2186,6 +2191,10 @@ impl Browser {
                 self.on_ext_package(engine, window, key, result, quiet);
             }
             Op::ExtCheck => self.ext_check_updates(),
+            Op::CalendarRefresh => self.cal_refresh_all(),
+            Op::CalendarFetched { key, id, result } => {
+                self.on_cal_fetched(engine, &key, &id, result);
+            }
             Op::FeedItems { folder, items } => {
                 self.live_items.insert(folder, (items, now_secs()));
                 for w in self.windows.keys() {
@@ -5063,6 +5072,9 @@ impl Browser {
                     return changed;
                 }
                 if let Some(changed) = self.run_notes(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_calendar(engine, window, c, v, tab) {
                     return changed;
                 }
                 if let Some(changed) = self.run_hub(engine, window, c, v, tab) {

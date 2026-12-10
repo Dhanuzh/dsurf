@@ -55,9 +55,10 @@
   function cssBg() {
     return getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() || "#16161c";
   }
-  function gradientFor(colors, opacity) {
-    const pct = Math.round(8 + clamp(opacity, 0, 1) * 60);
-    const c = (x) => `color-mix(in srgb, ${x} ${pct}%, var(--bg))`;
+  function gradientFor(colors, opacity, glass) {
+    // Glass: the tint is see-through so the desktop shows behind it.
+    const pct = glass ? Math.round(18 + clamp(opacity, 0, 1) * 50) : Math.round(8 + clamp(opacity, 0, 1) * 60);
+    const c = (x) => `color-mix(in srgb, ${x} ${pct}%, ${glass ? "transparent" : "var(--bg)"})`;
     if (colors.length <= 1) {
       // One colour: a flat tint (Arc/Ardia), the same colour as the window
       // frame around the page (solidBg), so sidebar and frame read as one.
@@ -129,7 +130,9 @@
         for (const k of ["--accent", "--accent-2", "--accent-3", "--on-accent"]) { last.delete(k); root.style.removeProperty(k); }
       }
       const opacity = t && typeof t.opacity === "number" ? t.opacity : 0.14;
-      if (designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity));
+      const glass = !!p.glass;
+      setAttr(root, "data-glass", glass ? "1" : null);
+      if (designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
       else { last.delete("--space-gradient"); root.style.removeProperty("--space-gradient"); }
       setVar(root, "--grain", String(t && typeof t.texture === "number" ? clamp(t.texture, 0, 1) * 0.6 : 0));
       setVar(root, "--ui-font", (p.ui_font_size || 13) + "px");

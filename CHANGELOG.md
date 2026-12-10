@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.7 (2026-12-10)
+
+### New
+- **Glass sidebar.** On Windows 11 the sidebar and the frame around the page are see-through Mica: the desktop shows through, blurred, under your space's colour tint. Turn it off in Settings › Layout › Glass sidebar for a solid sidebar. Windows 10 keeps the solid look.
+- **Calendar in the sidebar.** Add your Outlook, Google or iCloud calendar by its ICS link (Ctrl+K › Calendar). Today's next meetings show above the Agents/Tasks/Notes buttons, with "now" and "in 10 min", and a **Join** button for Teams, Zoom, Meet and Webex meetings about to start. The Calendar page lists the next 30 days. Repeating meetings, cancelled and moved ones, and time zones (Outlook's included) are handled; calendars refresh every 15 minutes.
+
 ## 0.0.6 (2026-12-10)
 
 ### New

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Calendar</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+<style>
+  .cal { display: grid; grid-template-columns: 280px 1fr; gap: 18px; padding: 8px 22px 22px; height: calc(100vh - 64px); box-sizing: border-box; }
+  .cal-side { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .cal-side h2, .cal-main h2 { font-size: .78em; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 8px 4px 0; font-weight: 650; }
+  .cal-item { display: flex; align-items: center; gap: 8px; padding: 8px 8px; border-radius: 10px; background: var(--panel); }
+  .cal-item .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; cursor: pointer; border: 0; padding: 0; }
+  .cal-item .nm { flex: 1; min-width: 0; }
+  .cal-item .nm b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cal-item .nm small { display: block; color: var(--muted); font-size: .85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cal-item .nm small.err { color: #e5484d; }
+  .cal-add { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 12px; background: var(--panel); }
+  .cal-add p { margin: 0; color: var(--muted); font-size: .86em; line-height: 1.45; }
+  .cal-add .row { display: flex; gap: 6px; }
+  .cal-add .input { flex: 1; min-width: 0; }
+  .cal-main { overflow: auto; padding-right: 6px; }
+  .cal-day { margin: 0 0 14px; }
+  .cal-day h3 { margin: 14px 4px 6px; font-size: .95em; font-weight: 650; display: flex; gap: 8px; align-items: baseline; }
+  .cal-day h3 .muted { font-weight: 500; font-size: .9em; }
+  .cal-day.today h3 { color: var(--accent); }
+  .ev { display: grid; grid-template-columns: 4px 132px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px 8px 6px; border-radius: 10px; }
+  .ev:hover { background: var(--row-hover); }
+  .ev .bar { width: 4px; height: 100%; min-height: 28px; border-radius: 3px; }
+  .ev .tm { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .92em; }
+  .ev .tt { min-width: 0; }
+  .ev .tt b { font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev .tt small { color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev.past { opacity: .5; }
+  .ev.now .tm { color: var(--accent); font-weight: 650; }
+  .ev.free b { font-weight: 500; }
+  .nothing { color: var(--muted); padding: 6px 10px; font-size: .92em; }
+</style>
+</head>
+<body>
+<div class="grain"></div>
+<header class="bar">
+  <span class="logo"><i data-ic="calendar-blank"></i></span><span class="title">Calendar</span>
+  <span class="grow"></span>
+  <button class="btn small" id="refresh" title="Fetch the calendars again"><i data-ic="arrows-clockwise" class="sm"></i> Refresh</button>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</header>
+<div class="cal">
+  <aside class="cal-side" aria-label="Calendars">
+    <h2>Calendars</h2>
+    <div id="cals"></div>
+    <div class="cal-add">
+      <b>Add a calendar</b>
+      <p>Paste its ICS link. Outlook: Settings › Calendar › Shared calendars › Publish, copy the ICS link. Google: calendar settings › Secret address in iCal format. iCloud: share as public calendar.</p>
+      <input id="url" class="input" placeholder="https://… or webcal://…" spellcheck="false" aria-label="Calendar link">
+      <div class="row"><input id="name" class="input" placeholder="Name (optional)" spellcheck="false" aria-label="Calendar name"><button class="btn primary small" id="add">Add</button></div>
+    </div>
+  </aside>
+  <main class="cal-main" id="agenda" aria-label="Agenda"></main>
+</div>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="cal.js"></script>
+<script src="calendar.js"></script>
+</body>
+</html>

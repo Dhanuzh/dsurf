@@ -83,6 +83,7 @@ const COMMANDS = [
   ["Research a topic (Work)", "tree-structure", "open_work", "work research canvas"],
   ["Tasks", "list-checks", "open_tasks", "todo tasks list week"],
   ["Notes", "note-pencil", "open_notes", "notes write markdown"],
+  ["Calendar", "calendar-blank", "open_calendar", "calendar meetings events agenda schedule ics outlook google"],
   ["Library: history, downloads, bookmarks", "books", "open_library", "library history downloads bookmarks"],
   ["Settings", "gear-six", "open_settings", "settings preferences options"],
   ["Extensions", "puzzle-piece", "open_settings_extensions", "extensions chrome web store add-ons"],

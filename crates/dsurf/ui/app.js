@@ -1468,7 +1468,63 @@ const tabPreview = (() => {
   };
 })();
 
+// ------------------------------------------------------------ calendar card
+
+// Today's next meetings above the quick buttons (subscribed ICS calendars).
+let CALS = [];
+function renderCalCard() {
+  const box = $("cal-card");
+  if (!CALS.length || !window.dsurfCal) { box.hidden = true; return; }
+  const now = Date.now();
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const d1 = new Date(d0); d1.setDate(d1.getDate() + 1);
+  const d2 = new Date(d1); d2.setDate(d2.getDate() + 1);
+  const today = dsurfCal.between(CALS, d0.getTime(), d1.getTime());
+  const allDay = today.filter((o) => o.allDay);
+  const left = today.filter((o) => !o.allDay && o.end > now);
+  const head = el("button", "cal-head");
+  head.title = "Open the calendar";
+  head.append(icon("calendar-blank", "sm"), el("span", "", "Today"), el("span", "muted", d0.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })));
+  head.onclick = () => api("open_calendar");
+  const err = CALS.find((c) => c.error);
+  if (err) { const w = el("span", "cal-warn", "!"); w.title = `${err.name}: ${err.error}`; head.append(w); }
+  const rows = [];
+  const row = (o, label) => {
+    const r = el("div", "cal-ev" + (o.start <= now && now < o.end ? " now" : ""));
+    const bar = el("span", "cal-bar"); bar.style.background = o.cal.color;
+    const txt = el("div", "cal-txt");
+    const t = el("b", "", o.title); t.title = o.title + (o.location ? ` · ${o.location}` : "");
+    const soon = dsurfCal.soon(o, now);
+    txt.append(t, el("small", "", (label ? label + " " : "") + dsurfCal.span(o) + (soon ? ` · ${soon}` : "")));
+    r.append(bar, txt);
+    if (o.link && o.start - now < 15 * 60e3 && o.end > now) {
+      const j = el("button", "cal-join", "Join");
+      j.title = o.link;
+      j.onclick = (e) => { e.stopPropagation(); api("open_url", { url: o.link, new_tab: true }); };
+      r.append(j);
+    }
+    r.onclick = () => api("open_calendar");
+    return r;
+  };
+  if (allDay.length) {
+    const c = el("div", "cal-allday", allDay.map((o) => o.title).join(" · "));
+    c.title = c.textContent;
+    rows.push(c);
+  }
+  for (const o of left.slice(0, 3)) rows.push(row(o));
+  if (left.length > 3) rows.push(el("div", "cal-more", `+${left.length - 3} more today`));
+  if (!left.length) {
+    const next = dsurfCal.between(CALS, d1.getTime(), d2.getTime()).find((o) => !o.allDay);
+    rows.push(el("div", "cal-more", "No more meetings today"));
+    if (next) rows.push(row(next, "Tomorrow"));
+  }
+  box.replaceChildren(head, ...rows);
+  box.hidden = false;
+}
+setInterval(renderCalCard, 30e3);
+
 window.dsurf = {
+  calendar(data) { CALS = data.calendars || []; renderCalCard(); },
   preview(id, src) { tabPreview.show(id, src); },
   update(state) {
     S = state;
@@ -1541,6 +1597,7 @@ $("doorbell-always").onclick = () => answerDoorbell(true, true);
 $("doorbell-deny").onclick = () => answerDoorbell(false);
 
 api("ready");
+api("calendar_get");
 
 // ---------------------------------------------------------------- theme picker
 // Zen-style: up to three colour dots on a wheel (angle = hue, distance =

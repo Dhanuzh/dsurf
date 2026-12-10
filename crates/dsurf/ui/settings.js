@@ -345,6 +345,7 @@ const BUILD = {
         seg("new_tab_button", "New tab button", "", [["list", "After the tabs"], ["top", "Above the tabs"], ["hidden", "Hidden"]]),
         toggle("domain_only", "Show only the domain in the address pill", "Off shows the full address."),
         toggle("start_page", "New tab opens the Start page", "The sky, the time and the day's figures (or a dashboard of tasks, notes and recent sites: customize it on the page). Typing hands off to the command bar. Off: a new tab opens the command bar over the current page."),
+        toggle("glass", "Glass sidebar", "Windows 11: the desktop shows through the sidebar and window frame, blurred. Off gives a solid sidebar."),
         toggle("bookmarks_bar", "Show the bookmarks bar", "A thin strip above the page that opens on hover: your bookmarks and the window buttons (Ctrl+Shift+B)."),
       ),
       h2("Compact mode"),

@@ -148,6 +148,8 @@ pub struct Prefs {
     pub archive_after_hours: u32,
     /// Bookmarks bar above the page (shown when there are bookmarks).
     pub bookmarks_bar: bool,
+    /// Windows 11 glass: the desktop shows through the sidebar, blurred.
+    pub glass: bool,
     /// Check for, download and install updates in the background.
     pub auto_update: bool,
     // ---- Shortcuts: command → combo ("Ctrl+Shift+K"; "" = disabled).
@@ -191,6 +193,7 @@ impl Default for Prefs {
             download_dir: String::new(),
             download_animation: true,
             bookmarks_bar: true,
+            glass: true,
             auto_pip: true,
             auto_update: true,
             start_page: true,
@@ -426,6 +429,7 @@ impl Prefs {
             "compact_flash": self.compact_flash,
             "download_animation": self.download_animation,
             "bookmarks_bar": self.bookmarks_bar,
+            "glass": self.glass && dsurf_engine_tauri::glass_supported(),
             "auto_pip": self.auto_pip,
             "start_page": self.start_page,
             "global_launcher": self.global_launcher,

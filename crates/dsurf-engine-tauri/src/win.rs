@@ -1034,3 +1034,31 @@ pub(crate) fn extensions(
         }
     });
 }
+
+/// Mica needs Windows 11 (build 22000 or later).
+pub(crate) fn supports_mica() -> bool {
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo {
+        size: std::mem::size_of::<OsVersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        csd: [0; 128],
+    };
+    // SAFETY: `info` is a valid, correctly sized OSVERSIONINFOW.
+    let ok = unsafe { RtlGetVersion(&mut info) } == 0;
+    ok && info.build >= 22000
+}

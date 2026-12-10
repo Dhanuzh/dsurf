@@ -35,7 +35,7 @@ const CMD_ICON = {
   unsplit: "square", toggle_compact: "sidebar-simple", toggle_sidebar_side: "arrows-left-right", toggle_pin: "push-pin",
   reset_pinned: "arrow-counter-clockwise", toggle_essential: "star", rename_tab: "pencil-simple", new_folder: "folder-simple",
   new_live_folder: "rss", refresh_feeds: "arrows-clockwise", new_workspace: "plus", next_workspace: "caret-right",
-  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad",
+  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad", open_calendar: "calendar-blank",
   open_library: "books", boost_site: "magic-wand", share: "export", profile_new: "user-circle", open_settings_shortcuts: "keyboard",
   open_settings_mods: "paint-brush", open_settings_extensions: "puzzle-piece", route_site: "arrow-square-out", unroute_site: "x-circle", close_unpinned: "broom", tidy_up: "broom", little_window: "app-window", little_expand: "corners-out", close_duplicates: "copy-simple",
   unload_workspace: "moon", unload_other_workspaces: "moon", zap: "cursor-click", show_history: "clock-counter-clockwise",
@@ -50,6 +50,7 @@ const QUICK = [
   ["Agent Center", "open_agents", "robot", ""],
   ["Tasks", "open_tasks", "check-square", ""],
   ["Notes", "open_notes", "notepad", "Ctrl+Alt+N"],
+  ["Calendar", "open_calendar", "calendar-blank", ""],
   ["Library: history, bookmarks, downloads", "open_library", "books", "Alt+Shift+L"],
 ];
 

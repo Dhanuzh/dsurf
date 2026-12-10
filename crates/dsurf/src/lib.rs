@@ -2287,6 +2287,57 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             && std::fs::read_dir(notes.join(".trash")).is_ok_and(|mut d| d.next().is_some())
     });
     cmd(serde_json::json!({"cmd": "page_tab_close", "page": "notes.html"}));
+    //  o2. Calendar: a subscribed ICS link (served here) shows its meetings,
+    //  with Join on one starting soon.
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Team\r\n\
+BEGIN:VEVENT\r\nUID:a\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Design review\r\n\
+DESCRIPTION:Join https://teams.microsoft.com/l/meetup-join/19%3atest\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:b\r\nDTSTART:{}\r\nDURATION:PT15M\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n",
+            browser::ics_utc(now + 300),
+            browser::ics_utc(now + 3600),
+            browser::ics_utc(now - 7 * 86_400 + 7200),
+        );
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("calendar server");
+        let port = server.local_addr().expect("port").port();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            for mut s in server.incoming().flatten().take(8) {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ics}",
+                    ics.len()
+                );
+            }
+        });
+        cmd(
+            serde_json::json!({"cmd": "calendar_add", "url": format!("http://127.0.0.1:{port}/team.ics")}),
+        );
+        cmd(serde_json::json!({"cmd": "open_calendar"}));
+        pump_until("calendar tab", 10, || {
+            with_engine(|e| browser::page_tab(e, window, "calendar.html")).is_some()
+        });
+        let ct = with_engine(|e| browser::page_tab(e, window, "calendar.html")).expect("tab");
+        pump_until("calendar agenda drawn", 20, || {
+            let s = eval_str(
+                ct,
+                "document.getElementById('cals').textContent + '|' + document.querySelector('.cal-day.today') ?.textContent + '|' + [...document.querySelectorAll('.ev button')].map(b => b.textContent).join()",
+            );
+            s.starts_with("Team")
+                && s.contains("Design review")
+                && s.contains("Standup")
+                && s.contains("Join")
+        });
+        cmd(serde_json::json!({"cmd": "page_tab_close", "page": "calendar.html"}));
+        eprintln!("dsurf selftest: calendar subscribed and shown");
+    }
     //  p. Focus round: a blocked site is paused.
     cmd(serde_json::json!({"cmd": "focus_start", "minutes": 5, "sites": ["b.test"]}));
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
@@ -3010,6 +3061,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         download_dir: Some(downloads_dir()),
         page_hook: Some(Arc::new(prefs::page_hook)),
     });
+    engine.set_glass(prefs::with(|p| p.glass));
     engine.set_event_sink(Box::new(|event| {
         browser::on_event(&event);
         PENDING_EVENTS.with(|q| q.borrow_mut().push(event));
@@ -3112,6 +3164,10 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     schedule_governor();
     control::start();
     default_browser::start_auto_update();
+    // Subscribed calendars: fetched soon after start, then every 15 minutes.
+    dsurf_engine_tauri::post_ui_delayed(8_000, || {
+        browser::on_op(agent_host::Op::CalendarRefresh);
+    });
     // Web Store extensions: first update check a few minutes in, then daily.
     dsurf_engine_tauri::post_ui_delayed(3 * 60 * 1000, || {
         browser::on_op(agent_host::Op::ExtCheck);

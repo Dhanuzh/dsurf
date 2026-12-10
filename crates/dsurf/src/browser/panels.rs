@@ -953,6 +953,9 @@ impl Browser {
                 self.windows.remove(&w);
             }
         }
+        if has("glass") {
+            engine.set_glass(p.glass);
+        }
         if has("bookmarks_bar") {
             self.topbar_sig.clear();
         }
