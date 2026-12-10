@@ -860,16 +860,26 @@ pub fn glance_script(trigger: &str) -> String {
 /// that the tab is on the store and installs the extension it names.
 const STORE_SCRIPT: &str = r#"(()=>{if(window.top!==window)return;
 const ID=/\/detail\/(?:[^/]+\/)?([a-p]{32})(?:[/?#]|$)/;
-const add=()=>{const b=document.getElementById('__dsurf_ext_add');if(b){b.textContent='Adding…';setTimeout(()=>{b.textContent='Add to dsurf';},5000);}window.open(location.href,'_dsurf_ext');};
-// The store's own "Add to Chrome" button installs into dsurf too.
-document.addEventListener('click',e=>{if(!ID.test(location.pathname))return;const t=e.target.closest&&e.target.closest('button,a,[role=button]');
-if(!t||t.id==='__dsurf_ext_add'||!/^\s*(add to chrome|add to browser)\s*$/i.test(t.textContent||''))return;e.preventDefault();e.stopImmediatePropagation();add();},true);
+let have=new Set(),busy=false;
+const cur=()=>{const m=location.pathname.match(ID);return m?m[1]:null;};
+const installed=()=>{const id=cur();return !!id&&have.has(id);};
+const label=()=>busy?(installed()?'Removing…':'Adding…'):(installed()?'✓ In dsurf · Remove':'Add to dsurf');
+const paint=()=>{const b=document.getElementById('__dsurf_ext_add');if(!b)return;const t=label();if(b.textContent!==t)b.textContent=t;b.style.background=installed()&&!busy?'#2b2b30':'#1f1f22';};
+const act=()=>{const rm=installed();busy=true;paint();setTimeout(()=>{busy=false;paint();},8000);window.open(location.href,rm?'_dsurf_extrm':'_dsurf_ext');};
+// dsurf tells the page which extensions are installed.
+window.__dsurfExtSet=(ids)=>{have=new Set(ids);busy=false;paint();};
+// The store's own "Add to Chrome" / "Remove from Chrome" buttons act on
+// dsurf too.
+document.addEventListener('click',e=>{if(!cur())return;const t=e.target.closest&&e.target.closest('button,a,[role=button]');
+if(!t||t.id==='__dsurf_ext_add')return;const s=(t.textContent||'').trim().toLowerCase();
+const want=installed()?/^remove from (chrome|browser)$/:/^add to (chrome|browser)$/;if(!want.test(s))return;
+e.preventDefault();e.stopImmediatePropagation();act();},true);
 const sync=()=>{if(!document.body)return;let b=document.getElementById('__dsurf_ext_add');
-if(!ID.test(location.pathname)){if(b)b.remove();return;}
-if(b)return;b=document.createElement('button');b.id='__dsurf_ext_add';b.type='button';b.textContent='Add to dsurf';
+if(!cur()){if(b)b.remove();return;}
+if(!b){b=document.createElement('button');b.id='__dsurf_ext_add';b.type='button';
 b.style.cssText='position:fixed;right:28px;bottom:28px;z-index:2147483647;padding:12px 22px;border-radius:999px;border:0;background:#1f1f22;color:#f4f4f6;font:600 14px system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.3);cursor:pointer';
-b.onclick=add;
-document.body.appendChild(b);};
+b.onclick=act;document.body.appendChild(b);}
+paint();};
 document.addEventListener('DOMContentLoaded',sync);setInterval(sync,700);})();"#;
 
 /// Early document script for a navigation (engine page hook): Glance with
@@ -940,12 +950,31 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("hard_reload", "Reload without cache", "Ctrl+Shift+R"),
     ("back", "Back", "Alt+Left"),
     ("forward", "Forward", "Alt+Right"),
-    ("toggle_compact", "Toggle compact mode", "Ctrl+Alt+C"),
+    ("toggle_compact", "Toggle compact mode", "Ctrl+S"),
+    (
+        "toggle_peek",
+        "Show the sidebar (compact mode)",
+        "Ctrl+Alt+S",
+    ),
     ("toggle_split", "Toggle split view", "Ctrl+Shift+S"),
-    ("split_layout_grid", "Split view grid", ""),
-    ("split_layout_vertical", "Split view vertical", ""),
-    ("split_layout_horizontal", "Split view horizontal", ""),
-    ("unsplit", "Close split view", ""),
+    ("split_layout_grid", "Split view grid", "Ctrl+Alt+G"),
+    ("split_layout_vertical", "Split view vertical", "Ctrl+Alt+V"),
+    (
+        "split_layout_horizontal",
+        "Split view horizontal",
+        "Ctrl+Alt+H",
+    ),
+    ("unsplit", "Close split view", "Ctrl+Alt+U"),
+    ("workspace_1", "Switch to space 1", "Alt+1"),
+    ("workspace_2", "Switch to space 2", "Alt+2"),
+    ("workspace_3", "Switch to space 3", "Alt+3"),
+    ("workspace_4", "Switch to space 4", "Alt+4"),
+    ("workspace_5", "Switch to space 5", "Alt+5"),
+    ("workspace_6", "Switch to space 6", "Alt+6"),
+    ("workspace_7", "Switch to space 7", "Alt+7"),
+    ("workspace_8", "Switch to space 8", "Alt+8"),
+    ("workspace_9", "Switch to space 9", "Alt+9"),
+    ("workspace_10", "Switch to space 10", "Alt+0"),
     ("next_workspace", "Next space", "Ctrl+Alt+Right"),
     ("prev_workspace", "Previous space", "Ctrl+Alt+Left"),
     ("find", "Find in page", "Ctrl+F"),
@@ -953,7 +982,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("zoom_out", "Zoom out", "Ctrl+-"),
     ("zoom_reset", "Reset zoom", "Ctrl+0"),
     ("devtools", "Developer tools", "F12"),
-    ("toggle_pin", "Pin / unpin tab", "Ctrl+D"),
+    ("toggle_pin", "Pin / unpin tab", "Ctrl+Shift+D"),
     ("toggle_agent", "Agent panel", "Ctrl+Shift+E"),
     ("copy_url", "Copy current URL", "Ctrl+Shift+C"),
     (
@@ -964,15 +993,17 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("rename_tab", "Rename tab", "F2"),
     ("show_history", "History", "Ctrl+H"),
     ("open_settings", "Settings", "Ctrl+,"),
-    ("open_library", "Library", "Ctrl+Shift+O"),
-    ("boost_site", "Boost this site", "Ctrl+Shift+B"),
+    ("open_library", "Library", "Alt+Shift+L"),
+    ("open_downloads", "Downloads", "Ctrl+J"),
+    ("glance_expand", "Open Glance as a tab", "Ctrl+O"),
+    ("boost_site", "Boost this site", "Ctrl+Alt+B"),
     ("toggle_sidebar_side", "Sidebar on the other side", ""),
-    ("close_unpinned", "Close all unpinned tabs", ""),
+    ("close_unpinned", "Close all unpinned tabs", "Ctrl+Shift+K"),
     ("reset_pinned", "Reset pinned tab", ""),
     ("share", "Share page", ""),
     ("open_work", "Work canvas", "Ctrl+Shift+J"),
-    ("new_private_window", "New private window", "Ctrl+Shift+N"),
-    ("little_window", "New little window", "Ctrl+Alt+N"),
+    ("new_private_window", "New private window", "Ctrl+Shift+P"),
+    ("little_window", "New little window", "Alt+L"),
     ("little_expand", "Little window ↔ main window", ""),
     (
         "tidy_up",
@@ -981,15 +1012,15 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ),
     ("close_duplicates", "Close duplicate tabs", ""),
     ("print", "Print…", "Ctrl+P"),
-    ("save_page", "Save page as…", "Ctrl+S"),
+    ("save_page", "Save page as…", ""),
     ("reader_view", "Reader view", "Ctrl+Alt+R"),
     ("open_hub", "Notes, tasks & focus", "Ctrl+Alt+N"),
     (
         "toggle_bookmarks_bar",
         "Show / hide the bookmarks bar",
-        "Ctrl+Shift+L",
+        "Ctrl+Shift+B",
     ),
-    ("bookmark_toggle", "Bookmark this page", "Ctrl+Shift+D"),
+    ("bookmark_toggle", "Bookmark this page", "Ctrl+D"),
     ("import_browser", "Import from another browser", ""),
 ];
 

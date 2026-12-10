@@ -137,10 +137,11 @@ struct Proof<'a> {
 /// Verify a CRX3 package the way Chrome does: every proof must verify and
 /// one must be made by the key the extension ID derives from. Returns the
 /// ID and the ZIP payload.
+/// A verified package: its ID, its public key (SPKI, DER) and the archive.
 pub(crate) fn verify_crx<'a>(
     bytes: &'a [u8],
     expected: Option<&str>,
-) -> Result<(String, &'a [u8]), String> {
+) -> Result<(String, &'a [u8], &'a [u8]), String> {
     if bytes.len() > MAX_CRX {
         return Err("The package is too large.".into());
     }
@@ -166,9 +167,13 @@ pub(crate) fn verify_crx<'a>(
     let bad = |_| "Malformed package header.".to_string();
     let (proofs, signed) = parse_header(header).map_err(bad)?;
     let crx_id = parse_signed_data(signed).map_err(bad)?;
-    if !proofs.iter().any(|p| Sha256::digest(p.key)[..16] == crx_id) {
+    let Some(own_key) = proofs
+        .iter()
+        .find(|p| Sha256::digest(p.key)[..16] == crx_id)
+        .map(|p| p.key)
+    else {
         return Err("No signature from the extension's own key.".into());
-    }
+    };
     let slen = u32::try_from(signed.len()).map_err(|_| "Malformed package header.")?;
     let mut msg = Vec::with_capacity(SIGNATURE_CONTEXT.len() + 4 + signed.len() + zip.len());
     msg.extend_from_slice(SIGNATURE_CONTEXT);
@@ -191,7 +196,7 @@ pub(crate) fn verify_crx<'a>(
     {
         return Err(format!("The package is extension {id}, not {want}."));
     }
-    Ok((id, zip))
+    Ok((id, own_key, zip))
 }
 
 type Field<'a> = (u64, Option<&'a [u8]>);
@@ -590,7 +595,7 @@ pub(crate) fn fetch_store(
     if bytes.is_empty() {
         return Err("The Chrome Web Store returned nothing for that ID.".into());
     }
-    let (id, zip) = verify_crx(&bytes, Some(id))?;
+    let (id, key, zip) = verify_crx(&bytes, Some(id))?;
     // A fresh folder per install keeps a running extension's files intact.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -603,7 +608,88 @@ pub(crate) fn fetch_store(
     }
     // Chrome drops the package's signature folder when it installs.
     let _ = std::fs::remove_dir_all(dir.join("_metadata"));
+    // The store's key in the manifest gives the unpacked copy the store's
+    // ID, the same for every version: updates keep the extension's data.
+    if let Err(e) = add_manifest_key(&dir, key) {
+        crate::log(&format!("dsurf: extension {id}: no fixed ID: {e}"));
+    }
     Ok((id, dir))
+}
+
+/// Write the package's public key into its `manifest.json` (`"key"`).
+fn add_manifest_key(dir: &Path, key: &[u8]) -> Result<(), String> {
+    use base64::Engine as _;
+    let path = dir.join("manifest.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut m: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let obj = m.as_object_mut().ok_or("manifest is not an object")?;
+    obj.insert(
+        "key".into(),
+        Value::String(base64::engine::general_purpose::STANDARD.encode(key)),
+    );
+    let out = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
+    std::fs::write(&path, out).map_err(|e| e.to_string())
+}
+
+/// The update service's latest version of store extension `id`, if newer
+/// than `have` (None: up to date).
+pub(crate) fn newer_version(
+    id: &str,
+    have: &str,
+    chromium: &str,
+) -> Result<Option<String>, String> {
+    let url = format!(
+        "https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion={chromium}&acceptformat=crx3&x=id%3D{id}%26v%3D{have}%26uc"
+    );
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into();
+    let body = agent
+        .get(&url)
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    Ok(update_version(&body).filter(|v| version_newer(v, have)))
+}
+
+/// `version="…"` of the `<updatecheck>` in an update service answer.
+fn update_version(xml: &str) -> Option<String> {
+    let at = xml.find("<updatecheck")?;
+    let tag = &xml[at..at + xml[at..].find('>')?];
+    if !tag.contains("status=\"ok\"") {
+        return None;
+    }
+    let v = tag.split("version=\"").nth(1)?.split('"').next()?;
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| v.to_owned())
+}
+
+/// Whether dotted version `a` is later than `b` ("1.10" > "1.9").
+pub(crate) fn version_newer(a: &str, b: &str) -> bool {
+    let parts = |s: &str| -> Vec<u64> { s.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    let (mut a, mut b) = (parts(a), parts(b));
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    a > b
+}
+
+/// The Web Store ID an installed store extension came from (its folder is
+/// `<root>/<store id>/<stamp>`; older installs had a path-based ID).
+pub(crate) fn store_id_of(e: &Installed) -> Option<String> {
+    if e.source != "store" {
+        return None;
+    }
+    Path::new(&e.dir)
+        .parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| is_id(n))
 }
 
 /// The extension ID in a package URL: the update service's `id=` (inside
@@ -645,6 +731,7 @@ pub(crate) enum ExtCall {
         key: String,
         dir: PathBuf,
         source: &'static str,
+        quiet: bool,
     },
     Enable {
         window: WindowId,
@@ -656,7 +743,21 @@ pub(crate) enum ExtCall {
         window: WindowId,
         key: String,
         id: String,
+        quiet: bool,
     },
+}
+
+/// How often installed Web Store extensions are checked for updates.
+const EXT_CHECK_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The WebView2 Chromium version, for the update service.
+fn chromium_version() -> String {
+    dsurf_engine_tauri::engine_version()
+        .rsplit(' ')
+        .next()
+        .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or("131.0.0.0")
+        .to_owned()
 }
 
 impl Browser {
@@ -772,12 +873,7 @@ impl Browser {
                         "Adding the extension from the Chrome Web Store…",
                     );
                     let root = self.ext_root(&key);
-                    let chromium = dsurf_engine_tauri::engine_version()
-                        .rsplit(' ')
-                        .next()
-                        .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
-                        .unwrap_or("131.0.0.0")
-                        .to_owned();
+                    let chromium = chromium_version();
                     let _ = std::thread::Builder::new()
                         .name("dsurf-extension".into())
                         .spawn(move || {
@@ -787,6 +883,7 @@ impl Browser {
                                 window,
                                 key,
                                 result,
+                                quiet: false,
                             });
                         });
                     self.refresh_settings(engine);
@@ -795,7 +892,7 @@ impl Browser {
                     // An unpacked extension folder.
                     let dir = PathBuf::from(text.trim().trim_matches('"'));
                     match read_manifest(&dir) {
-                        Ok(_) => self.ext_add(engine, window, key, dir, "folder"),
+                        Ok(_) => self.ext_add(engine, window, key, dir, "folder", false),
                         Err(e) => self.ext_fail(
                             engine,
                             window,
@@ -829,8 +926,15 @@ impl Browser {
                 let key = self.win_profile(window);
                 match self.ext_run(engine, window, json!({"op": "remove", "id": id})) {
                     Ok(call) => {
-                        self.ext_calls
-                            .insert(call, ExtCall::Remove { window, key, id });
+                        self.ext_calls.insert(
+                            call,
+                            ExtCall::Remove {
+                                window,
+                                key,
+                                id,
+                                quiet: false,
+                            },
+                        );
                     }
                     Err(e) => self.ext_fail(engine, window, &e),
                 }
@@ -899,8 +1003,11 @@ impl Browser {
         key: String,
         dir: PathBuf,
         source: &'static str,
+        quiet: bool,
     ) {
-        self.ext_busy = Some("Adding the extension…".into());
+        if !quiet {
+            self.ext_busy = Some("Adding the extension…".into());
+        }
         let path = dir.display().to_string();
         match self.ext_run(engine, window, json!({"op": "add", "path": path})) {
             Ok(call) => {
@@ -911,6 +1018,7 @@ impl Browser {
                         key,
                         dir,
                         source,
+                        quiet,
                     },
                 );
                 self.refresh_settings(engine);
@@ -919,9 +1027,68 @@ impl Browser {
                 if source == "store" {
                     let _ = std::fs::remove_dir_all(&dir);
                 }
-                self.ext_fail(engine, window, &e);
+                if quiet {
+                    crate::log(&format!("dsurf: extension update not applied: {e}"));
+                } else {
+                    self.ext_fail(engine, window, &e);
+                }
             }
         }
+    }
+
+    /// Look for newer Web Store versions of the extensions in every open
+    /// window's profile, on a worker thread; newer ones are downloaded,
+    /// checked and swapped in quietly. Runs again in a day.
+    pub(super) fn ext_check_updates(&mut self) {
+        dsurf_engine_tauri::post_ui_delayed(EXT_CHECK_EVERY_MS, || {
+            crate::browser::on_op(Op::ExtCheck);
+        });
+        if !cfg!(windows) {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut jobs = Vec::new();
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window in windows {
+            if self.private_windows.contains(&window) {
+                continue;
+            }
+            let key = self.win_profile(window);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let root = self.ext_root(&key);
+            for e in self.ext_load(&key) {
+                if let Some(sid) = store_id_of(&e) {
+                    jobs.push((window, key.clone(), sid, e.version, root.clone()));
+                }
+            }
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let chromium = chromium_version();
+        let _ = std::thread::Builder::new()
+            .name("dsurf-extension-updates".into())
+            .spawn(move || {
+                for (window, key, sid, have, root) in jobs {
+                    match newer_version(&sid, &have, &chromium) {
+                        Ok(Some(v)) => {
+                            crate::log(&format!("dsurf: extension {sid}: {have} -> {v}"));
+                            let result = fetch_store(&sid, &root, &chromium)
+                                .map(|(_, dir)| dir.display().to_string());
+                            crate::agent_host::post(Op::ExtPackage {
+                                window,
+                                key,
+                                result,
+                                quiet: true,
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(e) => crate::log(&format!("dsurf: extension {sid}: update check: {e}")),
+                    }
+                }
+            });
     }
 
     /// A page (the Chrome Web Store's "Add to Chrome") tried to download
@@ -972,6 +1139,64 @@ impl Browser {
         }
     }
 
+    /// Tell Chrome Web Store pages in `window` which extensions are
+    /// installed (their button turns into "Remove from dsurf").
+    pub(super) fn ext_push_store(&mut self, engine: &mut WebEngine, window: WindowId) {
+        let ids: Vec<String> = self
+            .ext_list(window)
+            .iter()
+            .filter_map(|e| store_id_of(e).or_else(|| is_id(&e.id).then(|| e.id.clone())))
+            .collect();
+        let js = format!(
+            "window.__dsurfExtSet && window.__dsurfExtSet({})",
+            Value::from(ids)
+        );
+        let tabs = self
+            .windows
+            .get(&window)
+            .map(dsurf_tabs::model::Model::all_tabs)
+            .unwrap_or_default();
+        for t in tabs {
+            let on_store = engine.tab_state(t).is_ok_and(|s| {
+                s.current()
+                    .url
+                    .starts_with("https://chromewebstore.google.com/")
+            });
+            if on_store {
+                let _ = engine.devtools_call(t, "Runtime.evaluate", json!({ "expression": js }));
+            }
+        }
+    }
+
+    /// "Remove from dsurf" on a Chrome Web Store page (same checks as Add).
+    pub(super) fn on_store_remove(&mut self, engine: &mut WebEngine, tab: TabId, payload: &str) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        let page = engine
+            .tab_state(tab)
+            .ok()
+            .map(|s| s.current().url.clone())
+            .unwrap_or_default();
+        let on_store = |u: &str| u.starts_with("https://chromewebstore.google.com/");
+        if !on_store(&page) || !on_store(payload) {
+            return;
+        }
+        let Some(sid) = store_id(payload) else { return };
+        let found = self
+            .ext_list(window)
+            .into_iter()
+            .find(|e| e.id == sid || store_id_of(e).as_deref() == Some(sid.as_str()));
+        if let Some(e) = found {
+            self.run(
+                engine,
+                window,
+                "ext_remove",
+                &json!({"cmd": "ext_remove", "id": e.id}),
+            );
+        }
+    }
+
     /// A store package finished downloading (worker thread).
     pub(super) fn on_ext_package(
         &mut self,
@@ -979,9 +1204,11 @@ impl Browser {
         window: WindowId,
         key: String,
         result: Result<String, String>,
+        quiet: bool,
     ) {
         match result {
-            Ok(dir) => self.ext_add(engine, window, key, PathBuf::from(dir), "store"),
+            Ok(dir) => self.ext_add(engine, window, key, PathBuf::from(dir), "store", quiet),
+            Err(e) if quiet => crate::log(&format!("dsurf: extension update: {e}")),
             Err(e) => self.ext_fail(engine, window, &e),
         }
     }
@@ -1003,6 +1230,7 @@ impl Browser {
                 key,
                 dir,
                 source,
+                quiet,
             } => match result {
                 Ok(info) => {
                     let m = read_manifest(&dir).unwrap_or_default();
@@ -1022,7 +1250,7 @@ impl Browser {
                         }
                     }
                     list.push(Installed {
-                        id,
+                        id: id.clone(),
                         name: name.clone(),
                         version: m["version"].as_str().unwrap_or("").to_owned(),
                         description: m["description"].as_str().unwrap_or("").to_owned(),
@@ -1032,19 +1260,52 @@ impl Browser {
                         icon: m["icon"].as_str().unwrap_or("").to_owned(),
                         source: source.into(),
                     });
+                    // An older copy of the same store extension under a
+                    // path-based ID (installed before IDs were fixed):
+                    // retire it.
+                    let sid = list.last().and_then(store_id_of);
+                    let old: Vec<String> = list
+                        .iter()
+                        .filter(|e| e.id != id && sid.is_some() && store_id_of(e) == sid)
+                        .map(|e| e.id.clone())
+                        .collect();
                     self.ext_save(&key, &list);
-                    self.toast(
-                        engine,
-                        window,
-                        &format!("Added {name}. Reload open pages to use it there."),
-                    );
+                    for old_id in old {
+                        if let Ok(call) =
+                            self.ext_run(engine, window, json!({"op": "remove", "id": old_id}))
+                        {
+                            self.ext_calls.insert(
+                                call,
+                                ExtCall::Remove {
+                                    window,
+                                    key: key.clone(),
+                                    id: old_id,
+                                    quiet: true,
+                                },
+                            );
+                        }
+                    }
+                    if quiet {
+                        crate::log(&format!("dsurf: updated extension {name}"));
+                    } else {
+                        self.toast(
+                            engine,
+                            window,
+                            &format!("Added {name}. Reload open pages to use it there."),
+                        );
+                    }
                     self.dirty.insert(window);
+                    self.ext_push_store(engine, window);
                 }
                 Err(e) => {
                     if source == "store" {
                         let _ = std::fs::remove_dir_all(&dir);
                     }
-                    self.toast(engine, window, &format!("Could not add the extension: {e}"));
+                    if quiet {
+                        crate::log(&format!("dsurf: extension update failed: {e}"));
+                    } else {
+                        self.toast(engine, window, &format!("Could not add the extension: {e}"));
+                    }
                 }
             },
             ExtCall::Enable {
@@ -1067,7 +1328,12 @@ impl Browser {
                     &format!("Could not change the extension: {e}"),
                 ),
             },
-            ExtCall::Remove { window, key, id } => {
+            ExtCall::Remove {
+                window,
+                key,
+                id,
+                quiet,
+            } => {
                 // Gone from WebView2 already, or removed now: drop it either way.
                 let missing = result
                     .as_ref()
@@ -1080,10 +1346,13 @@ impl Browser {
                         if gone.source == "store" {
                             let _ = std::fs::remove_dir_all(&gone.dir);
                         }
-                        self.toast(engine, window, &format!("Removed {}", gone.name));
+                        if !quiet {
+                            self.toast(engine, window, &format!("Removed {}", gone.name));
+                        }
                     }
                     self.ext_save(&key, &list);
                     self.dirty.insert(window);
+                    self.ext_push_store(engine, window);
                 } else if let Err(e) = result {
                     self.toast(
                         engine,
@@ -1124,6 +1393,18 @@ mod tests {
             None
         );
         assert_eq!(store_id("not an id"), None);
+    }
+
+    #[test]
+    fn update_answers() {
+        let ok = r#"<?xml version="1.0"?><gupdate><app appid="x" status="ok"><updatecheck codebase="https://x/y.crx" status="ok" version="2.4.3"/></app></gupdate>"#;
+        assert_eq!(update_version(ok).as_deref(), Some("2.4.3"));
+        let none = r#"<gupdate><app status="ok"><updatecheck status="noupdate"/></app></gupdate>"#;
+        assert_eq!(update_version(none), None);
+        assert!(version_newer("1.10", "1.9"));
+        assert!(version_newer("2.0.1", "2.0"));
+        assert!(!version_newer("2.0", "2.0.0"));
+        assert!(!version_newer("1.2", "1.10"));
     }
 
     #[test]
@@ -1244,6 +1525,28 @@ mod tests {
         assert_eq!(id, "eimadpbcbfnmbkopoojfekhnkhdbieeh");
         let m = read_manifest(&dir).expect("manifest");
         assert!(m["name"].as_str().is_some_and(|n| !n.is_empty()), "{m}");
+        // The store's key went into the manifest (fixed ID).
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert!(
+            raw["key"].as_str().is_some_and(|k| k.len() > 100),
+            "key added"
+        );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The update service reports a newer version than an old one, and
+    /// none newer than a huge one. `cargo test -- --ignored update_live`
+    #[test]
+    #[ignore = "network"]
+    fn update_live() {
+        let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+        let newer = newer_version(id, "0.0.1", "131.0.0.0").expect("check");
+        assert!(newer.is_some(), "a newer version than 0.0.1");
+        assert_eq!(
+            newer_version(id, "9999.0", "131.0.0.0").expect("check"),
+            None
+        );
     }
 }

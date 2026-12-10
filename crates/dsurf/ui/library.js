@@ -238,8 +238,8 @@ function boostsView() {
   const out = [];
   const head = el("div", "lib-head");
   head.append(el("h1", "", "Boosts"));
-  out.push(head, el("p", "muted", "Boosts restyle a website just for you: colours, dark mode, fonts, text size and your own CSS. Open a site and press Ctrl+Shift+B."));
-  if (!L.boosts.length) { out.push(emptyState("magic-wand", "No boosts yet", "A boost restyles a site the way you like: colours, fonts, hidden clutter. Open a site and press Ctrl+Shift+B.")); return out; }
+  out.push(head, el("p", "muted", "Boosts restyle a website just for you: colours, dark mode, fonts, text size and your own CSS. Open a site and press Ctrl+Alt+B."));
+  if (!L.boosts.length) { out.push(emptyState("magic-wand", "No boosts yet", "A boost restyles a site the way you like: colours, fonts, hidden clutter. Open a site and press Ctrl+Alt+B.")); return out; }
   const g = el("div", "boost-cards");
   for (const b of L.boosts) {
     const c = el("div", "bcard");
@@ -291,7 +291,7 @@ function bookmarksView() {
   const out = [head];
   const roots = L.bookmarks || [];
   if (!roots.length) {
-    out.push(emptyState("star", "No bookmarks yet", "Press Ctrl+Shift+D or the star in the address bar, or bring them over from another browser.",
+    out.push(emptyState("star", "No bookmarks yet", "Press Ctrl+D or the star in the address bar, or bring them over from another browser.",
       ["Import from another browser", () => api("open_settings", { pane: "import" }), "tray-arrow-down"]));
     return out;
   }
@@ -362,6 +362,8 @@ window.dsurf = {
   library(data) { L = data; render(); },
   // Live download progress while the page is open.
   downloads(list) { if (!L) return; L.downloads = list; if (tab === "downloads") render(); },
+  // Ctrl+J: open at a section (history, bookmarks, downloads…).
+  section(id) { if (tab === id) return; tab = id; if (L) render(true); },
   toast(t) {
     $("toast").replaceChildren(dsurfIcons.ic("check-circle", "sm"), el("span", "", t));
     $("toast").hidden = false;

@@ -313,6 +313,7 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 #toast span { flex: 1; }
 #toast .toast-act { border: 0; border-radius: 8px; padding: 4px 9px; font: inherit; font-weight: 600; cursor: pointer;
   background: var(--accent); color: var(--on-accent); white-space: nowrap; }
+#toast .toast-act.alt { background: transparent; color: inherit; box-shadow: inset 0 0 0 1px var(--line, rgba(128,128,128,.35)); }
 #toast.out { animation: toast-out var(--d2) var(--ease-in) both; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(8px) scale(.98); } }

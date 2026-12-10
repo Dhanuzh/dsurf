@@ -1095,7 +1095,15 @@ impl WebEngine {
                 let engine = WebEngine {
                     shared: shared.clone(),
                 };
-                engine.focus_content(window);
+                if engine.focus_content(window, false) {
+                    // Windows hands focus back to the frame while it
+                    // activates, so the first key (F5, Ctrl+R…) went
+                    // nowhere: settle it on the page once more.
+                    let shared = shared.clone();
+                    post_ui_delayed(150, move || {
+                        WebEngine { shared }.focus_content(window, true);
+                    });
+                }
             }
             tauri::WindowEvent::Destroyed => {
                 let shared = shared.clone();
@@ -1118,36 +1126,53 @@ impl WebEngine {
     }
 
     /// Focus the command bar if open, else the active page, else the sidebar.
-    fn focus_content(&self, window: WindowId) {
+    /// Put keyboard focus on what the window shows. `again`: the follow-up
+    /// after activation. Returns whether focus was placed.
+    fn focus_content(&self, window: WindowId, again: bool) -> bool {
         static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-        {
+        if again {
+            // Only while the window is in front and its frame, not one of
+            // its views, still holds the keyboard.
+            let Some(native) = self.native(window) else {
+                return false;
+            };
+            if !native.is_focused().unwrap_or(false) {
+                return false;
+            }
+            #[cfg(windows)]
+            if !native.hwnd().is_ok_and(win::frame_has_focus) {
+                return false;
+            }
+        } else {
             // Focusing a view inside the window reports window focus again.
             let mut last = lock(&LAST);
             if last.is_some_and(|t| t.elapsed().as_millis() < 400) {
-                return;
+                return false;
             }
             *last = Some(std::time::Instant::now());
         }
         let (label, float) = {
             let st = self.shared.state();
             let Some(w) = st.windows.get(&window) else {
-                return;
+                return false;
             };
             (w.label.clone(), w.float_visible)
         };
         if float && let Some(v) = self.view(&format!("{label}-float")) {
             let _ = v.set_focus();
-            return;
+            return true;
         }
         if let Some(t) = self.panes(window).first()
             && let Some(v) = self.tab_view(*t)
         {
             let _ = v.set_focus();
-            return;
+            return true;
         }
         if let Some(v) = self.view(&format!("{label}-ui")) {
             let _ = v.set_focus();
+            return true;
         }
+        false
     }
 
     /// Create the web view of `tab` at `history[index]`.
@@ -2020,6 +2045,14 @@ impl WebEngine {
 
     pub fn is_audio_muted(&self, tab: TabId) -> bool {
         self.shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
+    }
+
+    /// Answer a `DownloadCheck`: keep (save) the program file or drop it.
+    pub fn answer_download_check(&self, id: u64, keep: bool) {
+        #[cfg(windows)]
+        win::answer_save_check(id, keep);
+        #[cfg(not(windows))]
+        let _ = (id, keep);
     }
 
     pub fn cancel_download(&self, id: u32) {

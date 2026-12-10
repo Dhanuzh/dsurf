@@ -380,7 +380,7 @@ function render() {
   $("share-btn").hidden = !web;
   setIcon($("bookmark"), nav && nav.bookmarked ? "star-fill" : "star", "sm");
   $("bookmark").classList.toggle("on", !!(nav && nav.bookmarked));
-  $("bookmark").title = nav && nav.bookmarked ? "Remove bookmark (Ctrl+Shift+D)" : "Bookmark this page (Ctrl+Shift+D)";
+  $("bookmark").title = nav && nav.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
   $("split").classList.toggle("on", S.split.length > 0);
   $("compact").classList.toggle("on", !!S.compact);
 
@@ -922,10 +922,10 @@ function tabMenu(tab, section, x, y) {
     { disabled: section !== "essential" && essCount >= 12 }]);
   items.push("-");
   items.push(["Change label…", () => renameTab(tab), "pencil-simple", { kbd: "F2" }]);
-  if (section !== "essential") items.push([section === "pinned" ? "Unpin tab" : "Pin tab", () => api("toggle_pin", { tab: tab.id }), section === "pinned" ? "push-pin-slash" : "push-pin", { kbd: "Ctrl+D" }]);
+  if (section !== "essential") items.push([section === "pinned" ? "Unpin tab" : "Pin tab", () => api("toggle_pin", { tab: tab.id }), section === "pinned" ? "push-pin-slash" : "push-pin", { kbd: "Ctrl+Shift+D" }]);
   if (tab.pinned_url && tab.pinned_url !== tab.url) items.push(["Reset to pinned page", () => api("reset_pinned", { tab: tab.id }), "arrow-counter-clockwise"]);
   items.push("-");
-  items.push(["Bookmark tab", () => api("bookmark_toggle", { tab: tab.id }), "star", { kbd: tab.id === S.active ? "Ctrl+Shift+D" : "" }]);
+  items.push(["Bookmark tab", () => api("bookmark_toggle", { tab: tab.id }), "star", { kbd: tab.id === S.active ? "Ctrl+D" : "" }]);
   const move = [];
   if (others.length) { move.push({ head: "Space" }); for (const w of others) move.push([w.name, () => api("move_to_workspace", { tab: tab.id, workspace: w.id }), null, { glyph: w.icon }]); }
   const folders = ws.folders || [];
@@ -973,19 +973,19 @@ function appMenu(anchor) {
   showMenu([
     ["New tab", () => api("new_tab"), "plus", { kbd: "Ctrl+T" }],
     ["New window", () => api("new_window"), "app-window", { kbd: "Ctrl+N" }],
-    ["New private window", () => api("new_private_window"), "eye-slash", { kbd: "Ctrl+Shift+N" }],
+    ["New private window", () => api("new_private_window"), "eye-slash", { kbd: "Ctrl+Shift+P" }],
     ["New space", () => ask("Space name", "Space", "new_workspace"), "squares-four"],
     "-",
     ["History", null, "clock-counter-clockwise", { sub: [
       ["Show history", () => api("show_history"), "clock-counter-clockwise", { kbd: "Ctrl+H" }],
-      ["Library", () => api("open_library"), "books", { kbd: "Ctrl+Shift+O" }],
+      ["Library", () => api("open_library"), "books", { kbd: "Alt+Shift+L" }],
       ["Reopen closed tab", () => api("reopen_closed_tab"), "arrow-counter-clockwise", { kbd: "Ctrl+Shift+T", disabled: !(S && S.closed) }],
       "-",
       ["Clear browsing history…", () => api("open_settings", { pane: "privacy" }), "broom"],
     ] }],
     ["Bookmarks", null, "bookmarks-simple", { sub: [
-      ["Bookmark this page", () => api("bookmark_toggle"), "star", { kbd: "Ctrl+Shift+D" }],
-      ["Show bookmarks bar", () => api("toggle_bookmarks_bar"), "bookmark-simple", { check: P.bookmarks_bar !== false, kbd: "Ctrl+Shift+L" }],
+      ["Bookmark this page", () => api("bookmark_toggle"), "star", { kbd: "Ctrl+D" }],
+      ["Show bookmarks bar", () => api("toggle_bookmarks_bar"), "bookmark-simple", { check: P.bookmarks_bar !== false, kbd: "Ctrl+Shift+B" }],
       ["All bookmarks", () => api("bookmark_folder", { id: 0 }), "magnifying-glass"],
       ["Manage bookmarks", () => api("open_library"), "books"],
       "-",
@@ -1003,7 +1003,7 @@ function appMenu(anchor) {
     ["Find in page…", () => api("find"), "magnifying-glass", { kbd: "Ctrl+F" }],
     ["Reader view", () => api("reader_view"), "book-open", { kbd: "Ctrl+Alt+R" }],
     ["Print…", () => api("print"), "printer", { kbd: "Ctrl+P" }],
-    ["Save page as…", () => api("save_page"), "download-simple", { kbd: "Ctrl+S" }],
+    ["Save page as…", () => api("save_page"), "download-simple"],
     ["Save screenshot", () => api("screenshot"), "camera"],
     ["Share page…", () => api("share"), "export"],
     { zoom: true },
@@ -1012,7 +1012,7 @@ function appMenu(anchor) {
     ["Extensions", () => api("open_settings", { pane: "extensions" }), "puzzle-piece"],
     ["Settings", () => api("open_settings"), "gear-six", { kbd: "Ctrl+," }],
     ["More tools", null, "wrench", { sub: [
-      ["Boost this site", () => api("boost_site"), "magic-wand", { kbd: "Ctrl+Shift+B" }],
+      ["Boost this site", () => api("boost_site"), "magic-wand", { kbd: "Ctrl+Alt+B" }],
       ["Mods", () => api("open_settings_mods"), "paint-brush"],
       ["Keyboard shortcuts", () => api("open_settings_shortcuts"), "keyboard"],
       ["Space theme…", () => openThemePicker(), "palette"],
@@ -1477,9 +1477,11 @@ window.dsurf = {
   toast(msg, action) {
     const t = $("toast");
     t.replaceChildren(icon(action ? "info" : /remov|forgot|clear|cancel/i.test(msg) ? "info" : "check-circle", "sm"), el("span", "", msg));
-    if (action && action.cmd) {
-      const b = el("button", "toast-act", action.label || "Open");
-      b.onclick = () => { api(action.cmd); t.hidden = true; };
+    // One or two buttons; `args` go with the command.
+    for (const a of [action, action && action.alt]) {
+      if (!a || !a.cmd) continue;
+      const b = el("button", "toast-act" + (a === action ? "" : " alt"), a.label || "Open");
+      b.onclick = () => { api(a.cmd, a.args || {}); t.hidden = true; clearTimeout(toastTimer); };
       t.append(b);
     }
     t.classList.remove("out");
@@ -1491,7 +1493,7 @@ window.dsurf = {
     toastTimer = setTimeout(() => {
       t.classList.add("out");
       toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove("out"); }, 200);
-    }, action ? 9000 : 2600);
+    }, action ? action.stay || 9000 : 2600);
   },
   find() {
     $("find-bar").hidden = false;

@@ -241,6 +241,16 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    /// A program file (.exe, .msi…) is about to be saved: the browser must
+    /// answer with `answer_download_check(id, keep)`.
+    DownloadCheck {
+        tab: TabId,
+        id: u64,
+        /// Where it will be saved.
+        path: String,
+        /// The page that started it.
+        origin: String,
+    },
     /// Download progress. `tab` is the tab that started it, if known.
     DownloadUpdated {
         tab: Option<TabId>,

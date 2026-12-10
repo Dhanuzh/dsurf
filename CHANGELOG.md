@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.6 (2026-12-10)
+
+### New
+- **Extensions update themselves.** Once a day dsurf asks the Chrome Web Store for newer versions of the extensions you added from it and installs them quietly. Store extensions now keep their store ID, so their settings carry over when they update.
+- **The store page knows what you have.** On an extension you added, the button reads "✓ In dsurf · Remove", and Google's "Remove from Chrome" removes it from dsurf.
+- **Programs from new sites ask first.** A .exe, .msi or script from a site you have not used before waits for **Keep** or **Delete** (deleted after a minute with no answer). Sites you use save programs straight away.
+- **Your tabs survive a crash.** If dsurf is closed by a crash, Task Manager or a power cut, its tabs come back next time, whatever the startup setting. Sessions are written safely, and dsurf falls back to the last good copy if one is damaged. Windows can reopen dsurf after an update restart.
+
+### Changed
+- **Zen's keymap.** Ctrl+S compact mode, Ctrl+Alt+S shows the sidebar, Alt+1…Alt+0 go to space 1…10, Ctrl+Alt+G/V/H/U split grid/vertical/horizontal/unsplit, Ctrl+Shift+K closes unpinned tabs, Ctrl+Shift+D pins, Ctrl+D bookmarks, Ctrl+O turns Glance into a tab, Alt+L little window, Alt+Shift+L Library. From Firefox: Ctrl+J downloads, Ctrl+Shift+P private window, Ctrl+Shift+B bookmarks bar. Boost moved to Ctrl+Alt+B; Save page has no key now. Shortcuts you changed yourself stay.
+- Finished downloads leave the sidebar after a minute (the Library keeps them).
+
+### Fixed
+- The first key pressed after switching to dsurf (F5, Ctrl+R, Ctrl+Shift+R, any shortcut) was lost: the page gets the keyboard back once the window is in front.
+- Program downloads (.exe, .msi…) no longer get cancelled. Chromium held them for a "Keep" choice dsurf never showed; the click is the choice now, and SmartScreen still checks the file.
+
 ## 0.0.5 (2026-12-10)
 
 ### Fixed

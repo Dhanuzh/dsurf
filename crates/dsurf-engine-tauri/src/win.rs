@@ -16,7 +16,8 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
     DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SaveFileSecurityCheckStartingEventHandler, SourceChangedEventHandler,
     WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::HWND;
@@ -84,6 +85,12 @@ fn key_press(vk: u32) -> KeyPress {
         alt: down(VK_MENU.0),
         meta: down(VK_LWIN.0),
     }
+}
+
+/// Whether the window frame itself has the keyboard focus (no view does).
+pub(crate) fn frame_has_focus(hwnd: HWND) -> bool {
+    let focus = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    focus == hwnd
 }
 
 /// Browser shortcuts pressed in a view of `window`.
@@ -439,6 +446,45 @@ pub(crate) fn attach_tab(
             }
         }
 
+        // Downloads of program files (.exe, .msi…): Chromium holds them for
+        // a "Keep / Delete" choice in its download bubble, which dsurf does
+        // not show, so they ended up cancelled. The click that started the
+        // download is the choice; SmartScreen still checks the file.
+        // Program files go to dsurf first (it may ask the user to keep
+        // them); the save waits on a deferral until it answers.
+        if let Ok(c26) = core.cast::<ICoreWebView2_26>() {
+            let s = shared.clone();
+            let h = SaveFileSecurityCheckStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let ext = string(|p| unsafe { args.FileExtension(p) });
+                if !is_program_file(&ext) || !s.is_current(tab, generation) {
+                    unsafe { args.SetSuppressDefaultPolicy(true)? };
+                    return Ok(());
+                }
+                let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
+                    unsafe { args.SetSuppressDefaultPolicy(true)? };
+                    return Ok(());
+                };
+                let id = SAVE_CHECKS.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.0 += 1;
+                    let id = c.0;
+                    c.1.push((id, args.clone(), deferral));
+                    id
+                });
+                s.emit(EngineEvent::DownloadCheck {
+                    tab,
+                    id,
+                    path: string(|p| unsafe { args.FilePath(p) }),
+                    origin: string(|p| unsafe { args.DocumentOriginUri(p) }),
+                });
+                Ok(())
+            }));
+            unsafe {
+                let _ = c26.add_SaveFileSecurityCheckStarting(&h, &mut token);
+            }
+        }
+
         // Renderer crash.
         let s = shared.clone();
         let h = ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -728,6 +774,69 @@ thread_local! {
 }
 
 /// Cancel the running download of `url`.
+type SaveCheck = (
+    u64,
+    ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
+    ICoreWebView2Deferral,
+);
+
+thread_local! {
+    /// Program-file saves waiting for the browser's keep / delete answer.
+    static SAVE_CHECKS: RefCell<(u64, Vec<SaveCheck>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// File types that can run code when opened.
+fn is_program_file(ext: &str) -> bool {
+    const PROGRAMS: &[&str] = &[
+        "exe",
+        "msi",
+        "msix",
+        "msixbundle",
+        "appx",
+        "appxbundle",
+        "bat",
+        "cmd",
+        "com",
+        "scr",
+        "ps1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "hta",
+        "jar",
+        "lnk",
+        "reg",
+        "cpl",
+        "pif",
+        "application",
+        "msp",
+        "dll",
+    ];
+    let e = ext.trim_start_matches('.').to_ascii_lowercase();
+    PROGRAMS.contains(&e.as_str())
+}
+
+/// The browser's answer to a `DownloadCheck`: save the file, or not.
+pub(crate) fn answer_save_check(id: u64, keep: bool) {
+    let found = SAVE_CHECKS.with(|c| {
+        let mut c = c.borrow_mut();
+        let i = c.1.iter().position(|(i, _, _)| *i == id)?;
+        Some(c.1.remove(i))
+    });
+    if let Some((_, args, deferral)) = found {
+        unsafe {
+            if keep {
+                let _ = args.SetSuppressDefaultPolicy(true);
+            } else {
+                let _ = args.SetCancelSave(true);
+            }
+            let _ = deferral.Complete();
+        }
+    }
+}
+
 pub(crate) fn cancel_download(url: &str) {
     let op = DOWNLOADS.with(|d| {
         let mut d = d.borrow_mut();

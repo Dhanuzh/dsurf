@@ -129,17 +129,25 @@ dsurf downloads the package from Google, checks its CRX3 signature against the I
 
 ## Keyboard shortcuts
 
+dsurf uses [Zen Browser](https://zen-browser.app)'s keymap, with Firefox's defaults where Zen keeps them.
+
 | Action | Keys | | Action | Keys |
 |---|---|---|---|---|
 | Address / search | `Ctrl+L` | | Command bar | `Ctrl+K` |
 | New tab (Start page) | `Ctrl+T` | | Reopen closed tab | `Ctrl+Shift+T` |
-| Split view | `Ctrl+Shift+S` | | Compact mode | `Ctrl+Alt+C` |
+| Compact mode | `Ctrl+S` | | Show sidebar (compact) | `Ctrl+Alt+S` |
+| Space 1 … 10 | `Alt+1` … `Alt+0` | | Next / previous space | `Ctrl+Alt+→ / ←` |
+| Split: grid / vertical / horizontal | `Ctrl+Alt+G / V / H` | | Unsplit | `Ctrl+Alt+U` |
+| Split view on / off | `Ctrl+Shift+S` | | Close unpinned tabs | `Ctrl+Shift+K` |
+| Pin / unpin tab | `Ctrl+Shift+D` | | Bookmark page | `Ctrl+D` |
+| Copy URL | `Ctrl+Shift+C` | | Copy URL as Markdown | `Ctrl+Alt+Shift+C` |
+| Glance to a full tab | `Ctrl+O` | | Little window | `Alt+L` |
+| Library | `Alt+Shift+L` | | Downloads | `Ctrl+J` |
+| New window | `Ctrl+N`, `Ctrl+Shift+N` | | Private window | `Ctrl+Shift+P` |
+| Bookmarks bar | `Ctrl+Shift+B` | | Boost this site | `Ctrl+Alt+B` |
 | Agent panel | `Ctrl+Shift+E` | | Work canvas | `Ctrl+Shift+J` |
-| Notes, tasks & focus | `Ctrl+Alt+N` | | Library | `Ctrl+Shift+O` |
-| Bookmark page | `Ctrl+Shift+D` | | Bookmarks bar | `Ctrl+Shift+L` |
-| Boost this site | `Ctrl+Shift+B` | | Reader view | `Ctrl+Alt+R` |
-| Private window | `Ctrl+Shift+N` | | Settings | `Ctrl+,` |
-| Next / previous space | `Ctrl+Alt+→ / ←` | | Desktop launcher | `Ctrl+Shift+Space` |
+| Notes, tasks & focus | `Ctrl+Alt+N` | | Reader view | `Ctrl+Alt+R` |
+| Developer tools | `F12`, `Ctrl+Shift+I` | | Settings | `Ctrl+,` |
 
 Every shortcut can be changed in **Settings › Keyboard Shortcuts**.
 

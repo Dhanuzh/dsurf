@@ -4,7 +4,7 @@
 
 /// Hosts served locally.
 pub const TEST_HOSTS: &[&str] = &[
-    "a.test", "b.test", "c.test", "d.test", "ads.test", "cdn.test",
+    "a.test", "b.test", "c.test", "d.test", "ads.test", "cdn.test", "dl.test",
 ];
 
 /// Whether `url` is on a test host.
@@ -31,6 +31,12 @@ pub fn respond(url: &str) -> TestResponse {
             body: b"hello from dsurf".to_vec(),
             mime: "application/octet-stream",
             disposition: Some("attachment; filename=\"dsurf test.txt\""),
+        }
+    } else if url.ends_with("/tool.exe") {
+        TestResponse {
+            body: b"MZ not really a program".to_vec(),
+            mime: "application/octet-stream",
+            disposition: Some("attachment; filename=\"dsurf tool.exe\""),
         }
     } else if url.ends_with(".pdf") {
         TestResponse {

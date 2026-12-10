@@ -345,7 +345,7 @@ const BUILD = {
         seg("new_tab_button", "New tab button", "", [["list", "After the tabs"], ["top", "Above the tabs"], ["hidden", "Hidden"]]),
         toggle("domain_only", "Show only the domain in the address pill", "Off shows the full address."),
         toggle("start_page", "New tab opens the Start page", "The sky, the time and the day's figures (or a dashboard of tasks, notes and recent sites: customize it on the page). Typing hands off to the command bar. Off: a new tab opens the command bar over the current page."),
-        toggle("bookmarks_bar", "Show the bookmarks bar", "A thin strip above the page that opens on hover: your bookmarks and the window buttons (Ctrl+Shift+L)."),
+        toggle("bookmarks_bar", "Show the bookmarks bar", "A thin strip above the page that opens on hover: your bookmarks and the window buttons (Ctrl+Shift+B)."),
       ),
       h2("Compact mode"),
       group(
@@ -354,7 +354,7 @@ const BUILD = {
           i.type = "checkbox";
           i.checked = !!(S && S.compact);
           i.onchange = () => apiRefresh("toggle_compact");
-          return row("Compact mode", "Hide the sidebar; it slides in when the pointer touches the window edge. Ctrl+Alt+C.", i);
+          return row("Compact mode", "Hide the sidebar; it slides in when the pointer touches the window edge. Ctrl+S; Ctrl+Alt+S shows it.", i);
         })(),
         toggle("compact_flash", "Flash the sidebar when switching tabs", "In compact mode, briefly show where you are."),
       ),

@@ -59,6 +59,8 @@ pub enum Op {
     TopbarCheck {
         window: WindowId,
     },
+    /// A minute after a download finished: drop it from the sidebar.
+    DownloadsTidy,
     /// A newer dsurf was downloaded and checked in the background.
     UpdateReady {
         version: String,
@@ -70,7 +72,11 @@ pub enum Op {
         window: WindowId,
         key: String,
         result: Result<String, String>,
+        /// A background update: no messages.
+        quiet: bool,
     },
+    /// Time to look for newer versions of Web Store extensions.
+    ExtCheck,
     /// Live-folder feed fetched (or failed).
     FeedItems {
         folder: u32,

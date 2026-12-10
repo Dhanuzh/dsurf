@@ -144,6 +144,19 @@ impl History {
 
     /// Best matches for `q`: every word must appear in the URL or title;
     /// ranked by frecency (visits, recency) and host-prefix matches.
+    /// All visits to pages on `host` (www. ignored).
+    pub fn host_visits(&self, host: &str) -> u32 {
+        let want = host.trim_start_matches("www.");
+        self.entries
+            .values()
+            .filter(|v| {
+                crate::omnibox::host_of(&v.url)
+                    .is_some_and(|h| h.trim_start_matches("www.") == want)
+            })
+            .map(|v| v.visits)
+            .sum()
+    }
+
     pub fn search(&self, q: &str, now: u64, limit: usize) -> Vec<Visit> {
         let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
         let mut hits: Vec<(f64, &Visit)> = self

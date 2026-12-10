@@ -167,10 +167,15 @@ impl Session {
     }
 
     /// Load from disk. A missing, corrupt or future-version file yields `None`.
+    /// The saved session; if that file is missing or damaged (dsurf or
+    /// Windows stopped mid-write), the copy saved before it.
     pub fn load(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
-        let s: Session = serde_json::from_slice(&bytes).ok()?;
-        (s.version == VERSION).then_some(s)
+        let read = |p: &Path| -> Option<Self> {
+            let bytes = std::fs::read(p).ok()?;
+            let s: Session = serde_json::from_slice(&bytes).ok()?;
+            (s.version == VERSION).then_some(s)
+        };
+        read(path).or_else(|| read(&path.with_extension("bak")))
     }
 
     /// Atomic write (temp file + rename).
@@ -179,7 +184,17 @@ impl Session {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self).expect("session serializes"))?;
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec(self).expect("session serializes"))?;
+            // On disk before it replaces the old one (power loss, restart).
+            f.sync_all()?;
+        }
+        // The last good session stays as a fallback.
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+            let _ = std::fs::copy(path, path.with_extension("bak"));
+        }
         std::fs::rename(&tmp, path)
     }
 }
@@ -299,6 +314,24 @@ mod tests {
         assert!(Session::load(&bad).is_none());
         let _ = std::fs::remove_file(&bad);
         assert!(Session::load(&dir.join("does-not-exist.json")).is_none());
+    }
+
+    #[test]
+    fn damaged_session_falls_back_to_last_good_copy() {
+        let dir = std::env::temp_dir().join(format!("dsurf-session-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("session.json");
+        let s = Session {
+            version: VERSION,
+            ..Session::default()
+        };
+        s.save(&path).unwrap();
+        s.save(&path).unwrap();
+        assert!(path.with_extension("bak").exists(), "last good copy kept");
+        // Killed mid-write: the main file is cut short.
+        std::fs::write(&path, b"{\"version\":").unwrap();
+        assert!(Session::load(&path).is_some(), "loads the .bak");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

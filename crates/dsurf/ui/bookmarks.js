@@ -120,7 +120,7 @@ window.dsurf = {
     else {
       const h = document.createElement("span");
       h.className = "hint";
-      h.textContent = "Bookmark pages with Ctrl+Shift+D and they show up here";
+      h.textContent = "Bookmark pages with Ctrl+D and they show up here";
       box.replaceChildren(h);
     }
     api("bookmarks_bar_rendered", { n: Math.max(1, list.length) });

@@ -216,7 +216,18 @@ pub fn run() -> i32 {
 
     let code = match mode {
         Mode::Interactive => {
+            // Still there from last time: dsurf (or Windows) stopped
+            // without closing it, so its tabs come back whatever the
+            // startup setting.
+            let open_mark = root_cache_path.join("Session").join("open");
+            if open_mark.exists() {
+                UNCLEAN_EXIT.store(true, Ordering::SeqCst);
+                log("dsurf: last run did not close cleanly; restoring its tabs");
+            }
+            let _ = std::fs::create_dir_all(root_cache_path.join("Session"));
+            let _ = std::fs::write(&open_mark, std::process::id().to_string());
             let running = write_running_file();
+            register_restart();
             let exec = value("exec-agent");
             if !exec.is_empty() {
                 exec_agent(exec, value("exec-args"), has("exec-trusted"));
@@ -234,6 +245,7 @@ pub fn run() -> i32 {
             if let Some(p) = running {
                 let _ = std::fs::remove_file(p);
             }
+            let _ = std::fs::remove_file(&open_mark);
             // Settings › Privacy: forget history when dsurf closes.
             if prefs::with(|p| p.clear_history_on_exit) {
                 let mut dirs = vec![root_cache_path.join("Default")];
@@ -438,6 +450,21 @@ fn exec_agent(program: String, args: String, trusted: bool) {
             EXEC_CODE.store(code, Ordering::SeqCst);
             agent_host::post(agent_host::Op::Quit);
         });
+}
+
+/// The last run ended without closing (crash, killed, power loss).
+static UNCLEAN_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Ask Windows to start dsurf again after an update restart ("Restart
+/// apps" in sign-in options); not after crashes, so it cannot loop.
+fn register_restart() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Recovery::{
+            RESTART_NO_CRASH, RESTART_NO_HANG, RegisterApplicationRestart,
+        };
+        let _ = RegisterApplicationRestart(std::ptr::null(), RESTART_NO_CRASH | RESTART_NO_HANG);
+    }
 }
 
 /// `<config>/dsurf/running.json`: tells local coding agents (dcode-ai) that
@@ -817,6 +844,24 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     pump_until("back to Home", 10, || {
         model().current == 0 && life(reopened) == Lifecycle::Active
     });
+
+    // 6b. Zen's Alt+2 / Alt+1 switch straight to a space.
+    let alt = |key_code| {
+        browser::accelerator(dsurf_engine_tauri::KeyPress {
+            key_code,
+            ctrl: false,
+            shift: false,
+            alt: true,
+            meta: false,
+        })
+        .expect("Alt+digit is bound")
+    };
+    cmd(serde_json::json!({"cmd": alt(0x32)}));
+    pump_until("Alt+2 goes to the second space", 10, || {
+        model().current == 1
+    });
+    cmd(serde_json::json!({"cmd": alt(0x31)}));
+    pump_until("Alt+1 back to the first", 10, || model().current == 0);
 
     // 7. Keyboard shortcut path (accelerator table → command).
     assert_eq!(
@@ -1459,6 +1504,25 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         std::fs::read_to_string(dl_dir.join("dsurf test.txt"))
             .is_ok_and(|t| t == "hello from dsurf")
     });
+    //  h1. A program from a site never used before waits for Keep; Keep
+    //  saves it.
+    #[cfg(windows)]
+    {
+        with_engine(|e| e.navigate(a, "https://dl.test/tool.exe")).expect("exe nav");
+        pump_until("program download asks first", 15, || {
+            !browser::save_checks().is_empty()
+        });
+        assert!(
+            !dl_dir.join("dsurf tool.exe").exists(),
+            "nothing saved before Keep"
+        );
+        let check = browser::save_checks()[0];
+        cmd(serde_json::json!({"cmd": "download_keep", "check": check}));
+        pump_until("kept program saved", 15, || {
+            std::fs::read(dl_dir.join("dsurf tool.exe")).is_ok_and(|b| b.starts_with(b"MZ"))
+        });
+        eprintln!("dsurf selftest: program download asked, then kept");
+    }
     //  h2. A PDF opens in the tab's viewer (it is not downloaded).
     with_engine(|e| e.navigate(a, "https://c.test/doc.pdf")).expect("pdf nav");
     pump_until("pdf url", 10, || url_of(a) == "https://c.test/doc.pdf");
@@ -1720,22 +1784,31 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     // and removed.
     #[cfg(windows)]
     {
+        // A fixed public key in the manifest gives the extension a fixed ID
+        // (as dsurf does for Web Store packages), the same across versions.
+        const EXT_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5tNZ3CcMAwun/I+fWRqCwovgZr4sz3hXmzPqxODfkSKAB4CBWsrdSDWOpOid4OuTKs7Kw4KBhAV3/U53XIGylxUT5Yu0Xgk77CVyXi4+rmvNzn2WJDzKdhBoOazc6GaHAXj5Y0SrMsJkxZHqsBZYC1JHd7b49pOslbvGfVoCLg5ngPc3L3A/4A+3La2i0WnAlbfVU2QAVvhnP/4YEcU9cdiKuHki/W2gdUuNax21traXLjAf8Q8Qd9/HAuM5LDv0YWfxkNuwzL15H4FBo5uqfiW8plCR+1IPdzmOwwPQc/EKHv4DTWv+ZKCPjdP0Rsx4UT6js3OqR5wYpP9KxA8luwIDAQAB";
+        const EXT_ID: &str = "ekghkimbkcpnofadmhilabmnibaphilp";
+        let write_ext = |dir: &std::path::Path, version: &str| {
+            let _ = std::fs::remove_dir_all(dir);
+            std::fs::create_dir_all(dir).expect("ext dir");
+            std::fs::write(
+                dir.join("manifest.json"),
+                format!(
+                    r#"{{"manifest_version":3,"name":"dsurf selftest extension","version":"{version}","key":"{EXT_KEY}",
+                       "content_scripts":[{{"matches":["<all_urls>"],"js":["c.js"],"run_at":"document_start"}}],
+                       "action":{{"default_popup":"p.html"}}}}"#
+                ),
+            )
+            .expect("ext manifest");
+            std::fs::write(
+                dir.join("c.js"),
+                "document.documentElement.dataset.dsurfExt = '1';",
+            )
+            .expect("ext js");
+            std::fs::write(dir.join("p.html"), "<!doctype html><p>popup</p>").expect("ext popup");
+        };
         let dir = std::env::temp_dir().join(format!("dsurf-ext-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("ext dir");
-        std::fs::write(
-            dir.join("manifest.json"),
-            r#"{"manifest_version":3,"name":"dsurf selftest extension","version":"1.0",
-               "content_scripts":[{"matches":["<all_urls>"],"js":["c.js"],"run_at":"document_start"}],
-               "action":{"default_popup":"p.html"}}"#,
-        )
-        .expect("ext manifest");
-        std::fs::write(
-            dir.join("c.js"),
-            "document.documentElement.dataset.dsurfExt = '1';",
-        )
-        .expect("ext js");
-        std::fs::write(dir.join("p.html"), "<!doctype html><p>popup</p>").expect("ext popup");
+        write_ext(&dir, "1.0");
         cmd(serde_json::json!({"cmd": "ext_install", "text": dir.display().to_string()}));
         pump_until("extension installed", 20, || {
             browser::extension_list(window)
@@ -1772,6 +1845,7 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             .into_iter()
             .next()
             .expect("extension id");
+        assert_eq!(id, EXT_ID, "the manifest key fixes the extension's ID");
         cmd(serde_json::json!({"cmd": "ext_popup", "id": id}));
         pump_until("extension popup opens", 20, || {
             browser::glance_tab(window).is_some_and(|g| {
@@ -1782,6 +1856,15 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             })
         });
         cmd(serde_json::json!({"cmd": "glance_close"}));
+        // An update (a newer copy in another folder) replaces it in place,
+        // keeping its ID.
+        let dir2 = dir.with_extension("v2");
+        write_ext(&dir2, "2.0");
+        cmd(serde_json::json!({"cmd": "ext_install", "text": dir2.display().to_string()}));
+        pump_until("extension updated to 2.0", 20, || {
+            browser::extension_versions(window) == vec![(EXT_ID.to_owned(), "2.0".to_owned())]
+        });
+        eprintln!("dsurf selftest: extension updated in place");
         cmd(serde_json::json!({"cmd": "ext_enable", "id": id, "on": false}));
         pump_until("extension switched off", 20, || {
             browser::extension_list(window).iter().any(|(_, on)| !*on)
@@ -1791,6 +1874,7 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             browser::extension_list(window).is_empty()
         });
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
     cmd(serde_json::json!({"cmd": "set_workspace_profile", "workspace": work_ws, "profile": ""}));
     pump_until("space back on default", 10, || {
@@ -2025,6 +2109,17 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             !browser::topbar_open(window)
         });
         eprintln!("dsurf selftest: bookmarks strip closed by itself");
+    }
+    //  k2c. Developer tools open for the page (F12 / Inspect).
+    #[cfg(windows)]
+    {
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        let before = devtools_windows();
+        cmd(serde_json::json!({"cmd": "devtools"}));
+        pump_until("developer tools window opens", 15, || {
+            devtools_windows() > before
+        });
+        eprintln!("dsurf selftest: developer tools opened");
     }
     //  k3. Page screenshot saved as PNG into the downloads folder.
     let shots = fake_home.with_file_name("shots");
@@ -2955,7 +3050,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     let mut opened = false;
     let startup = prefs::with(|p| p.startup.clone());
     if url.is_none()
-        && startup == "restore"
+        && (startup == "restore" || UNCLEAN_EXIT.load(Ordering::SeqCst))
         && let Some(mut session) = dsurf_tabs::session::Session::load(&session_path)
     {
         if prefs::with(|p| p.restore_pinned_on_start) {
@@ -3017,6 +3112,10 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     schedule_governor();
     control::start();
     default_browser::start_auto_update();
+    // Web Store extensions: first update check a few minutes in, then daily.
+    dsurf_engine_tauri::post_ui_delayed(3 * 60 * 1000, || {
+        browser::on_op(agent_host::Op::ExtCheck);
+    });
 }
 
 /// Settings › Tabs "restore pinned tabs to their pinned URL": rewrite the
@@ -3095,4 +3194,26 @@ fn governor_round() {
     if ENGINE.with(|e| e.borrow().is_some()) {
         schedule_governor();
     }
+}
+
+/// Top-level DevTools windows on the desktop (selftest).
+#[cfg(windows)]
+fn devtools_windows() -> usize {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, IsWindowVisible,
+    };
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 128) };
+        let title = String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)]);
+        if title.starts_with("DevTools") && unsafe { IsWindowVisible(hwnd) } != 0 {
+            let count = lp as *mut usize;
+            unsafe { *count += 1 };
+        }
+        1
+    }
+    let mut count = 0usize;
+    unsafe { EnumWindows(Some(each), std::ptr::from_mut(&mut count) as LPARAM) };
+    count
 }

@@ -286,6 +286,11 @@ pub struct Browser {
     shields_sites: PathBuf,
     /// Windows whose sidebar is shown temporarily in compact mode.
     peeking: HashSet<WindowId>,
+    /// When each download of this run finished: the sidebar shows it for a
+    /// minute after (the Library keeps them all).
+    download_done: HashMap<u32, std::time::Instant>,
+    /// Program-file saves waiting for Keep / Delete: check id → file name.
+    save_checks: HashMap<u64, String>,
     /// Windows whose UI needs a state push.
     dirty: HashSet<WindowId>,
     /// Agent settings file (model key).
@@ -680,6 +685,12 @@ pub fn maybe_assemble_ubo() {
 /// Path of the user's CSS mods for the dsurf UI.
 pub static MODS_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// How long a program-file download waits for Keep / Delete.
+const SAVE_CHECK_MS: u32 = 60_000;
+
+/// How long a finished download stays in the sidebar.
+const DOWNLOAD_SHOWN_MS: u64 = 60_000;
+
 /// Keyboard shortcuts → command names (see `dsurf_tabs::omnibox`).
 pub fn accelerator(press: dsurf_engine_tauri::KeyPress) -> Option<String> {
     if press.key_code == 0x1B
@@ -925,6 +936,29 @@ pub fn extension_list(window: WindowId) -> Vec<(String, bool)> {
             b.ext_list(window)
                 .into_iter()
                 .map(|e| (e.name, e.enabled))
+                .collect()
+        })
+    })
+}
+
+/// Program-file saves waiting for Keep / Delete (selftest).
+#[cfg(windows)]
+pub fn save_checks() -> Vec<u64> {
+    BROWSER.with(|b| {
+        b.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.save_checks.keys().copied().collect())
+    })
+}
+
+/// Installed extensions of `window`'s profile as (id, version) (selftest).
+#[cfg(windows)]
+pub fn extension_versions(window: WindowId) -> Vec<(String, String)> {
+    BROWSER.with(|b| {
+        b.borrow().as_ref().map_or_else(Vec::new, |b| {
+            b.ext_list(window)
+                .into_iter()
+                .map(|e| (e.id, e.version))
                 .collect()
         })
     })
@@ -1240,6 +1274,8 @@ impl Browser {
             shields,
             shields_sites,
             peeking: HashSet::new(),
+            download_done: HashMap::new(),
+            save_checks: HashMap::new(),
             dirty: HashSet::new(),
             agent_has_key: dsurf_llm::Settings::load(&agent_settings).ready(),
             agent_label: model_label(&dsurf_llm::Settings::load(&agent_settings)),
@@ -1634,6 +1670,71 @@ impl Browser {
         let t = Value::String(text.to_owned());
         let a = json!({"label": label, "cmd": cmd});
         engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t}, {a})"));
+    }
+
+    /// A toast with two choices; `stay` ms before it goes.
+    fn toast_choice(
+        &self,
+        engine: &WebEngine,
+        window: WindowId,
+        text: &str,
+        first: (&str, &str, Value),
+        second: (&str, &str, Value),
+        stay: u32,
+    ) {
+        let t = Value::String(text.to_owned());
+        let a = json!({
+            "label": first.0, "cmd": first.1, "args": first.2, "stay": stay,
+            "alt": {"label": second.0, "cmd": second.1, "args": second.2},
+        });
+        engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t}, {a})"));
+    }
+
+    /// A program file is about to be saved. From a site you have been on
+    /// before it just saves; from a new one you choose Keep or Delete
+    /// (deleted after a minute without an answer).
+    fn on_download_check(
+        &mut self,
+        engine: &mut WebEngine,
+        tab: TabId,
+        id: u64,
+        path: &str,
+        origin: &str,
+    ) {
+        let window = self.window_of(tab).or_else(|| self.main_window());
+        let host = omnibox::host_of(origin).unwrap_or("").to_owned();
+        let known = window.is_some_and(|w| {
+            let key = self.win_profile(w);
+            !host.is_empty() && self.stores.get(&key).history.host_visits(&host) >= 2
+        });
+        let Some(window) = window.filter(|_| !known) else {
+            engine.answer_download_check(id, true);
+            return;
+        };
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "this file".into());
+        self.save_checks.insert(id, name.clone());
+        let site = if host.is_empty() {
+            "a site".to_owned()
+        } else {
+            host
+        };
+        self.toast_choice(
+            engine,
+            window,
+            &format!("{name} is a program from {site}, a site you have not used before."),
+            ("Keep", "download_keep", json!({"check": id})),
+            ("Delete", "download_drop", json!({"check": id})),
+            SAVE_CHECK_MS,
+        );
+        dsurf_engine_tauri::post_ui_delayed(u64::from(SAVE_CHECK_MS) + 500, move || {
+            on_command(
+                window,
+                json!({"cmd": "download_drop", "check": id, "timeout": true}).to_string(),
+            );
+        });
     }
 
     /// First window after an update: say so, with a link to what changed.
@@ -2059,6 +2160,10 @@ impl Browser {
                 self.work_on_event(engine, id, &event);
             }
             Op::TopbarCheck { window } => self.topbar_check(engine, window),
+            Op::DownloadsTidy => {
+                let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+                self.dirty.extend(windows);
+            }
             Op::UpdateReady { version, path } => {
                 self.update_ready = Some((version.clone(), PathBuf::from(path)));
                 if let Some(&w) = self.windows.keys().next() {
@@ -2076,9 +2181,11 @@ impl Browser {
                 window,
                 key,
                 result,
+                quiet,
             } => {
-                self.on_ext_package(engine, window, key, result);
+                self.on_ext_package(engine, window, key, result, quiet);
             }
+            Op::ExtCheck => self.ext_check_updates(),
             Op::FeedItems { folder, items } => {
                 self.live_items.insert(folder, (items, now_secs()));
                 for w in self.windows.keys() {
@@ -2743,6 +2850,15 @@ impl Browser {
                 }
                 true
             }
+            EngineEvent::DownloadCheck {
+                tab,
+                id,
+                path,
+                origin,
+            } => {
+                self.on_download_check(engine, tab, id, &path, &origin);
+                false
+            }
             EngineEvent::ExtensionOffered { tab, url } => {
                 self.on_extension_offered(engine, tab, &url);
                 false
@@ -2796,6 +2912,15 @@ impl Browser {
                 }
                 if settled {
                     self.save_downloads();
+                    if self
+                        .download_done
+                        .insert(id, std::time::Instant::now())
+                        .is_none()
+                    {
+                        dsurf_engine_tauri::post_ui_delayed(DOWNLOAD_SHOWN_MS + 500, || {
+                            on_op(Op::DownloadsTidy);
+                        });
+                    }
                 }
                 // Live progress on the Downloads page.
                 let list = serde_json::to_string(&self.downloads).unwrap_or_default();
@@ -2833,6 +2958,8 @@ impl Browser {
                     self.on_link_menu(engine, tab, &payload);
                 } else if channel == "ext" {
                     self.on_store_add(engine, tab, &payload);
+                } else if channel == "extrm" {
+                    self.on_store_remove(engine, tab, &payload);
                 }
                 false
             }
@@ -2841,6 +2968,17 @@ impl Browser {
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 self.meta.entry(tab).or_default().loading = loading;
+                // A Chrome Web Store page learns what is installed.
+                if !loading
+                    && engine.tab_state(tab).is_ok_and(|s| {
+                        s.current()
+                            .url
+                            .starts_with("https://chromewebstore.google.com/")
+                    })
+                    && let Some(w) = self.window_of(tab)
+                {
+                    self.ext_push_store(engine, w);
+                }
                 if loading {
                     self.pw_fill.remove(&tab);
                 } else {
@@ -3269,6 +3407,22 @@ impl Browser {
                 }
                 false
             }
+            "download_keep" | "download_drop" => {
+                let id = v.get("check").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(name) = self.save_checks.remove(&id) {
+                    let keep = cmd == "download_keep";
+                    engine.answer_download_check(id, keep);
+                    if !keep {
+                        let why = if v.get("timeout").is_some() {
+                            " (not kept within a minute)"
+                        } else {
+                            ""
+                        };
+                        self.toast(engine, window, &format!("Deleted {name}{why}"));
+                    }
+                }
+                false
+            }
             "reload" | "hard_reload" => {
                 if let Some(tab) = tab {
                     let _ = engine.reload(tab, cmd == "hard_reload");
@@ -3407,6 +3561,20 @@ impl Browser {
             "switch_workspace" => {
                 if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
                     model(self, window).switch_workspace(u32::try_from(id).unwrap_or(0));
+                    self.apply(engine, window);
+                }
+                true
+            }
+            // Alt+1…Alt+0: the space at that place in the switcher.
+            c if c.starts_with("workspace_") => {
+                let n = c["workspace_".len()..].parse::<usize>().unwrap_or(0);
+                let m = model(self, window);
+                if let Some(id) = n
+                    .checked_sub(1)
+                    .and_then(|i| m.workspaces.get(i))
+                    .map(|w| w.id)
+                {
+                    m.switch_workspace(id);
                     self.apply(engine, window);
                 }
                 true
@@ -3571,6 +3739,17 @@ impl Browser {
             "peek" => {
                 let compact = self.windows.get(&window).is_some_and(|m| m.compact);
                 if compact && self.peeking.insert(window) {
+                    engine.animate_sidebar_width(window, sidebar_width());
+                    self.dirty.insert(window);
+                }
+                false
+            }
+            // Ctrl+Alt+S: show or hide the sidebar while in compact mode.
+            "toggle_peek" => {
+                if self.peeking.contains(&window) {
+                    self.end_peek(engine, window);
+                } else if self.windows.get(&window).is_some_and(|m| m.compact) {
+                    self.peeking.insert(window);
                     engine.animate_sidebar_width(window, sidebar_width());
                     self.dirty.insert(window);
                 }
@@ -5062,7 +5241,7 @@ impl Browser {
             })).collect::<Vec<_>>(),
             "closed": self.closed.len(),
             "media": m.all_tabs().into_iter().filter(|t| self.playing.contains(t)).map(|t| self.tab_json(engine, t)).collect::<Vec<_>>(),
-            "downloads": self.downloads.iter().take(6).collect::<Vec<_>>(),
+            "downloads": self.downloads.iter().filter(|d| d.state == "in_progress" || self.download_done.get(&d.id).is_some_and(|t| t.elapsed().as_millis() < u128::from(DOWNLOAD_SHOWN_MS))).take(6).collect::<Vec<_>>(),
             "route": active_state.as_ref().and_then(|s| self.route_for(&s.current().url).map(str::to_owned)),
             "split_layout": m.split_layout,
             "sidebar_right": m.sidebar_right,

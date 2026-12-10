@@ -171,7 +171,7 @@ const STEPS = [
   },
   () => {
     const k = el("div", "keys");
-    for (const [key, what] of [["Ctrl+K", "Commands, tabs and search; Ctrl+Enter asks the agent"], ["Ctrl+L", "Address bar (Ctrl+T for a new tab)"], ["Ctrl+Shift+E", "Agent panel"], ["Alt+click", "Preview a link (Glance)"], ["Ctrl+Shift+S", "Split view"], ["Ctrl+Alt+C", "Compact mode"], ["Ctrl+Shift+D", "Bookmark a page"], ["Ctrl+,", "Settings"]]) {
+    for (const [key, what] of [["Ctrl+K", "Commands, tabs and search; Ctrl+Enter asks the agent"], ["Ctrl+L", "Address bar (Ctrl+T for a new tab)"], ["Ctrl+Shift+E", "Agent panel"], ["Alt+click", "Preview a link (Glance)"], ["Ctrl+Shift+S", "Split view"], ["Ctrl+S", "Compact mode"], ["Ctrl+D", "Bookmark a page"], ["Ctrl+,", "Settings"]]) {
       k.append(el("kbd", "", key), el("span", "", what));
     }
     const dock = el("div", "tour-dock");

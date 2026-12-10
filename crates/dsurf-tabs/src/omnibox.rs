@@ -349,20 +349,48 @@ pub fn accelerator(key: i32, m: Mods) -> Option<&'static str> {
         (true, true, false, 0x52) | (true, false, false, 0x74) => "hard_reload", // Ctrl+Shift+R, Ctrl+F5
         (false, false, true, 0x25) => "back",                                    // Alt+Left
         (false, false, true, 0x27) => "forward",                                 // Alt+Right
-        (true, false, true, 0x43) => "toggle_compact",                           // Ctrl+Alt+C
-        (true, true, false, 0x53) => "toggle_split",                             // Ctrl+Shift+S
-        (true, false, true, 0x27) => "next_workspace",                           // Ctrl+Alt+Right
-        (true, false, true, 0x25) => "prev_workspace",                           // Ctrl+Alt+Left
-        (true, false, false, 0x46) => "find",                                    // Ctrl+F
-        (true, false, false, 0xBB) | (true, true, false, 0xBB) => "zoom_in",     // Ctrl+=
-        (true, false, false, 0xBD) => "zoom_out",                                // Ctrl+-
-        (true, false, false, 0x30) => "zoom_reset",                              // Ctrl+0
+        // Zen: Ctrl+S compact mode (Ctrl+Alt+C kept as before).
+        (true, false, false, 0x53) | (true, false, true, 0x43) => "toggle_compact",
+        (true, true, false, 0x53) => "toggle_split", // Ctrl+Shift+S
+        (true, false, true, 0x27) => "next_workspace", // Ctrl+Alt+Right
+        (true, false, true, 0x25) => "prev_workspace", // Ctrl+Alt+Left
+        (true, false, false, 0x46) => "find",        // Ctrl+F
+        (true, false, false, 0xBB) | (true, true, false, 0xBB) => "zoom_in", // Ctrl+=
+        (true, false, false, 0xBD) => "zoom_out",    // Ctrl+-
+        (true, false, false, 0x30) => "zoom_reset",  // Ctrl+0
         (false, false, false, 0x7B) | (true, true, false, 0x49) => "devtools", // F12, Ctrl+Shift+I
-        (true, false, false, 0x44) => "toggle_pin",                            // Ctrl+D
-        (true, true, false, 0x45) => "toggle_agent",                           // Ctrl+Shift+E
-        (true, false, false, 0x4E) => "new_window",
-        (true, true, false, 0x43) => "copy_url", // Ctrl+Shift+C
-        (false, false, false, 0x71) => "rename_tab", // F2
+        (true, true, false, 0x44) => "toggle_pin",   // Ctrl+Shift+D (Zen)
+        (true, false, false, 0x44) => "bookmark_toggle", // Ctrl+D
+        (true, true, false, 0x45) => "toggle_agent", // Ctrl+Shift+E
+        (true, false, false, 0x4E) | (true, true, false, 0x4E) => "new_window", // Ctrl+N, Ctrl+Shift+N
+        (true, true, false, 0x50) => "new_private_window",                      // Ctrl+Shift+P
+        // Zen: Alt+1…Alt+0 switch to space 1…10.
+        (false, false, true, k @ 0x30..=0x39) => match k {
+            0x31 => "workspace_1",
+            0x32 => "workspace_2",
+            0x33 => "workspace_3",
+            0x34 => "workspace_4",
+            0x35 => "workspace_5",
+            0x36 => "workspace_6",
+            0x37 => "workspace_7",
+            0x38 => "workspace_8",
+            0x39 => "workspace_9",
+            _ => "workspace_10",
+        },
+        (true, false, true, 0x53) => "toggle_peek", // Ctrl+Alt+S
+        (true, true, false, 0x4B) => "close_unpinned", // Ctrl+Shift+K
+        (true, false, true, 0x47) => "split_layout_grid", // Ctrl+Alt+G
+        (true, false, true, 0x56) => "split_layout_vertical", // Ctrl+Alt+V
+        (true, false, true, 0x48) => "split_layout_horizontal", // Ctrl+Alt+H
+        (true, false, true, 0x55) => "unsplit",     // Ctrl+Alt+U
+        (false, true, true, 0x4C) | (true, true, false, 0x4F) => "open_library", // Alt+Shift+L, Ctrl+Shift+O
+        (true, false, false, 0x4F) => "glance_expand",                           // Ctrl+O
+        (false, false, true, 0x4C) => "little_window",                           // Alt+L
+        (true, true, false, 0x42) => "toggle_bookmarks_bar",                     // Ctrl+Shift+B
+        (true, false, true, 0x42) => "boost_site",                               // Ctrl+Alt+B
+        (true, false, false, 0x4A) => "open_downloads",                          // Ctrl+J
+        (true, true, false, 0x43) => "copy_url",                                 // Ctrl+Shift+C
+        (false, false, false, 0x71) => "rename_tab",                             // F2
         (true, false, false, 0x48) => "show_history", // Ctrl+H                            // Ctrl+N
         _ => return None,
     })
@@ -488,6 +516,23 @@ mod tests {
         assert_eq!(accelerator(0x43, ctrl_shift), Some("copy_url"));
         assert_eq!(accelerator(0x71, Mods::default()), Some("rename_tab"));
         assert_eq!(accelerator(0x48, ctrl), Some("show_history"));
+        // Zen's keymap.
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let ctrl_alt = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+        assert_eq!(accelerator(0x53, ctrl), Some("toggle_compact"));
+        assert_eq!(accelerator(0x44, ctrl_shift), Some("toggle_pin"));
+        assert_eq!(accelerator(0x44, ctrl), Some("bookmark_toggle"));
+        assert_eq!(accelerator(0x31, alt), Some("workspace_1"));
+        assert_eq!(accelerator(0x30, alt), Some("workspace_10"));
+        assert_eq!(accelerator(0x47, ctrl_alt), Some("split_layout_grid"));
+        assert_eq!(accelerator(0x4B, ctrl_shift), Some("close_unpinned"));
         assert_eq!(accelerator(0x09, ctrl_shift), Some("prev_tab"));
         assert_eq!(accelerator(0x54, Mods::default()), None, "plain T types");
         assert_eq!(

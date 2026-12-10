@@ -172,6 +172,29 @@ impl Browser {
                 self.open_page_tab(engine, window, "library.html");
                 false
             }
+            // Ctrl+J: the Library at Downloads.
+            "open_downloads" => {
+                self.open_page_tab(engine, window, "library.html");
+                let js = "window.dsurf && dsurf.section && dsurf.section('downloads')";
+                engine.dock_execute(window, js);
+                // A Library opened just now is not listening yet.
+                dsurf_engine_tauri::post_ui_delayed(600, move || {
+                    crate::browser::on_command(
+                        window,
+                        serde_json::json!({"cmd": "library_section", "text": "downloads"})
+                            .to_string(),
+                    );
+                });
+                false
+            }
+            "library_section" => {
+                let js = format!(
+                    "window.dsurf && dsurf.section && dsurf.section({})",
+                    Value::String(text.to_owned())
+                );
+                engine.dock_execute(window, &js);
+                false
+            }
             "sync_now" => {
                 self.sync_tick(engine, true);
                 false
