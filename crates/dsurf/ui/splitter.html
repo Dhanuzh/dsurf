@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Split handle</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #16161c; user-select: none; }
+  body { cursor: col-resize; display: grid; place-items: center; }
+  body.v { cursor: row-resize; }
+  #grip { width: 2px; height: 36px; border-radius: 2px; background: rgba(255, 255, 255, .18); transition: background .15s, height .15s; }
+  body.v #grip { width: 36px; height: 2px; }
+  body:hover #grip, body.drag #grip { background: rgba(255, 255, 255, .55); height: 56px; }
+  body.v:hover #grip, body.v.drag #grip { width: 56px; height: 2px; }
+</style>
+</head>
+<body>
+<div id="grip"></div>
+<script src="splitter.js"></script>
+</body>
+</html>

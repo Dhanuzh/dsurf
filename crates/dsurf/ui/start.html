@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body class="start-body">
+<div class="sky-stage" id="sky-stage" hidden><canvas id="sky" aria-hidden="true"></canvas></div>
+<div class="start-bg" id="start-bg" hidden></div>
+<div class="start-dim" id="start-dim"></div>
+<div class="grain"></div>
+<div class="start-tools">
+  <button class="icon-btn" id="customize" title="Customize this page" aria-label="Customize this page" aria-expanded="false"><i data-ic="sliders-horizontal"></i></button>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</div>
+<div class="start-custom" id="custom" hidden></div>
+<main class="start">
+  <div class="sky-mark" id="sky-mark" aria-hidden="true">dsurf</div>
+  <p class="sky-when" id="sky-when"><time id="sky-time"></time><span class="sky-date" id="sky-date"></span></p>
+  <header class="start-head">
+    <div class="greet" id="greet"></div>
+    <div class="when" id="when"></div>
+  </header>
+  <form id="search" class="start-search" autocomplete="off" role="search">
+    <i data-ic="magnifying-glass" class="lg"></i>
+    <input id="q" spellcheck="false" placeholder="Search or enter an address" aria-label="Search or enter address">
+    <kbd>Enter</kbd>
+  </form>
+  <div class="chips" id="chips"></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="widgets" id="widgets"></div>
+  <div class="sky-foot" id="sky-foot"></div>
+</main>
+<script src="theme.js"></script>
+<script src="when.js"></script>
+<script src="sky.js"></script>
+<script src="start.js"></script>
+</body>
+</html>

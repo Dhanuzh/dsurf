@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "none",
+  "description": "dsurf's views talk to the browser over the dsurf scheme; no view gets Tauri IPC.",
+  "windows": [],
+  "permissions": []
+}

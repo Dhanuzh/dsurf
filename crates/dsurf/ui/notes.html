@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<header class="bar">
+  <span class="logo"><i data-ic="notepad"></i></span><span class="title">Notes</span>
+  <span class="grow"></span>
+  <input id="search" class="input nt-search" type="search" placeholder="Search notes  /" aria-label="Search notes" spellcheck="false">
+  <button class="btn primary small" id="new" title="New note (Ctrl+N)"><i data-ic="plus" class="sm"></i> New note</button>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</header>
+<div class="lib nt">
+  <nav class="lib-tabs nt-nav" id="nav" aria-label="Folders and tags"></nav>
+  <section class="nt-list" id="list" aria-label="Notes"></section>
+  <main class="nt-editor" id="editor" aria-label="Editor"></main>
+</div>
+<div id="modal" class="nt-modal" hidden role="dialog" aria-modal="true"><div class="card" id="modal-card"></div></div>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="md.js"></script>
+<script src="notes.js"></script>
+</body>
+</html>

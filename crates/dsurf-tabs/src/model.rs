@@ -1,0 +1,1250 @@
+//! Window tab model for the Zen-style UI (PLAN.md §4): essentials,
+//! workspaces with pinned and regular tabs, split view, compact mode.
+//!
+//! Pure data: the shell applies [`Model::visible`] to the engine (visible
+//! tabs `Active`, everything else hidden and left to the RAM governor).
+
+use dsurf_engine::TabId;
+use serde::{Deserialize, Serialize};
+
+/// Most panes in a split view.
+pub const MAX_SPLIT: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: u32,
+    pub name: String,
+    /// Short glyph shown in the workspace switcher (an emoji or letter).
+    pub icon: String,
+    /// Accent colour, CSS syntax.
+    pub color: String,
+    pub pinned: Vec<TabId>,
+    pub tabs: Vec<TabId>,
+    /// Active tab; may be an essential.
+    pub active: Option<TabId>,
+    /// Collapsible groups shown after the pinned tabs (Zen folders).
+    #[serde(default)]
+    pub folders: Vec<Folder>,
+    /// Browser profile (cookie jar) of this space; empty = the default.
+    #[serde(default)]
+    pub profile: String,
+    /// Space theme (gradient picker state), opaque JSON owned by the UI.
+    #[serde(default)]
+    pub theme: String,
+}
+
+/// A named, collapsible group of tabs inside a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: u32,
+    pub name: String,
+    pub collapsed: bool,
+    pub tabs: Vec<TabId>,
+    /// Live folder: RSS/Atom feed whose items are listed in the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
+    /// "ph:<name>" symbol or an emoji; empty = the folder icon.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
+
+/// How split panes are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitLayout {
+    /// Side by side.
+    #[default]
+    Vertical,
+    /// Stacked.
+    Horizontal,
+    /// 2×2 grid (3–4 panes).
+    Grid,
+}
+
+impl Workspace {
+    fn new(id: u32, name: &str, icon: &str, color: &str) -> Self {
+        Self {
+            id,
+            name: name.to_owned(),
+            icon: icon.to_owned(),
+            color: color.to_owned(),
+            pinned: Vec::new(),
+            tabs: Vec::new(),
+            active: None,
+            folders: Vec::new(),
+            profile: String::new(),
+            theme: String::new(),
+        }
+    }
+
+    fn contains(&self, tab: TabId) -> bool {
+        self.pinned.contains(&tab)
+            || self.tabs.contains(&tab)
+            || self.folders.iter().any(|f| f.tabs.contains(&tab))
+    }
+
+    /// Pinned, folder, then regular tabs, in display order.
+    pub fn ordered(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.pinned
+            .iter()
+            .chain(self.folders.iter().flat_map(|f| f.tabs.iter()))
+            .chain(self.tabs.iter())
+            .copied()
+    }
+
+    /// Remove a tab from every list of this workspace.
+    fn detach(&mut self, tab: TabId) {
+        self.pinned.retain(|t| *t != tab);
+        self.tabs.retain(|t| *t != tab);
+        for f in &mut self.folders {
+            f.tabs.retain(|t| *t != tab);
+        }
+    }
+
+    /// Pinned or in a folder (both survive "close unpinned").
+    pub fn is_pinned(&self, tab: TabId) -> bool {
+        self.pinned.contains(&tab) || self.folders.iter().any(|f| f.tabs.contains(&tab))
+    }
+}
+
+/// Palette used for new workspaces.
+fn yes() -> bool {
+    true
+}
+
+const COLORS: &[&str] = &[
+    "#7c6cf0", "#ef6f6c", "#3fb68b", "#f2a541", "#4aa3df", "#d66bd1",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    /// Tabs shared by every workspace (Zen "essentials").
+    pub essentials: Vec<TabId>,
+    pub workspaces: Vec<Workspace>,
+    /// Index into `workspaces`.
+    pub current: usize,
+    /// Tabs shown side by side (2..=MAX_SPLIT); empty = no split.
+    pub split: Vec<TabId>,
+    /// Sidebar hidden.
+    pub compact: bool,
+    #[serde(default)]
+    pub split_layout: SplitLayout,
+    /// Sidebar on the right edge.
+    #[serde(default)]
+    pub sidebar_right: bool,
+    /// URL a pinned tab returns to on reset (set when pinned).
+    #[serde(default)]
+    pub pinned_urls: std::collections::HashMap<TabId, String>,
+    /// User-given tab names.
+    #[serde(default)]
+    pub names: std::collections::HashMap<TabId, String>,
+    /// Most recently used first (not saved).
+    #[serde(skip)]
+    mru: Vec<TabId>,
+    /// Closing the active tab selects the most recently used one (else the
+    /// neighbour). A setting, not saved with the layout.
+    #[serde(skip, default = "yes")]
+    pub prefer_recent: bool,
+    #[serde(default)]
+    next_folder: u32,
+    next_workspace: u32,
+    /// (active tab, last background tab opened from it): consecutive
+    /// background tabs keep their opening order.
+    #[serde(skip)]
+    bg_anchor: Option<(TabId, TabId)>,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            essentials: Vec::new(),
+            workspaces: vec![Workspace::new(1, "Home", "ph:house", COLORS[0])],
+            current: 0,
+            split: Vec::new(),
+            compact: false,
+            split_layout: SplitLayout::Vertical,
+            sidebar_right: false,
+            pinned_urls: std::collections::HashMap::new(),
+            names: std::collections::HashMap::new(),
+            mru: Vec::new(),
+            prefer_recent: true,
+            next_folder: 1,
+            next_workspace: 2,
+            bg_anchor: None,
+        }
+    }
+}
+
+impl Model {
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspaces[self.current]
+    }
+
+    fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.workspaces[self.current]
+    }
+
+    pub fn active(&self) -> Option<TabId> {
+        self.workspace().active
+    }
+
+    /// Every tab in the window.
+    pub fn all_tabs(&self) -> Vec<TabId> {
+        let mut v = self.essentials.clone();
+        for w in &self.workspaces {
+            v.extend(w.ordered());
+        }
+        v
+    }
+
+    pub fn contains(&self, tab: TabId) -> bool {
+        self.essentials.contains(&tab) || self.workspaces.iter().any(|w| w.contains(tab))
+    }
+
+    /// Tabs to show, left to right.
+    pub fn visible(&self) -> Vec<TabId> {
+        match self.active() {
+            Some(a) if self.split.contains(&a) => self.split.clone(),
+            Some(a) => vec![a],
+            None => Vec::new(),
+        }
+    }
+
+    /// Add a tab to the current workspace after the active regular tab (or
+    /// at the end) and, unless `background`, activate it.
+    pub fn add_tab(&mut self, tab: TabId, background: bool) {
+        if self.contains(tab) {
+            return;
+        }
+        let anchor = self.bg_anchor;
+        let ws = &mut self.workspaces[self.current];
+        let after = match (background, anchor, ws.active) {
+            (true, Some((a, last)), Some(active)) if a == active && ws.tabs.contains(&last) => {
+                Some(last)
+            }
+            _ => ws.active,
+        };
+        let pos = after
+            .and_then(|a| ws.tabs.iter().position(|t| *t == a))
+            .map_or(ws.tabs.len(), |i| i + 1);
+        ws.tabs.insert(pos, tab);
+        let active = ws.active;
+        if !background || active.is_none() {
+            self.bg_anchor = None;
+            self.activate(tab);
+        } else if let Some(a) = active {
+            self.bg_anchor = Some((a, tab));
+        }
+    }
+
+    /// Remove a tab from wherever it is. Returns the tab that became active
+    /// in its workspace, if the closed tab was active.
+    pub fn remove_tab(&mut self, tab: TabId) -> Option<TabId> {
+        self.split.retain(|t| *t != tab);
+        if self.split.len() < 2 {
+            self.split.clear();
+        }
+        let was_essential = self.essentials.contains(&tab);
+        self.essentials.retain(|t| *t != tab);
+        self.mru.retain(|t| *t != tab);
+        self.pinned_urls.remove(&tab);
+        self.names.remove(&tab);
+        let mru = if self.prefer_recent {
+            self.mru.clone()
+        } else {
+            Vec::new()
+        };
+        let mut replacement = None;
+        for w in &mut self.workspaces {
+            let order: Vec<TabId> = w.ordered().collect();
+            let pos = order.iter().position(|t| *t == tab);
+            w.detach(tab);
+            if w.active == Some(tab) {
+                // The most recently used tab of this workspace, else the
+                // tab below, else the one above.
+                let rest: Vec<TabId> = w.ordered().collect();
+                w.active = mru
+                    .iter()
+                    .copied()
+                    .find(|t| rest.contains(t))
+                    .or(match pos {
+                        Some(p) if !rest.is_empty() => Some(rest[p.min(rest.len() - 1)]),
+                        _ => rest.first().copied(),
+                    });
+                if was_essential && w.active.is_none() {
+                    w.active = self.essentials.first().copied();
+                }
+                replacement = replacement.or(w.active);
+            }
+        }
+        replacement
+    }
+
+    /// Show `tab`, switching workspace if needed. Activating a tab outside
+    /// the split group leaves split view.
+    pub fn activate(&mut self, tab: TabId) -> bool {
+        if !self.essentials.contains(&tab) {
+            let Some(i) = self.workspaces.iter().position(|w| w.contains(tab)) else {
+                return false;
+            };
+            self.current = i;
+        }
+        if !self.split.contains(&tab) {
+            self.split.clear();
+        }
+        self.workspace_mut().active = Some(tab);
+        self.mru.retain(|t| *t != tab);
+        self.mru.insert(0, tab);
+        self.mru.truncate(64);
+        true
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: cycle essentials + workspace tabs.
+    pub fn cycle(&mut self, forward: bool) -> Option<TabId> {
+        let order: Vec<TabId> = self
+            .essentials
+            .iter()
+            .copied()
+            .chain(self.workspace().ordered())
+            .collect();
+        if order.is_empty() {
+            return None;
+        }
+        let i = self
+            .active()
+            .and_then(|a| order.iter().position(|t| *t == a))
+            .unwrap_or(0);
+        let n = order.len();
+        let next = order[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }];
+        self.activate(next);
+        Some(next)
+    }
+
+    /// Ctrl+Tab by recent use: forward = the previously used tab, backward
+    /// = the least recently used one (essentials and this space only).
+    pub fn cycle_recent(&mut self, forward: bool) -> Option<TabId> {
+        let order: Vec<TabId> = self
+            .essentials
+            .iter()
+            .copied()
+            .chain(self.workspace().ordered())
+            .collect();
+        let active = self.active();
+        let mut recent: Vec<TabId> = self
+            .mru
+            .iter()
+            .copied()
+            .filter(|t| order.contains(t) && Some(*t) != active)
+            .collect();
+        // Never-used tabs come after the used ones, in sidebar order.
+        let unused: Vec<TabId> = order
+            .iter()
+            .copied()
+            .filter(|t| !recent.contains(t) && Some(*t) != active)
+            .collect();
+        recent.extend(unused);
+        let next = if forward {
+            recent.first().copied()
+        } else {
+            recent.last().copied()
+        }?;
+        self.activate(next);
+        Some(next)
+    }
+
+    pub fn toggle_pin(&mut self, tab: TabId) {
+        for w in &mut self.workspaces {
+            if w.folders.iter().any(|f| f.tabs.contains(&tab)) {
+                w.detach(tab);
+                w.tabs.insert(0, tab);
+                self.pinned_urls.remove(&tab);
+                return;
+            }
+            if let Some(i) = w.pinned.iter().position(|t| *t == tab) {
+                w.pinned.remove(i);
+                w.tabs.insert(0, tab);
+                self.pinned_urls.remove(&tab);
+                return;
+            }
+            if let Some(i) = w.tabs.iter().position(|t| *t == tab) {
+                w.tabs.remove(i);
+                w.pinned.push(tab);
+                return;
+            }
+        }
+    }
+
+    /// Move a tab into or out of the essentials.
+    pub fn toggle_essential(&mut self, tab: TabId) {
+        if let Some(i) = self.essentials.iter().position(|t| *t == tab) {
+            self.essentials.remove(i);
+            let ws = self.workspace_mut();
+            ws.pinned.push(tab);
+            return;
+        }
+        let active_here = self.active() == Some(tab);
+        for w in &mut self.workspaces {
+            w.detach(tab);
+            if w.active == Some(tab) && !active_here {
+                let first = w.ordered().next();
+                w.active = first;
+            }
+        }
+        self.essentials.push(tab);
+    }
+
+    /// Move a tab within its list (pinned or regular) to `index`.
+    pub fn move_tab(&mut self, tab: TabId, index: usize) {
+        for list in
+            std::iter::once(&mut self.essentials).chain(self.workspaces.iter_mut().flat_map(|w| {
+                std::iter::once(&mut w.pinned)
+                    .chain(w.folders.iter_mut().map(|f| &mut f.tabs))
+                    .chain(std::iter::once(&mut w.tabs))
+            }))
+        {
+            if let Some(i) = list.iter().position(|t| *t == tab) {
+                list.remove(i);
+                list.insert(index.min(list.len()), tab);
+                return;
+            }
+        }
+    }
+
+    /// Move a tab to another workspace (end of its regular tabs).
+    pub fn move_to_workspace(&mut self, tab: TabId, workspace: u32) -> bool {
+        let Some(target) = self.workspaces.iter().position(|w| w.id == workspace) else {
+            return false;
+        };
+        if self.workspaces[target].contains(tab) || !self.contains(tab) {
+            return false;
+        }
+        let current = self.current;
+        let was_active = self.active() == Some(tab);
+        self.remove_tab(tab);
+        self.workspaces[target].tabs.push(tab);
+        if self.workspaces[target].active.is_none() {
+            self.workspaces[target].active = Some(tab);
+        }
+        self.current = current;
+        if was_active && self.active().is_none() {
+            self.workspace_mut().active = None;
+        }
+        true
+    }
+
+    /// Show `tabs` side by side, left to right. The active tab stays active
+    /// if it is in the group; otherwise the first one becomes active.
+    pub fn split(&mut self, tabs: &[TabId]) -> bool {
+        let mut set: Vec<TabId> = Vec::new();
+        for t in tabs {
+            if self.contains(*t) && !set.contains(t) {
+                set.push(*t);
+            }
+        }
+        if !(2..=MAX_SPLIT).contains(&set.len()) {
+            return false;
+        }
+        // Keep the active tab focused if it is part of the group.
+        let focus = self.active().filter(|a| set.contains(a)).unwrap_or(set[0]);
+        self.split = set;
+        self.activate(focus);
+        true
+    }
+
+    pub fn unsplit(&mut self) {
+        self.split.clear();
+    }
+
+    pub fn add_workspace(&mut self, name: &str, icon: &str) -> u32 {
+        let id = self.next_workspace;
+        self.next_workspace += 1;
+        let color = COLORS[(id as usize - 1) % COLORS.len()];
+        self.workspaces.push(Workspace::new(id, name, icon, color));
+        id
+    }
+
+    pub fn switch_workspace(&mut self, id: u32) -> bool {
+        let Some(i) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        if i != self.current {
+            self.current = i;
+            self.split.clear();
+        }
+        true
+    }
+
+    /// Next/previous workspace (Ctrl+Alt+Arrow).
+    pub fn cycle_workspace(&mut self, forward: bool) {
+        let n = self.workspaces.len();
+        let i = if forward {
+            (self.current + 1) % n
+        } else {
+            (self.current + n - 1) % n
+        };
+        let id = self.workspaces[i].id;
+        self.switch_workspace(id);
+    }
+
+    pub fn rename_workspace(&mut self, id: u32, name: &str, icon: Option<&str>) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
+            name.clone_into(&mut w.name);
+            if let Some(icon) = icon {
+                icon.clone_into(&mut w.icon);
+            }
+        }
+    }
+
+    /// Delete a workspace (never the last one). Returns its tabs, which the
+    /// caller closes.
+    pub fn remove_workspace(&mut self, id: u32) -> Vec<TabId> {
+        if self.workspaces.len() < 2 {
+            return Vec::new();
+        }
+        let Some(i) = self.workspaces.iter().position(|w| w.id == id) else {
+            return Vec::new();
+        };
+        let w = self.workspaces.remove(i);
+        self.split.retain(|t| !w.contains(*t));
+        if self.split.len() < 2 {
+            self.split.clear();
+        }
+        if self.current >= i && self.current > 0 {
+            self.current -= 1;
+        }
+        w.ordered().collect()
+    }
+
+    /// A new window's model with the same spaces (name, icon, colour) but
+    /// no tabs, so spaces look the same in every window.
+    pub fn spaces_like(other: &Model) -> Self {
+        let mut m = Self::default();
+        m.workspaces = other
+            .workspaces
+            .iter()
+            .map(|w| Workspace::new(w.id, &w.name, &w.icon, &w.color))
+            .collect();
+        m.next_workspace = other.next_workspace;
+        m.current = other.current.min(m.workspaces.len().saturating_sub(1));
+        m
+    }
+
+    /// Take `other`'s space definitions: same ids get its name, icon and
+    /// colour; spaces it has and we lack are added (empty). Our own extra
+    /// spaces and all tabs are kept.
+    pub fn sync_spaces_from(&mut self, other: &Model) {
+        for o in &other.workspaces {
+            match self.workspaces.iter_mut().find(|w| w.id == o.id) {
+                Some(w) => {
+                    o.name.clone_into(&mut w.name);
+                    o.icon.clone_into(&mut w.icon);
+                    o.color.clone_into(&mut w.color);
+                    o.theme.clone_into(&mut w.theme);
+                }
+                None => {
+                    let mut w = Workspace::new(o.id, &o.name, &o.icon, &o.color);
+                    o.theme.clone_into(&mut w.theme);
+                    o.profile.clone_into(&mut w.profile);
+                    self.workspaces.push(w);
+                }
+            }
+        }
+        self.next_workspace = self.next_workspace.max(other.next_workspace);
+    }
+
+    /// Put `new` where `old` is (essentials, pinned, tabs, folders, split,
+    /// active, recent use, pinned URL, name): a tab reopened in another
+    /// profile keeps its place.
+    pub fn replace_tab(&mut self, old: TabId, new: TabId) {
+        let swap = |v: &mut Vec<TabId>| {
+            for t in v.iter_mut() {
+                if *t == old {
+                    *t = new;
+                }
+            }
+        };
+        swap(&mut self.essentials);
+        swap(&mut self.split);
+        swap(&mut self.mru);
+        for w in &mut self.workspaces {
+            swap(&mut w.pinned);
+            swap(&mut w.tabs);
+            for f in &mut w.folders {
+                swap(&mut f.tabs);
+            }
+            if w.active == Some(old) {
+                w.active = Some(new);
+            }
+        }
+        if let Some(u) = self.pinned_urls.remove(&old) {
+            self.pinned_urls.insert(new, u);
+        }
+        if let Some(n) = self.names.remove(&old) {
+            self.names.insert(new, n);
+        }
+        if let Some((a, b)) = self.bg_anchor {
+            self.bg_anchor = Some((
+                if a == old { new } else { a },
+                if b == old { new } else { b },
+            ));
+        }
+    }
+
+    /// Profile id of the space holding `tab` (`""` = default; essentials
+    /// belong to no space and use the default).
+    pub fn profile_of(&self, tab: TabId) -> &str {
+        self.workspaces
+            .iter()
+            .find(|w| w.contains(tab))
+            .map_or("", |w| w.profile.as_str())
+    }
+
+    /// Tabs of workspace `id` (pinned, folders, tabs).
+    pub fn workspace_tabs(&self, id: u32) -> Vec<TabId> {
+        self.workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| {
+                w.pinned
+                    .iter()
+                    .chain(w.folders.iter().flat_map(|f| &f.tabs))
+                    .chain(&w.tabs)
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Remember the page a pinned tab resets to.
+    pub fn set_pinned_url(&mut self, tab: TabId, url: &str) {
+        if self.workspaces.iter().any(|w| w.is_pinned(tab)) || self.essentials.contains(&tab) {
+            self.pinned_urls.insert(tab, url.to_owned());
+        }
+    }
+
+    /// Give a tab a custom name (`""` restores the page title).
+    pub fn rename(&mut self, tab: TabId, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.names.remove(&tab);
+        } else {
+            self.names.insert(tab, name.chars().take(120).collect());
+        }
+    }
+
+    /// New folder in the current workspace; `with` moves those tabs in.
+    pub fn add_folder(&mut self, name: &str, with: &[TabId]) -> u32 {
+        let id = self.next_folder.max(1);
+        self.next_folder = id + 1;
+        let ws = self.workspace_mut();
+        let mut tabs = Vec::new();
+        for t in with {
+            if ws.contains(*t) {
+                ws.detach(*t);
+                tabs.push(*t);
+            }
+        }
+        ws.folders.push(Folder {
+            id,
+            name: name.to_owned(),
+            collapsed: false,
+            tabs,
+            feed: None,
+            icon: String::new(),
+        });
+        id
+    }
+
+    /// Drop `tab` onto `target` (both in the current workspace): `tab` joins
+    /// `target`'s folder, or the two start a new folder named `name` at
+    /// `target`'s place. Returns the folder id.
+    pub fn group_tabs(&mut self, target: TabId, tab: TabId, name: &str) -> Option<u32> {
+        if target == tab {
+            return None;
+        }
+        let ws = self.workspace();
+        if !ws.contains(target) || !ws.contains(tab) || ws.pinned.contains(&target) {
+            return None;
+        }
+        if let Some(f) = ws.folders.iter().find(|f| f.tabs.contains(&target)) {
+            let id = f.id;
+            let ws = self.workspace_mut();
+            ws.detach(tab);
+            let f = ws.folders.iter_mut().find(|f| f.id == id)?;
+            let at = f
+                .tabs
+                .iter()
+                .position(|t| *t == target)
+                .map_or(f.tabs.len(), |i| i + 1);
+            f.tabs.insert(at, tab);
+            return Some(id);
+        }
+        Some(self.add_folder(name, &[target, tab]))
+    }
+
+    /// A live folder showing the items of an RSS/Atom feed.
+    pub fn add_live_folder(&mut self, name: &str, feed: &str) -> u32 {
+        let id = self.add_folder(name, &[]);
+        for w in &mut self.workspaces {
+            if let Some(f) = w.folders.iter_mut().find(|f| f.id == id) {
+                f.feed = Some(feed.to_owned());
+            }
+        }
+        id
+    }
+
+    /// Every live folder: (folder id, feed URL).
+    pub fn live_folders(&self) -> Vec<(u32, String)> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.folders.iter())
+            .filter_map(|f| f.feed.clone().map(|u| (f.id, u)))
+            .collect()
+    }
+
+    /// Move a tab into a folder of its workspace.
+    pub fn move_to_folder(&mut self, tab: TabId, folder: u32) -> bool {
+        for w in &mut self.workspaces {
+            if w.contains(tab) && w.folders.iter().any(|f| f.id == folder) {
+                w.detach(tab);
+                if let Some(f) = w.folders.iter_mut().find(|f| f.id == folder) {
+                    f.tabs.push(tab);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn toggle_folder(&mut self, folder: u32) {
+        for w in &mut self.workspaces {
+            if let Some(f) = w.folders.iter_mut().find(|f| f.id == folder) {
+                f.collapsed = !f.collapsed;
+            }
+        }
+    }
+
+    pub fn rename_folder(&mut self, folder: u32, name: &str) {
+        for w in &mut self.workspaces {
+            if let Some(f) = w.folders.iter_mut().find(|f| f.id == folder) {
+                name.clone_into(&mut f.name);
+            }
+        }
+    }
+
+    pub fn set_folder_icon(&mut self, folder: u32, icon: &str) {
+        for w in &mut self.workspaces {
+            if let Some(f) = w.folders.iter_mut().find(|f| f.id == folder) {
+                icon.clone_into(&mut f.icon);
+            }
+        }
+    }
+
+    /// Delete a folder; its tabs become pinned tabs.
+    pub fn remove_folder(&mut self, folder: u32) {
+        for w in &mut self.workspaces {
+            if let Some(i) = w.folders.iter().position(|f| f.id == folder) {
+                let f = w.folders.remove(i);
+                w.pinned.extend(f.tabs);
+            }
+        }
+    }
+
+    /// Regular (unpinned) tabs of the current workspace.
+    pub fn unpinned(&self) -> Vec<TabId> {
+        self.workspace().tabs.clone()
+    }
+
+    /// Positional form for the session file.
+    pub fn to_layout(&self, index_of: impl Fn(TabId) -> Option<usize>) -> Layout {
+        let map = |v: &[TabId]| v.iter().filter_map(|t| index_of(*t)).collect();
+        Layout {
+            essentials: map(&self.essentials),
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|w| WorkspaceLayout {
+                    name: w.name.clone(),
+                    icon: w.icon.clone(),
+                    color: w.color.clone(),
+                    profile: w.profile.clone(),
+                    theme: w.theme.clone(),
+                    pinned: map(&w.pinned),
+                    tabs: map(&w.tabs),
+                    active: w.active.and_then(&index_of),
+                    folders: w
+                        .folders
+                        .iter()
+                        .map(|f| FolderLayout {
+                            name: f.name.clone(),
+                            collapsed: f.collapsed,
+                            tabs: map(&f.tabs),
+                            feed: f.feed.clone(),
+                            icon: f.icon.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            current: self.current,
+            split: map(&self.split),
+            compact: self.compact,
+            split_layout: self.split_layout,
+            sidebar_right: self.sidebar_right,
+            pinned_urls: self
+                .pinned_urls
+                .iter()
+                .filter_map(|(t, u)| index_of(*t).map(|i| (i, u.clone())))
+                .collect(),
+            names: self
+                .names
+                .iter()
+                .filter_map(|(t, n)| index_of(*t).map(|i| (i, n.clone())))
+                .collect(),
+        }
+    }
+
+    /// Rebuild from a saved layout; `tabs[i]` is the restored tab for saved
+    /// index `i`. Tabs the layout does not mention go to the current
+    /// workspace.
+    pub fn from_layout(layout: &Layout, tabs: &[TabId]) -> Self {
+        let get = |v: &[usize]| -> Vec<TabId> {
+            v.iter().filter_map(|i| tabs.get(*i).copied()).collect()
+        };
+        let mut m = Self {
+            essentials: get(&layout.essentials),
+            workspaces: Vec::new(),
+            current: 0,
+            split: Vec::new(),
+            compact: layout.compact,
+            split_layout: layout.split_layout,
+            sidebar_right: layout.sidebar_right,
+            pinned_urls: layout
+                .pinned_urls
+                .iter()
+                .filter_map(|(i, u)| tabs.get(*i).map(|t| (*t, u.clone())))
+                .collect(),
+            names: layout
+                .names
+                .iter()
+                .filter_map(|(i, n)| tabs.get(*i).map(|t| (*t, n.clone())))
+                .collect(),
+            mru: Vec::new(),
+            prefer_recent: true,
+            next_folder: 1,
+            next_workspace: 1,
+            bg_anchor: None,
+        };
+        for wl in &layout.workspaces {
+            let id = m.next_workspace;
+            m.next_workspace += 1;
+            let mut w = Workspace::new(id, &wl.name, &wl.icon, &wl.color);
+            w.pinned = get(&wl.pinned);
+            w.tabs = get(&wl.tabs);
+            w.active = wl.active.and_then(|i| tabs.get(i).copied());
+            w.profile = wl.profile.clone();
+            w.theme = wl.theme.clone();
+            for fl in &wl.folders {
+                let fid = m.next_folder.max(1);
+                m.next_folder = fid + 1;
+                w.folders.push(Folder {
+                    id: fid,
+                    name: fl.name.clone(),
+                    collapsed: fl.collapsed,
+                    tabs: get(&fl.tabs),
+                    feed: fl.feed.clone(),
+                    icon: fl.icon.clone(),
+                });
+            }
+            m.workspaces.push(w);
+        }
+        if m.workspaces.is_empty() {
+            let d = Self::default();
+            m.workspaces = d.workspaces;
+            m.next_workspace = d.next_workspace;
+        }
+        m.current = layout.current.min(m.workspaces.len() - 1);
+        for t in tabs {
+            if !m.contains(*t) {
+                m.workspace_mut().tabs.push(*t);
+            }
+        }
+        if m.active().is_none() {
+            let first = m
+                .workspace()
+                .ordered()
+                .next()
+                .or(m.essentials.first().copied());
+            m.workspace_mut().active = first;
+        }
+        let split = get(&layout.split);
+        if split.len() >= 2 {
+            m.split = split;
+        }
+        m
+    }
+}
+
+/// [`Model`] with tabs replaced by positions in the saved tab list.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Layout {
+    pub essentials: Vec<usize>,
+    pub workspaces: Vec<WorkspaceLayout>,
+    pub current: usize,
+    pub split: Vec<usize>,
+    pub compact: bool,
+    #[serde(default)]
+    pub split_layout: SplitLayout,
+    #[serde(default)]
+    pub sidebar_right: bool,
+    #[serde(default)]
+    pub pinned_urls: Vec<(usize, String)>,
+    #[serde(default)]
+    pub names: Vec<(usize, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderLayout {
+    pub name: String,
+    pub collapsed: bool,
+    pub tabs: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WorkspaceLayout {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub pinned: Vec<usize>,
+    pub tabs: Vec<usize>,
+    pub active: Option<usize>,
+    #[serde(default)]
+    pub folders: Vec<FolderLayout>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theme: String,
+}
+
+impl WorkspaceLayout {
+    /// Saved tab indices that belong to this space (pinned, tabs, folders).
+    pub fn tab_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pinned
+            .iter()
+            .chain(&self.tabs)
+            .chain(self.folders.iter().flat_map(|f| &f.tabs))
+            .copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(n: u64) -> TabId {
+        TabId(n)
+    }
+
+    #[test]
+    fn replace_tab_keeps_place() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        m.add_tab(t(2), false);
+        m.toggle_pin(t(1));
+        m.set_pinned_url(t(1), "https://a.test/");
+        m.replace_tab(t(1), t(9));
+        assert_eq!(m.workspace().pinned, vec![t(9)]);
+        assert_eq!(
+            m.pinned_urls.get(&t(9)).map(String::as_str),
+            Some("https://a.test/")
+        );
+        assert_eq!(m.workspace_tabs(m.workspace().id), vec![t(9), t(2)]);
+    }
+
+    #[test]
+    fn cycle_recent_and_neighbour_close() {
+        let mut m = Model::default();
+        for n in 1..=3 {
+            m.add_tab(t(n), false);
+        }
+        m.activate(t(1));
+        m.activate(t(3));
+        assert_eq!(m.cycle_recent(true), Some(t(1)), "back to the previous tab");
+        m.prefer_recent = false;
+        m.activate(t(2));
+        m.remove_tab(t(2));
+        assert_eq!(
+            m.active(),
+            Some(t(3)),
+            "neighbour below, not the recent tab"
+        );
+    }
+
+    #[test]
+    fn new_tabs_open_after_active_and_activate() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        m.add_tab(t(2), false);
+        m.activate(t(1));
+        m.add_tab(t(3), false);
+        assert_eq!(m.workspace().tabs, [t(1), t(3), t(2)]);
+        assert_eq!(m.active(), Some(t(3)));
+        m.add_tab(t(4), true);
+        assert_eq!(m.active(), Some(t(3)));
+        assert_eq!(m.visible(), [t(3)]);
+    }
+
+    #[test]
+    fn dropping_a_tab_on_a_tab_groups_them() {
+        let mut m = Model::default();
+        for i in 1..=4 {
+            m.add_tab(t(i), false);
+        }
+        let f = m.group_tabs(t(1), t(3), "Group").unwrap();
+        assert_eq!(m.workspace().folders[0].tabs, [t(1), t(3)]);
+        assert_eq!(m.workspace().tabs, [t(2), t(4)]);
+        // Onto a tab already in a folder: joins it, right after the target.
+        assert_eq!(m.group_tabs(t(1), t(4), "x"), Some(f));
+        assert_eq!(m.workspace().folders[0].tabs, [t(1), t(4), t(3)]);
+        assert_eq!(m.workspace().folders.len(), 1);
+        assert_eq!(m.group_tabs(t(2), t(2), "x"), None);
+    }
+
+    #[test]
+    fn folders_group_tabs_and_round_trip() {
+        let mut m = Model::default();
+        for i in 1..=4 {
+            m.add_tab(t(i), false);
+        }
+        let f = m.add_folder("Reading", &[t(2), t(3)]);
+        assert_eq!(m.workspace().folders[0].tabs, [t(2), t(3)]);
+        assert_eq!(m.workspace().tabs, [t(1), t(4)]);
+        assert_eq!(
+            m.workspace().ordered().collect::<Vec<_>>(),
+            [t(2), t(3), t(1), t(4)]
+        );
+        assert!(m.workspace().is_pinned(t(2)));
+        assert!(m.move_to_folder(t(4), f));
+        m.toggle_folder(f);
+        m.rename(t(1), "Mail");
+        m.set_pinned_url(t(2), "https://pinned.test/");
+        m.split_layout = SplitLayout::Horizontal;
+        let order = m.all_tabs();
+        let layout = m.to_layout(|x| order.iter().position(|o| *o == x));
+        let back: Layout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        let fresh: Vec<TabId> = (10..14).map(TabId).collect();
+        let r = Model::from_layout(&back, &fresh);
+        let map = |x: TabId| fresh[order.iter().position(|o| *o == x).unwrap()];
+        assert_eq!(r.workspace().folders[0].name, "Reading");
+        assert!(r.workspace().folders[0].collapsed);
+        assert_eq!(
+            r.workspace().folders[0].tabs,
+            [map(t(2)), map(t(3)), map(t(4))]
+        );
+        assert_eq!(r.names.get(&map(t(1))).map(String::as_str), Some("Mail"));
+        assert_eq!(
+            r.pinned_urls.get(&map(t(2))).map(String::as_str),
+            Some("https://pinned.test/")
+        );
+        assert_eq!(r.split_layout, SplitLayout::Horizontal);
+        m.remove_folder(f);
+        assert_eq!(m.workspace().pinned, [t(2), t(3), t(4)]);
+    }
+
+    #[test]
+    fn new_windows_share_space_definitions() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        let w = m.add_workspace("Work", "W");
+        m.switch_workspace(w);
+        let n = Model::spaces_like(&m);
+        assert_eq!(n.workspaces.len(), 2);
+        assert_eq!(n.workspace().name, "Work");
+        assert!(n.all_tabs().is_empty());
+        let mut other = n.clone();
+        m.rename_workspace(w, "Office", Some("O"));
+        let z = m.add_workspace("Zen", "Z");
+        other.sync_spaces_from(&m);
+        assert_eq!(
+            other.workspaces.iter().find(|x| x.id == w).unwrap().name,
+            "Office"
+        );
+        assert!(other.workspaces.iter().any(|x| x.id == z));
+    }
+
+    #[test]
+    fn closing_picks_most_recently_used() {
+        let mut m = Model::default();
+        for i in 1..=4 {
+            m.add_tab(t(i), false);
+        }
+        m.activate(t(1));
+        m.activate(t(3));
+        assert_eq!(m.remove_tab(t(3)), Some(t(1)), "MRU wins over neighbour");
+    }
+
+    #[test]
+    fn background_tabs_keep_opening_order() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        for i in 2..=4 {
+            m.add_tab(t(i), true);
+        }
+        assert_eq!(m.workspace().tabs, [t(1), t(2), t(3), t(4)]);
+        m.add_tab(t(5), false);
+        assert_eq!(m.workspace().tabs, [t(1), t(5), t(2), t(3), t(4)]);
+    }
+
+    #[test]
+    fn closing_active_picks_tab_below_then_above() {
+        let mut m = Model::default();
+        for i in 1..=3 {
+            m.add_tab(t(i), false);
+        }
+        m.activate(t(2));
+        assert_eq!(m.remove_tab(t(2)), Some(t(3)));
+        assert_eq!(m.remove_tab(t(3)), Some(t(1)));
+        assert_eq!(m.remove_tab(t(1)), None);
+        assert!(m.visible().is_empty());
+    }
+
+    #[test]
+    fn split_shows_group_until_other_tab_activated() {
+        let mut m = Model::default();
+        for i in 1..=3 {
+            m.add_tab(t(i), false);
+        }
+        assert!(m.split(&[t(1), t(2)]));
+        assert_eq!(m.visible(), [t(1), t(2)]);
+        m.activate(t(2));
+        assert_eq!(m.visible(), [t(1), t(2)]);
+        m.activate(t(3));
+        assert_eq!(m.visible(), [t(3)]);
+        assert!(!m.split(&[t(1)]));
+        // Unknown tabs are dropped: three known tabs still split.
+        assert!(m.split(&[t(1), t(2), t(3), t(9)]));
+        assert_eq!(m.visible(), [t(1), t(2), t(3)]);
+    }
+
+    #[test]
+    fn closing_split_member_collapses_split() {
+        let mut m = Model::default();
+        for i in 1..=2 {
+            m.add_tab(t(i), false);
+        }
+        m.split(&[t(1), t(2)]);
+        m.remove_tab(t(2));
+        assert!(m.split.is_empty());
+        assert_eq!(m.visible(), [t(1)]);
+    }
+
+    #[test]
+    fn workspaces_keep_their_own_active_tab() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        let work = m.add_workspace("Work", "W");
+        m.switch_workspace(work);
+        assert_eq!(m.visible(), Vec::<TabId>::new());
+        m.add_tab(t(2), false);
+        assert_eq!(m.visible(), [t(2)]);
+        m.cycle_workspace(true);
+        assert_eq!(m.visible(), [t(1)]);
+        // Activating a tab in another workspace switches to it.
+        m.activate(t(2));
+        assert_eq!(m.workspace().id, work);
+        assert_eq!(m.remove_workspace(work), [t(2)]);
+        assert_eq!(m.workspaces.len(), 1);
+        assert_eq!(m.remove_workspace(m.workspaces[0].id), Vec::<TabId>::new());
+    }
+
+    #[test]
+    fn essentials_are_shared_across_workspaces() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        m.add_tab(t(2), false);
+        m.toggle_essential(t(1));
+        assert_eq!(m.essentials, [t(1)]);
+        assert_eq!(m.workspace().tabs, [t(2)]);
+        let w = m.add_workspace("Two", "2");
+        m.switch_workspace(w);
+        m.activate(t(1));
+        assert_eq!(m.workspace().id, w, "essentials do not switch workspace");
+        assert_eq!(m.visible(), [t(1)]);
+        m.toggle_essential(t(1));
+        assert_eq!(m.workspace().pinned, [t(1)]);
+    }
+
+    #[test]
+    fn pin_moves_between_sections_and_cycle_wraps() {
+        let mut m = Model::default();
+        for i in 1..=3 {
+            m.add_tab(t(i), false);
+        }
+        m.toggle_pin(t(3));
+        assert_eq!(m.workspace().pinned, [t(3)]);
+        assert_eq!(
+            m.workspace().ordered().collect::<Vec<_>>(),
+            [t(3), t(1), t(2)]
+        );
+        m.activate(t(2));
+        assert_eq!(m.cycle(true), Some(t(3)));
+        assert_eq!(m.cycle(false), Some(t(2)));
+        m.toggle_pin(t(3));
+        assert_eq!(m.workspace().tabs, [t(3), t(1), t(2)]);
+        m.move_tab(t(3), 9);
+        assert_eq!(m.workspace().tabs, [t(1), t(2), t(3)]);
+    }
+
+    #[test]
+    fn move_to_workspace() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        m.add_tab(t(2), false);
+        let w = m.add_workspace("B", "B");
+        assert!(m.move_to_workspace(t(2), w));
+        assert_eq!(m.active(), Some(t(1)));
+        assert_eq!(m.workspaces[1].tabs, [t(2)]);
+        assert_eq!(m.workspaces[1].active, Some(t(2)));
+        assert!(!m.move_to_workspace(t(2), w));
+    }
+
+    #[test]
+    fn layout_round_trip() {
+        let mut m = Model::default();
+        for i in 1..=5 {
+            m.add_tab(t(i), false);
+        }
+        m.toggle_essential(t(1));
+        m.toggle_pin(t(2));
+        let w = m.add_workspace("Work", "W");
+        m.move_to_workspace(t(5), w);
+        m.split(&[t(3), t(4)]);
+        m.compact = true;
+        let order = m.all_tabs();
+        let layout = m.to_layout(|tab| order.iter().position(|x| *x == tab));
+        let json = serde_json::to_string(&layout).unwrap();
+        let back: Layout = serde_json::from_str(&json).unwrap();
+        let fresh: Vec<TabId> = (100..105).map(TabId).collect();
+        let r = Model::from_layout(&back, &fresh);
+        let map = |x: TabId| fresh[order.iter().position(|o| *o == x).unwrap()];
+        assert_eq!(r.essentials, [map(t(1))]);
+        assert_eq!(r.workspace().pinned, [map(t(2))]);
+        assert_eq!(r.workspaces[1].tabs, [map(t(5))]);
+        assert_eq!(r.visible(), [map(t(3)), map(t(4))]);
+        assert!(r.compact);
+    }
+
+    #[test]
+    fn from_empty_layout_puts_tabs_in_default_workspace() {
+        let r = Model::from_layout(&Layout::default(), &[t(7), t(8)]);
+        assert_eq!(r.workspace().tabs, [t(7), t(8)]);
+        assert_eq!(r.active(), Some(t(7)));
+    }
+}

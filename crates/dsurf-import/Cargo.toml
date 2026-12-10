@@ -1,0 +1,21 @@
+[package]
+name = "dsurf-import"
+description = "Read bookmarks and history from other browsers (adapted from Zephium)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.37", default-features = false, features = ["bundled"] }
+serde_json.workspace = true
+tempfile = "3"
+url = "2"
+plist = { version = "1.7", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tasks</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<header class="bar">
+  <span class="logo"><i data-ic="check-square"></i></span><span class="title">Tasks</span>
+  <span class="grow"></span>
+  <div class="seg" id="views" role="group" aria-label="View">
+    <button data-v="list" title="List (L)"><i data-ic="list" class="sm"></i> List</button>
+    <button data-v="week" title="Week (W)"><i data-ic="calendar-blank" class="sm"></i> Week</button>
+  </div>
+  <button class="icon-btn" id="density" title="Compact rows" aria-label="Compact rows"><i data-ic="rows"></i></button>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</header>
+<div class="lib tk">
+  <nav class="lib-tabs tk-nav" id="nav" aria-label="Task lists"></nav>
+  <div class="lib-main tk-main" id="main"><div class="inner" id="inner"></div></div>
+  <aside class="tk-detail" id="detail" hidden aria-label="Task details"></aside>
+</div>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="md.js"></script>
+<script src="when.js"></script>
+<script src="tasks.js"></script>
+</body>
+</html>

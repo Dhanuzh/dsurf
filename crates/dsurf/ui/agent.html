@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dsurf agent</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<script src="md.js"></script>
+<link rel="stylesheet" href="agent.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div id="resizer" title="Drag to resize · double-click to reset"></div>
+<header>
+  <span class="title"><i data-ic="sparkle" class="accent-ic"></i>Agent</span>
+  <nav id="tabs" role="tablist">
+    <button data-view="chat" aria-selected="true">Chat</button>
+    <button data-view="inbox" aria-selected="false">Inbox <span id="inbox-badge" hidden></span></button>
+    <button data-view="history" aria-selected="false">History</button>
+  </nav>
+  <span class="grow"></span>
+  <button id="new-chat" title="New chat" aria-label="New chat"><i data-ic="plus"></i></button>
+  <button id="close" title="Close (Ctrl+Shift+E)" aria-label="Close agent panel"><i data-ic="x"></i></button>
+</header>
+<section id="setup" hidden>
+  <h2>Connect a model</h2>
+  <p>The agent needs a model. Paste an Anthropic key, use dcode-ai, or pick another provider (OpenAI, OpenRouter, Gemini, or a local model with Ollama or LM Studio). Keys stay in the system keychain.</p>
+  <form id="key-form" autocomplete="off">
+    <input id="key" type="password" placeholder="Anthropic key: sk-ant-…" aria-label="Anthropic API key">
+    <button type="submit">Save</button>
+  </form>
+  <div class="setup-alt">
+    <button id="use-dcode" type="button"><i data-ic="terminal-window"></i>Use dcode-ai</button>
+    <button id="other-provider" type="button"><i data-ic="sliders-horizontal"></i>Other providers…</button>
+  </div>
+</section>
+<main id="inbox" hidden aria-live="polite"></main>
+<main id="history" hidden></main>
+<main id="thread" aria-live="polite">
+  <div id="empty">
+    <div class="big"><i data-ic="sparkle" class="xl"></i></div>
+    <h2>What can I do on this page?</h2>
+    <div id="suggest"></div>
+    <p class="muted fine">Leaving the site, buying, deleting, sending or typing personal data always asks you first. Passwords are never typed. Page text is treated as untrusted.</p>
+  </div>
+</main>
+<footer>
+  <div id="ctx-row">
+    <div id="context" title="The agent works on this tab"><span id="ctx-icon"></span><span id="ctx-text">No tab</span></div>
+    <button id="model" title="Model · change in Settings › AI Agent"><i data-ic="cpu"></i><span id="model-name"></span></button>
+  </div>
+  <div id="composer">
+    <textarea id="input" rows="1" placeholder="Ask about this page…" aria-label="Message"></textarea>
+    <div id="row">
+      <div id="modes" role="radiogroup" aria-label="Mode">
+        <button data-mode="ask" aria-checked="true">Ask</button>
+        <button data-mode="act" aria-checked="false">Agent</button>
+      </div>
+      <label id="bg-wrap" title="Run in the isolated agent profile while you keep browsing; results go to the Inbox"><input type="checkbox" id="bg"> Background</label>
+      <select id="repeat" title="Repeat this task on a schedule (runs in the background)" aria-label="Repeat">
+        <option value="0">Once</option><option value="60">Hourly</option><option value="1440">Daily</option><option value="10080">Weekly</option>
+      </select>
+      <span class="grow"></span>
+      <span id="usage" class="muted"></span>
+      <button id="stop" hidden title="Stop"><i data-ic="stop"></i>Stop</button>
+      <button id="send" title="Send (Enter)" aria-label="Send"><i data-ic="paper-plane-right"></i></button>
+    </div>
+  </div>
+</footer>
+<script src="theme.js"></script>
+<script src="agent.js"></script>
+</body>
+</html>

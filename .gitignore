@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+*.log
+.env
+.claude/settings.local.json
+# local agent session data
+.dcode-ai/

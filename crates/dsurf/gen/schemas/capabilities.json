@@ -1,0 +1,1 @@
+{"none":{"identifier":"none","description":"dsurf's views talk to the browser over the dsurf scheme; no view gets Tauri IPC.","local":true,"permissions":[]}}

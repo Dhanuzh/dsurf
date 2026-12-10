@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Work</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<script src="md.js"></script>
+<link rel="stylesheet" href="work.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<aside id="rail">
+  <div class="rail-head"><span class="logo"><i data-ic="tree-structure"></i></span><span class="title">Work</span></div>
+  <button class="btn primary new" id="new"><i data-ic="plus" class="sm"></i>New work</button>
+  <div id="list"></div>
+</aside>
+<main id="main">
+  <header id="bar">
+    <span id="w-title" class="w-title">Work</span>
+    <span id="w-status" class="chip"></span>
+    <span class="grow"></span>
+    <button class="btn ghost" id="stop" hidden><i data-ic="stop" class="sm"></i>Stop</button>
+    <button class="icon-btn" id="del" title="Delete this work" hidden><i data-ic="trash"></i></button>
+    <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+  </header>
+  <div id="canvas">
+    <div id="world"><svg id="edges"></svg><div id="nodes"></div></div>
+  </div>
+  <div id="zoom">
+    <button class="icon-btn" id="z-out" title="Zoom out"><i data-ic="magnifying-glass-minus"></i></button>
+    <span id="z-val">100%</span>
+    <button class="icon-btn" id="z-in" title="Zoom in"><i data-ic="magnifying-glass-plus"></i></button>
+    <button class="icon-btn" id="z-fit" title="Fit to view"><i data-ic="frame-corners"></i></button>
+  </div>
+  <div id="empty" hidden>
+    <div class="hero">
+      <span class="hero-ic"><i data-ic="tree-structure" class="xl"></i></span>
+      <h1>Describe an outcome.</h1>
+      <p>Plan a trip, compare vendors, research a topic. Helpers browse in parallel, every step shows up here, and the result stays on the canvas.</p>
+      <div class="chips" id="examples"></div>
+    </div>
+  </div>
+  <form id="composer" autocomplete="off">
+    <i data-ic="sparkle" class="accent-ic"></i>
+    <textarea id="goal" rows="1" placeholder="Describe an outcome… e.g. compare three uptime monitors for a small team"></textarea>
+    <button class="btn primary" id="go" type="submit"><i data-ic="paper-plane-right" class="sm"></i>Start</button>
+  </form>
+  <div id="note" class="model-note" hidden></div>
+</main>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="work.js"></script>
+</body>
+</html>

@@ -1,0 +1,2855 @@
+//! dsurf's engine on Tauri 2 and the system web view: WebView2 (Edge's
+//! Chromium) on Windows, WebKitGTK on Linux.
+//!
+//! One frameless window per dsurf window. Every piece is a child web view
+//! placed by [`WebEngine::relayout`]: the sidebar (dsurf's UI), the page of
+//! each tab, the command bar, the right dock, the top bar, split handles and
+//! Glance previews. Pages are untrusted and get no IPC; dsurf's own views
+//! talk to the browser through the `dsurf` scheme (see [`ui_host`]).
+//!
+//! Threading: every method runs on the main (UI) thread. Web view callbacks
+//! arrive there too; work that must not run inside them (creating a web
+//! view, the app's own pump) goes through [`post_ui`].
+
+pub mod test_hosts;
+pub mod ui_host;
+#[cfg(windows)]
+mod win;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use dsurf_engine::{
+    CallId, Capabilities, Engine, EngineError, EngineEvent, EventSink, HistoryEntry, Lifecycle,
+    ProfileId, ProfileSpec, ProfileStorage, RequestFilter, Result, SandboxStatus, TabId,
+    TabOptions, TabState, WindowId, validate_history, validate_url,
+};
+use serde_json::{Value, json};
+use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
+use tauri::window::{Color, WindowBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
+
+pub use ui_host::{UiCommand, UiConfig, UiFiles, query_param, ui_origin, ui_url};
+
+/// A key press, for [`Accelerators`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPress {
+    /// Windows virtual key code (used on every platform).
+    pub key_code: i32,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// Command key on macOS.
+    pub meta: bool,
+}
+
+/// Maps a key press to a shell command name, or `None` to let the page
+/// have it. Called for every accelerator key, so keep it cheap.
+pub type Accelerators = Arc<dyn Fn(KeyPress) -> Option<String> + Send + Sync>;
+
+/// Extra early document script per main-frame navigation (URL → source).
+pub type PageHook = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Construction options for [`WebEngine`].
+#[derive(Clone)]
+pub struct EngineConfig {
+    /// Profiles live in `<root>/<dir_name>`.
+    pub root_cache_path: PathBuf,
+    /// Leave the app when the last window closes (interactive mode).
+    pub quit_when_last_window_closes: bool,
+    /// Serve `https://{a,b,c,d}.test/` offline (selftest only).
+    pub serve_test_hosts: bool,
+    /// Network request filter (dsurf Shields).
+    pub request_filter: Option<Arc<dyn RequestFilter>>,
+    /// dsurf's own UI (sidebar) in every window.
+    pub ui: Option<UiConfig>,
+    /// Browser keyboard shortcuts, reported as [`EngineEvent::Accelerator`].
+    pub accelerators: Option<Accelerators>,
+    /// Where downloads are saved (`None`: downloads are refused).
+    pub download_dir: Option<PathBuf>,
+    /// Early document script per main-frame navigation. When set it
+    /// replaces the built-in Alt+click Glance hook.
+    pub page_hook: Option<PageHook>,
+}
+
+impl std::fmt::Debug for EngineConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineConfig")
+            .field("root_cache_path", &self.root_cache_path)
+            .field("request_filter", &self.request_filter.is_some())
+            .field("ui", &self.ui.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Gap around the page card and between split panes, in DIP.
+const CARD_INSET: f64 = 6.0;
+/// Window colour behind the cards (until the UI sets its theme's).
+const UI_BACKGROUND: u32 = 0xFF_16_16_1C;
+/// Popup target name the Glance hook uses; such popups become previews.
+#[cfg_attr(not(windows), allow(dead_code))]
+const GLANCE_TARGET: &str = "_dsurf_glance";
+/// Alt+click on a link opens it in Glance (a floating preview).
+#[cfg_attr(not(windows), allow(dead_code))]
+const GLANCE_HOOK: &str = "addEventListener('click', e => { if (!e.altKey || e.button !== 0 || e.defaultPrevented) return; \
+const a = e.target.closest && e.target.closest('a[href]'); if (!a || !/^https?:/.test(a.href)) return; \
+e.preventDefault(); e.stopImmediatePropagation(); window.open(a.href, '_dsurf_glance'); }, true);";
+/// Page right-click menu additions (see the `ctx` page message).
+#[cfg_attr(not(windows), allow(dead_code))]
+const LINK_MENU: [(&str, &str); 4] = [
+    ("Copy clean link", "copy_clean_link"),
+    ("Open link in split view", "open_link_split"),
+    ("Open link in Glance", "open_link_glance"),
+    ("Open link in little window", "open_link_little"),
+];
+#[cfg_attr(not(windows), allow(dead_code))]
+const PAGE_MENU: [(&str, &str); 1] = [("Translate page", "translate_page")];
+/// Smallest split pane, in DIP.
+const MIN_PANE: f64 = 160.0;
+/// Command bar size.
+const FLOAT_WIDTH: f64 = 720.0;
+const FLOAT_TOP: f64 = 72.0;
+const FLOAT_HEIGHT: i32 = 460;
+const SIDEBAR_GLIDE_MS: f64 = 220.0;
+
+// ---------------------------------------------------------------- runtime
+
+static APP: OnceLock<AppHandle> = OnceLock::new();
+static POSTER: OnceLock<Mutex<std::sync::mpsc::Sender<Posted>>> = OnceLock::new();
+/// The engine's shared state, for the scheme handler.
+static SHARED: OnceLock<Mutex<std::sync::Weak<Shared>>> = OnceLock::new();
+
+type Job = Box<dyn FnOnce() + Send>;
+struct Posted {
+    due: std::time::Instant,
+    job: Job,
+}
+
+thread_local! {
+    /// The app, while the selftest pumps it by hand.
+    static PUMPED: std::cell::RefCell<Option<tauri::App>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The Tauri builder with dsurf's scheme registered. Build it, then call
+/// [`init`] with the app's handle before creating the engine.
+pub fn builder() -> tauri::Builder<Wry> {
+    tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
+        ui_host::SCHEME,
+        |ctx, request, responder| {
+            let label = ctx.webview_label().to_owned();
+            let url = request.uri().to_string();
+            // Answer off the web view's callback: the command handler may
+            // post work, never re-enter the engine here.
+            let shared = SHARED
+                .get()
+                .and_then(|s| s.lock().ok().and_then(|w| w.upgrade()));
+            let trusted = shared.as_ref().is_some_and(|s| s.trusted_label(&label));
+            let ui = shared.as_ref().and_then(|s| s.config.ui.clone());
+            let (status, body, mime) = ui_host::respond(ui.as_ref(), &url, trusted);
+            let mut b = tauri::http::Response::builder()
+                .status(status)
+                .header("Content-Type", mime);
+            for (k, v) in ui_host::HEADERS {
+                b = b.header(k, v);
+            }
+            responder.respond(b.body(body).unwrap_or_default());
+        },
+    )
+}
+
+/// Install the app handle (once, before [`WebEngine::new`]).
+pub fn init(app: &AppHandle) {
+    let _ = APP.set(app.clone());
+    let (tx, rx) = std::sync::mpsc::channel::<Posted>();
+    let _ = POSTER.set(Mutex::new(tx));
+    let app = app.clone();
+    // One thread hands jobs to the event loop, in due order. Posting from
+    // the loop's own thread would run the job at once (inside whatever
+    // callback is running), which is what this avoids.
+    std::thread::Builder::new()
+        .name("dsurf-post".into())
+        .spawn(move || {
+            let mut waiting: Vec<Posted> = Vec::new();
+            loop {
+                let next = waiting.iter().map(|p| p.due).min();
+                let timeout = next.map_or(std::time::Duration::from_secs(3600), |d| {
+                    d.saturating_duration_since(std::time::Instant::now())
+                });
+                match rx.recv_timeout(timeout) {
+                    Ok(p) => waiting.push(p),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                let now = std::time::Instant::now();
+                let (due, later): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|p| p.due <= now);
+                waiting = later;
+                for p in due {
+                    let _ = app.run_on_main_thread(p.job);
+                }
+            }
+        })
+        .expect("post thread");
+}
+
+/// Run `f` on the UI thread soon (never inside the current callback).
+pub fn post_ui(f: impl FnOnce() + Send + 'static) {
+    post_ui_delayed(0, f);
+}
+
+/// Run `f` on the UI thread after `ms` milliseconds.
+pub fn post_ui_delayed(ms: u64, f: impl FnOnce() + Send + 'static) {
+    if let Some(tx) = POSTER.get() {
+        let _ = tx.lock().expect("poster").send(Posted {
+            due: std::time::Instant::now() + std::time::Duration::from_millis(ms),
+            job: Box::new(f),
+        });
+    }
+}
+
+/// Leave the app.
+pub fn quit() {
+    if let Some(app) = APP.get() {
+        app.exit(0);
+    }
+}
+
+/// Hand the app to [`pump`] (selftest: the test drives the event loop).
+pub fn set_pumped(app: tauri::App) {
+    PUMPED.with(|p| *p.borrow_mut() = Some(app));
+}
+
+/// Run one turn of the event loop (selftest, after [`set_pumped`]).
+#[allow(deprecated)]
+pub fn pump() {
+    PUMPED.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut()
+            && let Some(app) = p.as_mut()
+        {
+            app.run_iteration(|_, _| {});
+        }
+    });
+}
+
+/// The system web view's version, e.g. "WebView2 143.0.3650.75".
+pub fn engine_version() -> String {
+    #[cfg(windows)]
+    {
+        win::runtime_version().map_or_else(|| "WebView2".into(), |v| format!("WebView2 {v}"))
+    }
+    #[cfg(not(windows))]
+    {
+        "WebKitGTK".into()
+    }
+}
+
+#[allow(dead_code)]
+fn trace(msg: &str) {
+    if std::env::var_os("DSURF_TRACE").is_some() {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::temp_dir().join("dsurf-trace.log"))
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- state
+
+/// Shared engine state.
+struct Shared {
+    app: AppHandle,
+    config: EngineConfig,
+    state: Mutex<State>,
+    sink: Mutex<Option<EventSink>>,
+    queued: Mutex<VecDeque<EngineEvent>>,
+    flushing: AtomicBool,
+    download_dir: Mutex<Option<PathBuf>>,
+    hide_next_window: AtomicBool,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    profiles: HashMap<ProfileId, ProfileRec>,
+    windows: BTreeMap<WindowId, WinRec>,
+    tabs: BTreeMap<TabId, TabRec>,
+    devtools_event_tabs: HashSet<TabId>,
+    /// Running downloads: id → (tab, url).
+    downloads: HashMap<u32, (Option<TabId>, String)>,
+    next_download: u32,
+    /// Sidebar glides in progress: window → (generation, target width).
+    glides: HashMap<WindowId, (u64, i32)>,
+}
+
+struct ProfileRec {
+    spec: ProfileSpec,
+    /// Web view data folder (`None`: in memory).
+    data_dir: Option<PathBuf>,
+}
+
+struct WinRec {
+    profile: ProfileId,
+    label: String,
+    tabs: Vec<TabId>,
+    /// Order of the tab views (split panes left to right).
+    order: Vec<TabId>,
+    sidebar_width: i32,
+    sidebar_visible: bool,
+    sidebar_right: bool,
+    sidebar_overlay: bool,
+    float_created: bool,
+    float_visible: bool,
+    /// When the float bar was last shown.
+    float_shown: Option<std::time::Instant>,
+    float_height: i32,
+    /// Right dock: page and width (≤ 0: fills the content area).
+    dock: Option<(String, i32)>,
+    dock_visible: bool,
+    topbar: Option<(String, i32)>,
+    topbar_visible: bool,
+    /// Split grid (2×2) tabs, when shown.
+    grid: Vec<TabId>,
+    split_stacked: bool,
+    /// Split pane sizes (weights) for the panes in `split_key`.
+    split_flex: Vec<f64>,
+    split_key: Vec<TabId>,
+    splitters: usize,
+    background: u32,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    None,
+    /// We asked for a new URL (the entry is already pushed).
+    Load,
+    /// We went back/forward inside the live view.
+    Traverse,
+}
+
+struct TabRec {
+    window: WindowId,
+    profile: ProfileId,
+    ui: bool,
+    lite_mode: bool,
+    overlay: bool,
+    lifecycle: Lifecycle,
+    /// The view is shown (lifecycle aside: opening a tab hides its siblings).
+    visible: bool,
+    /// Bumped whenever the web view is replaced.
+    generation: u64,
+    live: bool,
+    history: Vec<HistoryEntry>,
+    index: usize,
+    /// `history[live_offset..=live_end]` are in the live view's own
+    /// back/forward list; others load by URL.
+    live_offset: usize,
+    live_end: usize,
+    pending: Pending,
+    blocked_requests: u64,
+    muted: bool,
+    zoom: f64,
+    /// Identifier of the early document script (scriptlets and hooks).
+    doc_script: Option<String>,
+    /// Source of that script; it is replaced only when this changes.
+    doc_source: String,
+}
+
+impl TabRec {
+    fn label(&self, tab: TabId) -> String {
+        format!("t{}-{}", tab.0, self.generation)
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// Views allowed to use the `dsurf` scheme: dsurf's own (labels start
+    /// with `w`) and tabs showing a dsurf page.
+    fn trusted_label(&self, label: &str) -> bool {
+        if label.starts_with('w') {
+            return true;
+        }
+        let st = self.state();
+        st.tabs.iter().any(|(id, t)| t.ui && t.label(*id) == label)
+    }
+
+    fn emit(&self, event: EngineEvent) {
+        self.emit_all(vec![event]);
+    }
+
+    fn emit_all(&self, events: Vec<EngineEvent>) {
+        lock(&self.queued).extend(events);
+        self.flush();
+    }
+
+    /// Hand queued events to the sink. Never re-entered.
+    fn flush(&self) {
+        if self.flushing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        loop {
+            let next = lock(&self.queued).pop_front();
+            let Some(event) = next else { break };
+            let mut sink = lock(&self.sink);
+            match sink.as_mut() {
+                Some(sink) => sink(event),
+                None => {
+                    lock(&self.queued).push_front(event);
+                    break;
+                }
+            }
+        }
+        self.flushing.store(false, Ordering::SeqCst);
+    }
+
+    /// The tab's view is still the one `generation` names.
+    fn is_current(&self, tab: TabId, generation: u64) -> bool {
+        self.state()
+            .tabs
+            .get(&tab)
+            .is_some_and(|t| t.generation == generation && t.live)
+    }
+
+    /// A page committed a URL: history bookkeeping and the event.
+    fn on_commit(&self, tab: TabId, generation: u64, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        // The blank page every view starts on is not a commit, unless it
+        // is what the tab asked for.
+        if url == "about:blank"
+            && self
+                .state()
+                .tabs
+                .get(&tab)
+                .is_none_or(|t| t.history.get(t.index).is_none_or(|e| e.url != url))
+        {
+            return;
+        }
+        {
+            let mut st = self.state();
+            let Some(t) = st.tabs.get_mut(&tab) else {
+                return;
+            };
+            if t.generation != generation {
+                return;
+            }
+            match t.pending {
+                Pending::Load | Pending::Traverse => {
+                    // Our own navigation (or a redirect of it).
+                    if let Some(e) = t.history.get_mut(t.index) {
+                        e.url = url.to_owned();
+                    }
+                }
+                Pending::None => {
+                    let same = t.history.get(t.index).is_some_and(|e| e.url == url);
+                    let back = t.index > t.live_offset
+                        && t.history.get(t.index - 1).is_some_and(|e| e.url == url);
+                    let fwd = t.history.get(t.index + 1).is_some_and(|e| e.url == url);
+                    if back {
+                        t.index -= 1;
+                    } else if fwd {
+                        t.index += 1;
+                    } else if !same {
+                        t.history.truncate(t.index + 1);
+                        t.history.push(HistoryEntry {
+                            url: url.to_owned(),
+                            title: String::new(),
+                        });
+                        t.index = t.history.len() - 1;
+                        t.live_end = t.index;
+                    }
+                }
+            }
+            t.pending = Pending::None;
+        }
+        self.emit(EngineEvent::NavigationCommitted {
+            tab,
+            url: url.to_owned(),
+        });
+    }
+
+    fn on_title(&self, tab: TabId, generation: u64, title: String) {
+        {
+            let mut st = self.state();
+            let Some(t) = st.tabs.get_mut(&tab) else {
+                return;
+            };
+            if t.generation != generation {
+                return;
+            }
+            let i = t.index;
+            if let Some(e) = t.history.get_mut(i) {
+                e.title.clone_from(&title);
+            }
+        }
+        self.emit(EngineEvent::TitleChanged { tab, title });
+    }
+
+    /// Early document script for a main-frame load of `url`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn doc_script_for(&self, url: &str) -> String {
+        let mut source = String::new();
+        if let Some(hook) = &self.config.page_hook {
+            source.push_str(&hook(url));
+            source.push('\n');
+        } else if self.config.ui.is_some() {
+            source.push_str(GLANCE_HOOK);
+            source.push('\n');
+        }
+        if let Some(filter) = &self.config.request_filter
+            && let Some(script) = filter.page_script(url)
+        {
+            source.push_str(&script);
+        }
+        source
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn accelerator(&self, window: WindowId, press: KeyPress) -> bool {
+        let Some(map) = &self.config.accelerators else {
+            return false;
+        };
+        let Some(command) = map(press) else {
+            return false;
+        };
+        self.emit(EngineEvent::Accelerator { window, command });
+        true
+    }
+}
+
+// ---------------------------------------------------------------- engine
+
+/// The engine. Cheap to clone; clones share state.
+#[derive(Clone)]
+pub struct WebEngine {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for WebEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebEngine").finish_non_exhaustive()
+    }
+}
+
+/// A rectangle in logical pixels (DIP), window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn place(self, view: &tauri::Webview) {
+        let _ = view.set_position(LogicalPosition::new(self.x, self.y));
+        let _ = view.set_size(LogicalSize::new(self.w.max(1.0), self.h.max(1.0)));
+    }
+}
+
+impl WebEngine {
+    /// Create the engine. Call [`init`] first.
+    pub fn new(config: EngineConfig) -> Self {
+        let app = APP.get().expect("dsurf_engine_tauri::init first").clone();
+        let download_dir = config.download_dir.clone();
+        let shared = Arc::new(Shared {
+            app,
+            config,
+            state: Mutex::new(State::default()),
+            sink: Mutex::new(None),
+            queued: Mutex::new(VecDeque::new()),
+            flushing: AtomicBool::new(false),
+            download_dir: Mutex::new(download_dir),
+            hide_next_window: AtomicBool::new(false),
+        });
+        let weak = Arc::downgrade(&shared);
+        match SHARED.get() {
+            Some(s) => *lock(s) = weak,
+            None => {
+                let _ = SHARED.set(Mutex::new(weak));
+            }
+        }
+        Self { shared }
+    }
+
+    fn next_id(&self) -> u64 {
+        let mut st = self.shared.state();
+        st.next_id += 1;
+        st.next_id
+    }
+
+    fn app(&self) -> &AppHandle {
+        &self.shared.app
+    }
+
+    fn native(&self, window: WindowId) -> Option<tauri::Window> {
+        let label = self.shared.state().windows.get(&window)?.label.clone();
+        self.app().get_window(&label)
+    }
+
+    fn view(&self, label: &str) -> Option<tauri::Webview> {
+        self.app().get_webview(label)
+    }
+
+    fn tab_view(&self, tab: TabId) -> Option<tauri::Webview> {
+        let label = {
+            let st = self.shared.state();
+            let t = st.tabs.get(&tab)?;
+            if !t.live {
+                return None;
+            }
+            t.label(tab)
+        };
+        self.view(&label)
+    }
+
+    /// Window size in DIP.
+    fn window_size(&self, window: WindowId) -> (f64, f64) {
+        let Some(native) = self.native(window) else {
+            return (1280.0, 800.0);
+        };
+        let scale = native.scale_factor().unwrap_or(1.0);
+        native.inner_size().map_or((1280.0, 800.0), |s| {
+            (f64::from(s.width) / scale, f64::from(s.height) / scale)
+        })
+    }
+
+    // ------------------------------------------------------------ layout
+
+    /// The content area (right of the sidebar, left of the dock, below the
+    /// top bar), before the card inset.
+    fn content_rect(&self, window: WindowId) -> Rect {
+        let (ww, wh) = self.window_size(window);
+        let st = self.shared.state();
+        let Some(w) = st.windows.get(&window) else {
+            return Rect {
+                x: 0.0,
+                y: 0.0,
+                w: ww,
+                h: wh,
+            };
+        };
+        let side = if self.shared.config.ui.is_none() || w.sidebar_overlay || !w.sidebar_visible {
+            0.0
+        } else {
+            f64::from(w.sidebar_width.max(0))
+        };
+        let dock = match (&w.dock, w.dock_visible) {
+            (Some((_, width)), true) if *width > 0 => f64::from(*width),
+            _ => 0.0,
+        };
+        let top = match (&w.topbar, w.topbar_visible) {
+            (Some((_, h)), true) => f64::from(*h),
+            _ => 0.0,
+        };
+        let x = if w.sidebar_right { dock } else { side };
+        Rect {
+            x,
+            y: top,
+            w: (ww - side - dock).max(200.0),
+            h: (wh - top).max(200.0),
+        }
+    }
+
+    /// The page card(s) area: the content area minus the inset.
+    fn card_rect(&self, window: WindowId) -> Rect {
+        let c = self.content_rect(window);
+        let inset = if self.shared.config.ui.is_some() {
+            CARD_INSET
+        } else {
+            0.0
+        };
+        let (sidebar_right, has_side) = {
+            let st = self.shared.state();
+            st.windows.get(&window).map_or((false, false), |w| {
+                (
+                    w.sidebar_right,
+                    w.sidebar_visible && !w.sidebar_overlay && w.sidebar_width > 0,
+                )
+            })
+        };
+        // No gap on the sidebar's side: the sidebar's own padding is it.
+        let (left, right) = match (has_side, sidebar_right) {
+            (true, false) => (0.0, inset),
+            (true, true) => (inset, 0.0),
+            _ => (inset, inset),
+        };
+        let top = {
+            let st = self.shared.state();
+            st.windows
+                .get(&window)
+                .is_some_and(|w| w.topbar_visible && w.topbar.is_some())
+        };
+        Rect {
+            x: c.x + left,
+            y: c.y + if top { 0.0 } else { inset },
+            w: (c.w - left - right).max(100.0),
+            h: (c.h - inset - if top { 0.0 } else { inset }).max(100.0),
+        }
+    }
+
+    fn glance_rect(&self, window: WindowId) -> Rect {
+        let c = self.content_rect(window);
+        Rect {
+            x: c.x + c.w * 0.06,
+            y: c.h * 0.05,
+            w: c.w * 0.88,
+            h: c.h * 0.90,
+        }
+    }
+
+    /// Visible split panes, in order.
+    fn panes(&self, window: WindowId) -> Vec<TabId> {
+        let st = self.shared.state();
+        let Some(w) = st.windows.get(&window) else {
+            return Vec::new();
+        };
+        if w.dock_visible && w.dock.as_ref().is_some_and(|(_, width)| *width <= 0) {
+            return Vec::new();
+        }
+        let mut order: Vec<TabId> = w
+            .order
+            .iter()
+            .copied()
+            .filter(|t| w.tabs.contains(t))
+            .collect();
+        for t in &w.tabs {
+            if !order.contains(t) {
+                order.push(*t);
+            }
+        }
+        order
+            .into_iter()
+            .filter(|t| {
+                st.tabs.get(t).is_some_and(|r| {
+                    r.live && r.visible && !r.overlay && r.lifecycle == Lifecycle::Active
+                })
+            })
+            .collect()
+    }
+
+    /// Pane rectangles for `panes` in the card area.
+    fn pane_rects(&self, window: WindowId, panes: &[TabId]) -> Vec<Rect> {
+        let card = self.card_rect(window);
+        let n = panes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let (stacked, grid, flex) = {
+            let mut st = self.shared.state();
+            let Some(w) = st.windows.get_mut(&window) else {
+                return Vec::new();
+            };
+            if w.split_key != panes {
+                w.split_key = panes.to_vec();
+                w.split_flex = vec![1.0; n];
+            }
+            let grid = n >= 3 && !w.grid.is_empty() && panes.iter().all(|t| w.grid.contains(t));
+            (w.split_stacked, grid, w.split_flex.clone())
+        };
+        if grid {
+            // Two rows: first half on top.
+            let top = n.div_ceil(2);
+            let row_h = (card.h - CARD_INSET) / 2.0;
+            let mut out = Vec::new();
+            for (row, count) in [(0usize, top), (1, n - top)] {
+                let cw = (card.w - CARD_INSET * (count as f64 - 1.0)) / count as f64;
+                for i in 0..count {
+                    out.push(Rect {
+                        x: card.x + (cw + CARD_INSET) * i as f64,
+                        y: card.y + (row_h + CARD_INSET) * row as f64,
+                        w: cw,
+                        h: row_h,
+                    });
+                }
+            }
+            return out;
+        }
+        let total: f64 = flex.iter().sum::<f64>().max(0.001);
+        let span = if stacked { card.h } else { card.w } - CARD_INSET * (n as f64 - 1.0);
+        let mut at = if stacked { card.y } else { card.x };
+        flex.iter()
+            .map(|f| {
+                let size = span * f / total;
+                let r = if stacked {
+                    Rect {
+                        x: card.x,
+                        y: at,
+                        w: card.w,
+                        h: size,
+                    }
+                } else {
+                    Rect {
+                        x: at,
+                        y: card.y,
+                        w: size,
+                        h: card.h,
+                    }
+                };
+                at += size + CARD_INSET;
+                r
+            })
+            .collect()
+    }
+
+    /// Place every view of `window`.
+    pub fn relayout(&self, window: WindowId) {
+        let Some(native) = self.native(window) else {
+            return;
+        };
+        let (ww, wh) = self.window_size(window);
+        let (
+            label,
+            side_w,
+            side_visible,
+            right,
+            overlay,
+            float,
+            float_h,
+            dock,
+            dock_vis,
+            top,
+            top_vis,
+            bg,
+        ) = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            (
+                w.label.clone(),
+                f64::from(w.sidebar_width.max(0)),
+                w.sidebar_visible,
+                w.sidebar_right,
+                w.sidebar_overlay,
+                w.float_visible,
+                w.float_height,
+                w.dock.clone(),
+                w.dock_visible,
+                w.topbar.clone(),
+                w.topbar_visible,
+                w.background,
+            )
+        };
+        let _ = native.set_background_color(Some(argb_color(bg)));
+        // Sidebar.
+        if let Some(ui) = self.view(&format!("{label}-ui")) {
+            if side_visible && side_w > 0.0 {
+                Rect {
+                    x: if right { ww - side_w } else { 0.0 },
+                    y: 0.0,
+                    w: side_w,
+                    h: wh,
+                }
+                .place(&ui);
+                let _ = ui.show();
+            } else {
+                let _ = ui.hide();
+            }
+        }
+        let content = self.content_rect(window);
+        // Top bar.
+        if let Some(v) = self.view(&format!("{label}-top")) {
+            match (&top, top_vis) {
+                (Some((_, h)), true) => {
+                    Rect {
+                        x: content.x,
+                        y: 0.0,
+                        w: content.w,
+                        h: f64::from(*h),
+                    }
+                    .place(&v);
+                    let _ = v.show();
+                }
+                _ => {
+                    let _ = v.hide();
+                }
+            }
+        }
+        // Dock.
+        if let Some(v) = self.view(&format!("{label}-dock")) {
+            match (&dock, dock_vis) {
+                (Some((_, width)), true) => {
+                    let r = if *width <= 0 {
+                        self.card_rect(window)
+                    } else {
+                        let width = f64::from(*width);
+                        Rect {
+                            x: if right { 0.0 } else { ww - width },
+                            y: 0.0,
+                            w: width,
+                            h: wh,
+                        }
+                    };
+                    r.place(&v);
+                    let _ = v.show();
+                }
+                _ => {
+                    let _ = v.hide();
+                }
+            }
+        }
+        // Pages.
+        let panes = self.panes(window);
+        let rects = self.pane_rects(window, &panes);
+        let glance = self.glance_rect(window);
+        let tabs: Vec<(TabId, bool)> = {
+            let st = self.shared.state();
+            st.windows.get(&window).map_or_else(Vec::new, |w| {
+                w.tabs
+                    .iter()
+                    .filter_map(|t| st.tabs.get(t).filter(|r| r.live).map(|r| (*t, r.overlay)))
+                    .collect()
+            })
+        };
+        let mut glance_open = false;
+        for (tab, is_overlay) in tabs {
+            let Some(v) = self.tab_view(tab) else {
+                continue;
+            };
+            if is_overlay {
+                let visible = self
+                    .shared
+                    .state()
+                    .tabs
+                    .get(&tab)
+                    .is_some_and(|t| t.visible && t.lifecycle == Lifecycle::Active);
+                if visible {
+                    glance.place(&v);
+                    let _ = v.show();
+                    raise(&v);
+                    glance_open = true;
+                } else {
+                    let _ = v.hide();
+                }
+            } else if let Some(i) = panes.iter().position(|t| *t == tab) {
+                rects[i].place(&v);
+                let _ = v.show();
+            } else {
+                let _ = v.hide();
+            }
+        }
+        // Split handles over the gaps (not under the command bar or Glance).
+        let gaps = if float || glance_open || rects.len() < 2 {
+            0
+        } else {
+            let st = self.shared.state();
+            let grid = st.windows.get(&window).is_some_and(|w| w.grid.len() >= 3);
+            if grid { 0 } else { rects.len() - 1 }
+        };
+        self.place_split_handles(window, &rects, gaps);
+        // Compact sidebar floats over the page.
+        if overlay && let Some(ui) = self.view(&format!("{label}-ui")) {
+            raise(&ui);
+        }
+        // Command bar.
+        if let Some(v) = self.view(&format!("{label}-float")) {
+            if float {
+                let width = content.w.min(FLOAT_WIDTH) - 32.0;
+                Rect {
+                    x: content.x + (content.w - width) / 2.0,
+                    y: FLOAT_TOP,
+                    w: width,
+                    h: f64::from(float_h),
+                }
+                .place(&v);
+                let _ = v.show();
+                raise(&v);
+            } else {
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                }
+                .place(&v);
+                let _ = v.hide();
+            }
+        }
+    }
+
+    fn place_split_handles(&self, window: WindowId, rects: &[Rect], gaps: usize) {
+        let (label, have, stacked, bg) = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            (w.label.clone(), w.splitters, w.split_stacked, w.background)
+        };
+        if self.shared.config.ui.is_none() {
+            return;
+        }
+        if gaps > have {
+            let Some(native) = self.native(window) else {
+                return;
+            };
+            for i in have..gaps {
+                let url = ui_url(window, &format!("splitter.html?i={i}"));
+                let Ok(url) = Url::parse(&url) else { return };
+                let b = ui_builder(&format!("{label}-sp{i}"), url, &self.shared, window, true);
+                if native
+                    .add_child(
+                        b,
+                        LogicalPosition::new(0.0, 0.0),
+                        LogicalSize::new(1.0, 1.0),
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if let Some(w) = self.shared.state().windows.get_mut(&window) {
+                w.splitters = gaps;
+            }
+        }
+        let have = have.max(gaps);
+        for i in 0..have {
+            let Some(v) = self.view(&format!("{label}-sp{i}")) else {
+                continue;
+            };
+            if i >= gaps {
+                let _ = v.hide();
+                continue;
+            }
+            let (a, b) = (rects[i], rects[i + 1]);
+            let r = if stacked {
+                Rect {
+                    x: a.x,
+                    y: a.y + a.h - 2.0,
+                    w: a.w,
+                    h: (b.y - a.y - a.h).max(0.0) + 4.0,
+                }
+            } else {
+                Rect {
+                    x: a.x + a.w - 2.0,
+                    y: a.y,
+                    w: (b.x - a.x - a.w).max(0.0) + 4.0,
+                    h: a.h,
+                }
+            };
+            r.place(&v);
+            let _ = v.show();
+            raise(&v);
+            let _ = v.eval(format!(
+                "window.dsurfSplit && dsurfSplit({}, '#{:06x}')",
+                i32::from(stacked),
+                bg & 0x00FF_FFFF
+            ));
+        }
+    }
+
+    // ------------------------------------------------------------ views
+
+    fn create_window_views(&self, window: WindowId) -> Result<()> {
+        let (label, hidden) = {
+            let st = self.shared.state();
+            let w = st
+                .windows
+                .get(&window)
+                .ok_or(EngineError::UnknownWindow(window))?;
+            (w.label.clone(), w.hidden)
+        };
+        let native = WindowBuilder::new(self.app(), &label)
+            .title(dsurf_title())
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(480.0, 360.0)
+            .decorations(false)
+            .visible(!hidden)
+            .build()
+            .map_err(|e| EngineError::Backend(format!("window: {e}")))?;
+        let _ = native.set_background_color(Some(argb_color(UI_BACKGROUND)));
+        if let Some(ui) = &self.shared.config.ui {
+            let url = Url::parse(&ui_url(window, "index.html"))
+                .map_err(|e| EngineError::Backend(e.to_string()))?;
+            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, false);
+            native
+                .add_child(
+                    b,
+                    LogicalPosition::new(0.0, 0.0),
+                    LogicalSize::new(f64::from(ui.width), 800.0),
+                )
+                .map_err(|e| EngineError::Backend(format!("ui view: {e}")))?;
+        }
+        let shared = self.shared.clone();
+        native.on_window_event(move |e| match e {
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                let engine = WebEngine {
+                    shared: shared.clone(),
+                };
+                engine.relayout(window);
+            }
+            tauri::WindowEvent::Focused(true) => {
+                let engine = WebEngine {
+                    shared: shared.clone(),
+                };
+                engine.focus_content(window);
+            }
+            tauri::WindowEvent::Destroyed => {
+                let shared = shared.clone();
+                post_ui(move || {
+                    let mut engine = WebEngine { shared };
+                    if engine.shared.state().windows.contains_key(&window) {
+                        let _ = engine.close_window(window);
+                    }
+                    if engine.shared.config.quit_when_last_window_closes
+                        && engine.shared.state().windows.is_empty()
+                    {
+                        quit();
+                    }
+                });
+            }
+            _ => {}
+        });
+        self.relayout(window);
+        Ok(())
+    }
+
+    /// Focus the command bar if open, else the active page, else the sidebar.
+    fn focus_content(&self, window: WindowId) {
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        {
+            // Focusing a view inside the window reports window focus again.
+            let mut last = lock(&LAST);
+            if last.is_some_and(|t| t.elapsed().as_millis() < 400) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let (label, float) = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            (w.label.clone(), w.float_visible)
+        };
+        if float && let Some(v) = self.view(&format!("{label}-float")) {
+            let _ = v.set_focus();
+            return;
+        }
+        if let Some(t) = self.panes(window).first()
+            && let Some(v) = self.tab_view(*t)
+        {
+            let _ = v.set_focus();
+            return;
+        }
+        if let Some(v) = self.view(&format!("{label}-ui")) {
+            let _ = v.set_focus();
+        }
+    }
+
+    /// Create the web view of `tab` at `history[index]`.
+    fn spawn_view(&self, tab: TabId, url: &str) -> Result<()> {
+        let (window, profile, ui, generation, data_dir, ephemeral) = {
+            let mut st = self.shared.state();
+            let t = st.tabs.get_mut(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            t.generation += 1;
+            t.live = true;
+            t.pending = Pending::Load;
+            t.doc_script = None;
+            t.doc_source.clear();
+            let (w, p, ui, g) = (t.window, t.profile, t.ui, t.generation);
+            let prof = st.profiles.get(&p);
+            let dir = prof.and_then(|p| p.data_dir.clone());
+            (w, p, ui, g, dir, prof.is_some_and(|p| p.data_dir.is_none()))
+        };
+        let _ = profile;
+        let native = self
+            .native(window)
+            .ok_or(EngineError::UnknownWindow(window))?;
+        let label = format!("t{}-{generation}", tab.0);
+        let parsed = Url::parse(url).map_err(|_| EngineError::InvalidUrl(url.to_owned()))?;
+        // Start blank: the real page loads once the WebView2 hooks are on,
+        // or its first requests and commit would be missed.
+        let blank = Url::parse("about:blank").expect("about:blank parses");
+        let mut b = WebviewBuilder::new(&label, WebviewUrl::External(blank))
+            .use_https_scheme(true)
+            .devtools(true)
+            .zoom_hotkeys_enabled(false)
+            .background_color(argb_color(0xFF_FF_FF_FF));
+        if ui {
+            b = b.background_color(argb_color(UI_BACKGROUND));
+        } else {
+            // Chrome extensions (WebView2). Every page view shares the
+            // setting: views with different settings may not share a data
+            // folder, and dsurf's own views keep theirs in "UI".
+            b = b.browser_extensions_enabled(true);
+        }
+        if let Some(dir) = data_dir.filter(|_| !ui) {
+            b = b.data_directory(dir);
+        } else if ephemeral && !ui {
+            b = b.incognito(true);
+        } else if ui {
+            b = b.data_directory(self.shared.config.root_cache_path.join("UI"));
+        }
+        let s = self.shared.clone();
+        b = b.on_document_title_changed(move |_, title| {
+            if s.is_current(tab, generation) {
+                s.on_title(tab, generation, title);
+            }
+        });
+        let s = self.shared.clone();
+        b = b.on_page_load(move |_, p| {
+            if !s.is_current(tab, generation) {
+                return;
+            }
+            let loading = matches!(p.event(), PageLoadEvent::Started);
+            // WebView2 reports commits through SourceChanged, which stays
+            // quiet for a blank page loaded over the starting blank page.
+            if loading && (cfg!(not(windows)) || p.url().as_str() == "about:blank") {
+                s.on_commit(tab, generation, p.url().as_str());
+            }
+            s.emit(EngineEvent::LoadingChanged { tab, loading });
+            if !loading {
+                // Cosmetic filtering once the document exists.
+                let url = p.url().to_string();
+                if let Some(css) = s
+                    .config
+                    .request_filter
+                    .as_ref()
+                    .and_then(|f| f.cosmetic_css(&url))
+                {
+                    let s2 = s.clone();
+                    post_ui(move || {
+                        if let Some(v) = (WebEngine { shared: s2 }).tab_view(tab) {
+                            let _ = v.eval(cosmetic_injector(&css));
+                        }
+                    });
+                }
+            }
+        });
+        let s = self.shared.clone();
+        b = b.on_download(move |_, event| on_download(&s, tab, event));
+        #[cfg(not(windows))]
+        {
+            let s = self.shared.clone();
+            b = b.on_new_window(move |url, _| {
+                if s.is_current(tab, generation) {
+                    s.emit(EngineEvent::PopupRequested {
+                        tab,
+                        url: url.to_string(),
+                        background: false,
+                        glance: false,
+                    });
+                }
+                tauri::webview::NewWindowResponse::Deny
+            });
+        }
+        let view = native
+            .add_child(
+                b,
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1.0, 1.0),
+            )
+            .map_err(|e| EngineError::Backend(format!("tab view: {e}")))?;
+        let _ = view.hide();
+        #[cfg(windows)]
+        win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
+        let _ = view.navigate(parsed);
+        #[cfg(not(windows))]
+        let _ = window;
+        Ok(())
+    }
+
+    fn drop_view(&self, tab: TabId) {
+        let label = {
+            let mut st = self.shared.state();
+            let Some(t) = st.tabs.get_mut(&tab) else {
+                return;
+            };
+            if !t.live {
+                return;
+            }
+            t.live = false;
+            t.label(tab)
+        };
+        if let Some(v) = self.view(&label) {
+            let _ = v.close();
+        }
+    }
+
+    // ------------------------------------------------------------ shell API
+
+    pub fn set_window_background(&self, window: WindowId, argb: u32) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.background = argb;
+        }
+        if let Some(n) = self.native(window) {
+            let _ = n.set_background_color(Some(argb_color(argb)));
+        }
+    }
+
+    pub fn set_download_dir(&self, dir: PathBuf) {
+        *lock(&self.shared.download_dir) = Some(dir);
+    }
+
+    /// Native window handle (Windows HWND as an integer).
+    pub fn native_window_handle(&self, window: WindowId) -> Option<isize> {
+        #[cfg(windows)]
+        {
+            self.native(window)?.hwnd().ok().map(|h| h.0 as isize)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            None
+        }
+    }
+
+    /// Run JavaScript in the sidebar page.
+    pub fn ui_execute(&self, window: WindowId, script: &str) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-ui", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.eval(script);
+        }
+    }
+
+    pub fn float_show(&self, window: WindowId) {
+        self.float_prepare_view(window);
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.float_visible = true;
+            w.float_shown = Some(std::time::Instant::now());
+        }
+        self.relayout(window);
+        self.float_focus(window);
+    }
+
+    fn float_prepare_view(&self, window: WindowId) {
+        let (label, created) = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            (w.label.clone(), w.float_created)
+        };
+        if created || self.shared.config.ui.is_none() {
+            return;
+        }
+        let Some(native) = self.native(window) else {
+            return;
+        };
+        let Ok(url) = Url::parse(&ui_url(window, "float.html")) else {
+            return;
+        };
+        let b = ui_builder(&format!("{label}-float"), url, &self.shared, window, true);
+        if let Ok(v) = native.add_child(
+            b,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(1.0, 1.0),
+        ) {
+            let _ = v.hide();
+            if let Some(w) = self.shared.state().windows.get_mut(&window) {
+                w.float_created = true;
+            }
+        }
+    }
+
+    /// Create the command bar ahead of time, hidden (it opens instantly).
+    pub fn float_prepare(&self, window: WindowId) {
+        self.float_prepare_view(window);
+    }
+
+    pub fn float_resize(&self, window: WindowId, height: i32) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.float_height = height.clamp(60, 600);
+        }
+        if self.float_visible(window) {
+            self.relayout(window);
+        }
+    }
+
+    pub fn float_focus(&self, window: WindowId) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-float", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.set_focus();
+        }
+    }
+
+    pub fn float_hide(&self, window: WindowId) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.float_visible = false;
+        }
+        self.relayout(window);
+    }
+
+    /// Whether the window is the foreground window.
+    pub fn window_focused(&self, window: WindowId) -> bool {
+        self.native(window)
+            .is_some_and(|n| n.is_focused().unwrap_or(true))
+    }
+
+    /// Whether the float bar was shown in the last 600 ms (focus is still
+    /// moving to it).
+    pub fn float_settling(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .and_then(|w| w.float_shown)
+            .is_some_and(|t| t.elapsed().as_millis() < 600)
+    }
+
+    pub fn float_visible(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.float_visible)
+    }
+
+    pub fn float_execute(&self, window: WindowId, script: &str) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-float", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.eval(script);
+        }
+    }
+
+    /// Show `page` in the right dock, `width` DIP wide (≤ 0: fill the
+    /// content area, tabs hidden).
+    pub fn dock_show(&self, window: WindowId, page: &str, width: i32) {
+        let (label, old) = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            (w.label.clone(), w.dock.clone())
+        };
+        let dock_label = format!("{label}-dock");
+        let url = ui_url(window, page);
+        match self.view(&dock_label) {
+            Some(v) => {
+                if old.as_ref().is_none_or(|(p, _)| p != page)
+                    && let Ok(u) = Url::parse(&url)
+                {
+                    let _ = v.navigate(u);
+                }
+            }
+            None => {
+                let Some(native) = self.native(window) else {
+                    return;
+                };
+                let Ok(u) = Url::parse(&url) else { return };
+                let b = ui_builder(&dock_label, u, &self.shared, window, false);
+                if native
+                    .add_child(
+                        b,
+                        LogicalPosition::new(0.0, 0.0),
+                        LogicalSize::new(1.0, 1.0),
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.dock = Some((page.to_owned(), width));
+            w.dock_visible = true;
+        }
+        self.relayout(window);
+    }
+
+    /// The next window opens hidden (the agent's window).
+    pub fn open_next_window_hidden(&self) {
+        self.shared.hide_next_window.store(true, Ordering::SeqCst);
+    }
+
+    pub fn window_show(&self, window: WindowId) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.hidden = false;
+        }
+        if let Some(n) = self.native(window) {
+            let _ = n.show();
+            let _ = n.set_focus();
+        }
+    }
+
+    pub fn window_hidden(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.hidden)
+    }
+
+    pub fn topbar_show(&self, window: WindowId, page: &str, height: i32) {
+        let label = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            format!("{}-top", w.label)
+        };
+        let url = ui_url(window, page);
+        match self.view(&label) {
+            Some(v) => {
+                if !v.url().is_ok_and(|u| u.as_str().contains(page))
+                    && let Ok(u) = Url::parse(&url)
+                {
+                    let _ = v.navigate(u);
+                }
+            }
+            None => {
+                let Some(native) = self.native(window) else {
+                    return;
+                };
+                let Ok(u) = Url::parse(&url) else { return };
+                let b = ui_builder(&label, u, &self.shared, window, false);
+                if native
+                    .add_child(
+                        b,
+                        LogicalPosition::new(0.0, 0.0),
+                        LogicalSize::new(1.0, 1.0),
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.topbar = Some((page.to_owned(), height));
+            w.topbar_visible = true;
+        }
+        self.relayout(window);
+    }
+
+    pub fn topbar_hide(&self, window: WindowId) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.topbar_visible = false;
+        }
+        self.relayout(window);
+    }
+
+    pub fn topbar_visible(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.topbar_visible)
+    }
+
+    pub fn topbar_execute(&self, window: WindowId, script: &str) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-top", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.eval(script);
+        }
+    }
+
+    pub fn dock_page(&self, window: WindowId) -> Option<String> {
+        let st = self.shared.state();
+        let w = st.windows.get(&window)?;
+        w.dock_visible
+            .then(|| w.dock.as_ref().map(|(p, _)| p.clone()))
+            .flatten()
+    }
+
+    pub fn dock_hide(&self, window: WindowId) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.dock_visible = false;
+        }
+        self.relayout(window);
+    }
+
+    pub fn dock_visible(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.dock_visible)
+    }
+
+    /// Runs `script` in the window's dock and in its dsurf page tabs
+    /// (Settings, Library, Work and start pages read the same pushes).
+    pub fn dock_execute(&self, window: WindowId, script: &str) {
+        let labels: Vec<String> = {
+            let st = self.shared.state();
+            let dock = st.windows.get(&window).map(|w| format!("{}-dock", w.label));
+            dock.into_iter()
+                .chain(
+                    st.tabs
+                        .iter()
+                        .filter(|(_, t)| t.ui && t.live && t.window == window)
+                        .map(|(id, t)| t.label(*id)),
+                )
+                .collect()
+        };
+        for v in labels.iter().filter_map(|l| self.view(l)) {
+            let _ = v.eval(script);
+        }
+    }
+
+    /// The dsurf page a UI tab shows (e.g. `settings.html`).
+    pub fn ui_tab_page(&self, tab: TabId) -> Option<String> {
+        let st = self.shared.state();
+        let t = st.tabs.get(&tab)?;
+        if !t.ui {
+            return None;
+        }
+        let url = &t.history.get(t.index)?.url;
+        let rest = url.strip_prefix(ui_origin())?.trim_start_matches('/');
+        Some(rest.split(['?', '#']).next().unwrap_or("").to_owned())
+    }
+
+    pub fn dock_focus(&self, window: WindowId) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-dock", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.set_focus();
+        }
+    }
+
+    pub fn relayout_overlays(&self, window: WindowId) {
+        self.relayout(window);
+    }
+
+    /// The page under screen point (`x`, `y`) in physical pixels.
+    pub fn tab_at_screen(&self, window: WindowId, x: i32, y: i32) -> Option<TabId> {
+        let native = self.native(window)?;
+        let origin = native.inner_position().ok()?;
+        let scale = native.scale_factor().unwrap_or(1.0);
+        let (lx, ly) = (
+            f64::from(x - origin.x) / scale,
+            f64::from(y - origin.y) / scale,
+        );
+        let panes = self.panes(window);
+        let rects = self.pane_rects(window, &panes);
+        panes.iter().zip(rects).find_map(|(t, r)| {
+            (lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h).then_some(*t)
+        })
+    }
+
+    /// Order the tab views (split panes left to right).
+    pub fn order_views(&self, window: WindowId, tabs: &[TabId]) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.order = tabs.to_vec();
+        }
+        self.relayout(window);
+    }
+
+    pub fn set_split_grid(&self, window: WindowId, tabs: &[TabId], _sidebar_right: bool) {
+        if tabs.len() < 3 {
+            return;
+        }
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.grid = tabs.to_vec();
+            w.order = tabs.to_vec();
+        }
+        self.relayout(window);
+    }
+
+    pub fn clear_split_grid(&self, window: WindowId, sidebar_right: bool) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.grid.clear();
+        }
+        self.set_split_stacked(window, false, sidebar_right);
+    }
+
+    pub fn grid_active(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| !w.grid.is_empty())
+    }
+
+    pub fn set_split_stacked(&self, window: WindowId, stacked: bool, _sidebar_right: bool) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.split_stacked = stacked;
+        }
+        self.relayout(window);
+    }
+
+    /// Drag split handle `i` to screen point (`x`, `y`) (physical pixels).
+    /// Top-left of the window's client area in logical screen pixels
+    /// (the unit of JS `screenX`).
+    fn logical_origin(&self, window: WindowId) -> Option<(f64, f64)> {
+        let native = self.native(window)?;
+        let origin = native.inner_position().ok()?;
+        let scale = native.scale_factor().unwrap_or(1.0);
+        Some((f64::from(origin.x) / scale, f64::from(origin.y) / scale))
+    }
+
+    pub fn split_drag(&self, window: WindowId, i: usize, x: i32, y: i32) {
+        let Some((ox, oy)) = self.logical_origin(window) else {
+            return;
+        };
+        let (lx, ly) = (f64::from(x) - ox, f64::from(y) - oy);
+        let panes = self.panes(window);
+        let rects = self.pane_rects(window, &panes);
+        if i + 1 >= rects.len() {
+            return;
+        }
+        let stacked = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.split_stacked);
+        let (a, b) = (rects[i], rects[i + 1]);
+        let (start, end, at) = if stacked {
+            (a.y, b.y + b.h, ly)
+        } else {
+            (a.x, b.x + b.w, lx)
+        };
+        let pair = end - start - CARD_INSET;
+        let first =
+            (at - start - CARD_INSET / 2.0).clamp(MIN_PANE, (pair - MIN_PANE).max(MIN_PANE));
+        let sizes: Vec<f64> = rects
+            .iter()
+            .map(|r| if stacked { r.h } else { r.w })
+            .collect();
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            let mut flex = sizes;
+            flex[i] = first;
+            flex[i + 1] = (pair - first).max(MIN_PANE);
+            w.split_flex = flex;
+            w.split_key = panes;
+        }
+        self.relayout(window);
+    }
+
+    /// Pane rectangles (x, y, w, h in logical screen pixels) and the visible handle count
+    /// (selftest).
+    pub fn split_layout_info(&self, window: WindowId) -> (Vec<(i32, i32, i32, i32)>, usize) {
+        let (ox, oy) = self.logical_origin(window).unwrap_or_default();
+        let panes = self.panes(window);
+        let rects = self.pane_rects(window, &panes);
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| w.label.clone())
+            .unwrap_or_default();
+        let have = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map_or(0, |w| w.splitters);
+        let shown = (0..have)
+            .filter(|i| {
+                self.view(&format!("{label}-sp{i}"))
+                    .is_some_and(|v| v.size().is_ok_and(|s| s.width > 1))
+                    && i + 1 < rects.len()
+            })
+            .count();
+        (
+            rects
+                .iter()
+                .map(|r| {
+                    (
+                        (ox + r.x).round() as i32,
+                        (oy + r.y).round() as i32,
+                        r.w.round() as i32,
+                        r.h.round() as i32,
+                    )
+                })
+                .collect(),
+            shown,
+        )
+    }
+
+    pub fn split_reset(&self, window: WindowId) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.split_flex = vec![1.0; w.split_key.len()];
+        }
+        self.relayout(window);
+    }
+
+    pub fn place_splitters(&self, window: WindowId) {
+        self.relayout(window);
+    }
+
+    pub fn set_sidebar_right(&self, window: WindowId, right: bool) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.sidebar_right = right;
+        }
+        self.relayout(window);
+    }
+
+    pub fn set_sidebar_visible(&self, window: WindowId, visible: bool) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.sidebar_visible = visible;
+        }
+        self.relayout(window);
+    }
+
+    pub fn set_sidebar_width(&self, window: WindowId, width: i32) {
+        {
+            let mut st = self.shared.state();
+            if st.glides.get(&window).is_some_and(|g| g.1 == width) {
+                return;
+            }
+            st.glides.remove(&window);
+        }
+        self.apply_sidebar_width(window, width);
+    }
+
+    fn apply_sidebar_width(&self, window: WindowId, width: i32) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.sidebar_width = width.max(0);
+        }
+        self.relayout(window);
+    }
+
+    /// Glide the sidebar to `width` (compact mode opening and closing).
+    pub fn animate_sidebar_width(&self, window: WindowId, width: i32) {
+        let (from, generation) = {
+            let mut st = self.shared.state();
+            let Some(from) = st.windows.get(&window).map(|w| w.sidebar_width) else {
+                return;
+            };
+            if st.glides.get(&window).is_some_and(|g| g.1 == width) {
+                return;
+            }
+            if from == width {
+                st.glides.remove(&window);
+                return;
+            }
+            let g = st.glides.get(&window).map_or(1, |g| g.0 + 1);
+            st.glides.insert(window, (g, width));
+            (from, g)
+        };
+        self.glide_step(window, from, width, std::time::Instant::now(), generation);
+    }
+
+    fn glide_step(
+        &self,
+        window: WindowId,
+        from: i32,
+        to: i32,
+        start: std::time::Instant,
+        generation: u64,
+    ) {
+        if self
+            .shared
+            .state()
+            .glides
+            .get(&window)
+            .is_none_or(|g| g.0 != generation)
+        {
+            return;
+        }
+        let t = (start.elapsed().as_secs_f64() * 1000.0 / SIDEBAR_GLIDE_MS).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let w = f64::from(from) + f64::from(to - from) * eased;
+        self.apply_sidebar_width(window, w.round() as i32);
+        if t >= 1.0 {
+            self.shared.state().glides.remove(&window);
+            return;
+        }
+        let shared = self.shared.clone();
+        post_ui_delayed(12, move || {
+            WebEngine { shared }.glide_step(window, from, to, start, generation);
+        });
+    }
+
+    /// Compact mode: the sidebar floats over the page.
+    pub fn set_sidebar_overlay(&self, window: WindowId, on: bool) {
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.sidebar_overlay = on;
+        }
+        self.relayout(window);
+    }
+
+    pub fn sidebar_floats(&self, window: WindowId) -> bool {
+        self.shared
+            .state()
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.sidebar_overlay)
+    }
+
+    pub fn focus_sidebar(&self, window: WindowId) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}-ui", w.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.set_focus();
+        }
+    }
+
+    pub fn focus_tab(&self, tab: TabId) {
+        if let Some(v) = self.tab_view(tab) {
+            let _ = v.set_focus();
+        }
+    }
+
+    pub fn print(&self, tab: TabId) {
+        if let Some(v) = self.tab_view(tab) {
+            let _ = v.print();
+        }
+    }
+
+    pub fn window_minimize(&self, window: WindowId) {
+        if let Some(n) = self.native(window) {
+            let _ = n.minimize();
+        }
+    }
+
+    pub fn window_toggle_maximize(&self, window: WindowId) {
+        if let Some(n) = self.native(window) {
+            if n.is_maximized().unwrap_or(false) {
+                let _ = n.unmaximize();
+            } else {
+                let _ = n.maximize();
+            }
+        }
+    }
+
+    pub fn window_is_maximized(&self, window: WindowId) -> bool {
+        self.native(window)
+            .is_some_and(|n| n.is_maximized().unwrap_or(false))
+    }
+
+    pub fn window_center(&self, window: WindowId, width: i32, height: i32) {
+        if let Some(n) = self.native(window) {
+            let _ = n.set_size(LogicalSize::new(f64::from(width), f64::from(height)));
+            let _ = n.center();
+        }
+    }
+
+    pub fn window_close(&self, window: WindowId) {
+        if let Some(n) = self.native(window) {
+            let _ = n.close();
+        }
+    }
+
+    pub fn set_window_title(&self, window: WindowId, title: &str) {
+        if let Some(n) = self.native(window) {
+            let _ = n.set_title(title);
+        }
+    }
+
+    pub fn reload(&self, tab: TabId, ignore_cache: bool) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        if ignore_cache {
+            #[cfg(windows)]
+            {
+                win::devtools(
+                    &v,
+                    "Page.reload",
+                    &json!({"ignoreCache": true}).to_string(),
+                    |_| {},
+                );
+                return Ok(());
+            }
+        }
+        v.reload().map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    pub fn set_audio_muted(&self, tab: TabId, muted: bool) -> Result<()> {
+        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+            t.muted = muted;
+        }
+        #[cfg(windows)]
+        if let Some(v) = self.tab_view(tab) {
+            win::set_muted(&v, muted);
+        }
+        Ok(())
+    }
+
+    pub fn is_audio_muted(&self, tab: TabId) -> bool {
+        self.shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
+    }
+
+    pub fn cancel_download(&self, id: u32) {
+        let url = self
+            .shared
+            .state()
+            .downloads
+            .get(&id)
+            .map(|(_, u)| u.clone());
+        #[cfg(windows)]
+        if let Some(url) = url {
+            win::cancel_download(&url);
+        }
+        #[cfg(not(windows))]
+        let _ = url;
+    }
+
+    pub fn start_download(&self, tab: TabId, url: &str) -> Result<()> {
+        validate_url(url)?;
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        let js = format!(
+            "(()=>{{const a=document.createElement('a');a.href={};a.download='';document.body.appendChild(a);a.click();a.remove();}})()",
+            serde_json::to_string(url).unwrap_or_default()
+        );
+        v.eval(js).map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    pub fn stop(&self, tab: TabId) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        v.eval("window.stop()")
+            .map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    pub fn set_zoom(&self, tab: TabId, level: f64) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        // `level` is Chromium's zoom level: factor = 1.2 ^ level.
+        let factor = 1.2_f64.powf(level);
+        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+            t.zoom = level;
+        }
+        v.set_zoom(factor)
+            .map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    pub fn zoom(&self, tab: TabId) -> Result<f64> {
+        self.shared
+            .state()
+            .tabs
+            .get(&tab)
+            .map(|t| t.zoom)
+            .ok_or(EngineError::UnknownTab(tab))
+    }
+
+    pub fn show_devtools(&self, tab: TabId) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        v.open_devtools();
+        Ok(())
+    }
+
+    /// Find in page (`text` empty: clear).
+    pub fn find(&self, tab: TabId, text: &str, forward: bool, find_next: bool) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        let js = if text.is_empty() {
+            "window.getSelection && window.getSelection().removeAllRanges()".to_owned()
+        } else {
+            let _ = find_next;
+            format!(
+                "window.find({}, false, {}, true)",
+                serde_json::to_string(text).unwrap_or_default(),
+                !forward
+            )
+        };
+        v.eval(js).map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    /// `url` with tracking parameters stripped (Shields).
+    fn clean_url(&self, url: &str) -> String {
+        self.shared
+            .config
+            .request_filter
+            .as_ref()
+            .and_then(|f| f.rewrite_navigation(url))
+            .filter(|c| validate_url(c).is_ok())
+            .unwrap_or_else(|| url.to_owned())
+    }
+
+    fn tab_profile(&self, window: WindowId, opts: TabOptions) -> Result<ProfileId> {
+        let st = self.shared.state();
+        let w = st
+            .windows
+            .get(&window)
+            .ok_or(EngineError::UnknownWindow(window))?;
+        match opts.profile {
+            Some(p) if st.profiles.contains_key(&p) => Ok(p),
+            Some(p) => Err(EngineError::UnknownProfile(p)),
+            None => Ok(w.profile),
+        }
+    }
+
+    fn move_history(&mut self, tab: TabId, forward: bool) -> Result<bool> {
+        let (target, live, discarded) = {
+            let st = self.shared.state();
+            let t = st.tabs.get(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            let target = if forward {
+                (t.index + 1 < t.history.len()).then_some(t.index + 1)
+            } else {
+                t.index.checked_sub(1)
+            };
+            let Some(target) = target else {
+                return Ok(false);
+            };
+            (
+                target,
+                target >= t.live_offset && target <= t.live_end,
+                t.lifecycle == Lifecycle::Discarded || !t.live,
+            )
+        };
+        if discarded {
+            self.recreate_at(tab, target)?;
+            return Ok(true);
+        }
+        if live {
+            let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+            if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+                t.index = target;
+                t.pending = Pending::Traverse;
+            }
+            let _ = v.eval(if forward {
+                "history.forward()"
+            } else {
+                "history.back()"
+            });
+        } else {
+            // Outside what the live view knows (restored history): load
+            // it. Loading drops the view's own forward entries.
+            let url = {
+                let mut st = self.shared.state();
+                let t = st.tabs.get_mut(&tab).ok_or(EngineError::UnknownTab(tab))?;
+                t.index = target;
+                if forward {
+                    t.live_end = target;
+                } else {
+                    t.live_offset = target;
+                    t.live_end = target;
+                }
+                t.pending = Pending::Load;
+                t.history[target].url.clone()
+            };
+            let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+            let u = Url::parse(&url).map_err(|_| EngineError::InvalidUrl(url.clone()))?;
+            v.navigate(u)
+                .map_err(|e| EngineError::Backend(e.to_string()))?;
+        }
+        Ok(true)
+    }
+
+    /// Bring a discarded tab back at `history[index]`.
+    fn recreate_at(&mut self, tab: TabId, index: usize) -> Result<()> {
+        let (url, window, visible) = {
+            let mut st = self.shared.state();
+            let t = st.tabs.get_mut(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            t.index = index;
+            t.live_offset = index;
+            t.live_end = index;
+            t.lifecycle = Lifecycle::Active;
+            (t.history[index].url.clone(), t.window, t.visible)
+        };
+        self.spawn_view(tab, &url)?;
+        self.shared.emit(EngineEvent::LifecycleChanged {
+            tab,
+            lifecycle: Lifecycle::Active,
+        });
+        let _ = visible;
+        self.relayout(window);
+        Ok(())
+    }
+
+    /// Hide every other non-overlay tab of `window` (a new active tab).
+    fn hide_siblings(&self, window: WindowId, keep: TabId) {
+        let mut st = self.shared.state();
+        let Some(w) = st.windows.get(&window) else {
+            return;
+        };
+        let tabs = w.tabs.clone();
+        for t in tabs {
+            if t != keep
+                && let Some(r) = st.tabs.get_mut(&t)
+                && !r.overlay
+            {
+                r.visible = false;
+            }
+        }
+    }
+}
+
+fn dsurf_title() -> &'static str {
+    "dsurf"
+}
+
+fn argb_color(argb: u32) -> Color {
+    Color(
+        ((argb >> 16) & 0xFF) as u8,
+        ((argb >> 8) & 0xFF) as u8,
+        (argb & 0xFF) as u8,
+        255,
+    )
+}
+
+/// Bring a child view to the front.
+fn raise(view: &tauri::Webview) {
+    #[cfg(windows)]
+    win::raise(view);
+    #[cfg(not(windows))]
+    let _ = view;
+}
+
+/// A builder for one of dsurf's own views (sidebar, command bar, dock…).
+fn ui_builder(
+    label: &str,
+    url: Url,
+    shared: &Arc<Shared>,
+    window: WindowId,
+    transparent: bool,
+) -> WebviewBuilder<Wry> {
+    let mut b = WebviewBuilder::new(label, WebviewUrl::External(url))
+        .use_https_scheme(true)
+        .devtools(true)
+        .zoom_hotkeys_enabled(false)
+        .data_directory(shared.config.root_cache_path.join("UI"))
+        .transparent(transparent);
+    if !transparent {
+        b = b.background_color(argb_color(UI_BACKGROUND));
+    }
+    let _ = window;
+    #[cfg(windows)]
+    {
+        let s = shared.clone();
+        b = b.on_page_load(move |view, p| {
+            if matches!(p.event(), PageLoadEvent::Started) {
+                win::attach_ui(&view, s.clone(), window);
+            }
+        });
+    }
+    b
+}
+
+fn cosmetic_injector(css: &str) -> String {
+    let css = serde_json::to_string(css).expect("string serializes");
+    format!(
+        "(()=>{{const id='__dsurf_shields';const css={css};\
+         const put=()=>{{if(document.getElementById(id))return;\
+         const st=document.createElement('style');st.id=id;st.textContent=css;\
+         (document.head||document.documentElement).appendChild(st);}};\
+         put();document.addEventListener('DOMContentLoaded',put,{{once:true}});}})();"
+    )
+}
+
+fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            let Some(dir) = lock(&shared.download_dir).clone() else {
+                return false;
+            };
+            let name = destination
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .or_else(|| {
+                    url.path_segments()
+                        .and_then(|mut s| s.next_back().map(str::to_owned))
+                        .filter(|n| !n.is_empty())
+                })
+                .unwrap_or_else(|| "download".into());
+            let path = unique_path(&dir.join(name));
+            *destination = path.clone();
+            let id = {
+                let mut st = shared.state();
+                st.next_download += 1;
+                let id = st.next_download;
+                st.downloads.insert(id, (Some(tab), url.to_string()));
+                id
+            };
+            shared.emit(EngineEvent::DownloadUpdated {
+                tab: Some(tab),
+                id,
+                url: url.to_string(),
+                path: path.to_string_lossy().into_owned(),
+                received: 0,
+                total: -1,
+                state: "in_progress".into(),
+            });
+            true
+        }
+        DownloadEvent::Finished { url, path, success } => {
+            let id = {
+                let mut st = shared.state();
+                let id = st
+                    .downloads
+                    .iter()
+                    .find(|(_, (_, u))| *u == url.as_str())
+                    .map(|(id, _)| *id);
+                if let Some(id) = id {
+                    st.downloads.remove(&id);
+                }
+                id
+            };
+            let size = path
+                .as_ref()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map_or(-1, |m| i64::try_from(m.len()).unwrap_or(-1));
+            shared.emit(EngineEvent::DownloadUpdated {
+                tab: Some(tab),
+                id: id.unwrap_or(0),
+                url: url.to_string(),
+                path: path
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                received: size,
+                total: size,
+                state: if success { "complete" } else { "interrupted" }.into(),
+            });
+            true
+        }
+        _ => true,
+    }
+}
+
+fn unique_path(p: &std::path::Path) -> PathBuf {
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for i in 1..1000 {
+        let c = p.with_file_name(format!("{stem} ({i}){ext}"));
+        if !c.exists() {
+            return c;
+        }
+    }
+    p.to_path_buf()
+}
+
+impl Engine for WebEngine {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            backend: if cfg!(windows) {
+                "webview2"
+            } else {
+                "webkitgtk"
+            }
+            .into(),
+            chromium_version: cfg!(windows).then(engine_version),
+            renderer_sandbox: SandboxStatus::Enabled,
+            native_discard: false,
+            discard_preserves_history: true,
+        }
+    }
+
+    fn set_event_sink(&mut self, sink: EventSink) {
+        *lock(&self.shared.sink) = Some(sink);
+        self.shared.flush();
+    }
+
+    fn load_profile(&mut self, spec: &ProfileSpec) -> Result<ProfileId> {
+        if let Some((id, _)) = self
+            .shared
+            .state()
+            .profiles
+            .iter()
+            .find(|(_, p)| p.spec == *spec)
+        {
+            return Ok(*id);
+        }
+        let data_dir = match &spec.storage {
+            ProfileStorage::Persistent { dir_name } => {
+                if dir_name.is_empty()
+                    || dir_name.contains(['/', '\\'])
+                    || dir_name.starts_with('.')
+                {
+                    return Err(EngineError::Backend(format!(
+                        "invalid profile dir {dir_name:?}"
+                    )));
+                }
+                Some(self.shared.config.root_cache_path.join(dir_name))
+            }
+            ProfileStorage::Ephemeral => None,
+        };
+        let id = ProfileId(self.next_id());
+        self.shared.state().profiles.insert(
+            id,
+            ProfileRec {
+                spec: spec.clone(),
+                data_dir,
+            },
+        );
+        self.shared.emit(EngineEvent::ProfileLoaded { profile: id });
+        Ok(id)
+    }
+
+    fn unload_profile(&mut self, profile: ProfileId) -> Result<()> {
+        {
+            let mut st = self.shared.state();
+            if !st.profiles.contains_key(&profile) {
+                return Err(EngineError::UnknownProfile(profile));
+            }
+            if st.windows.values().any(|w| w.profile == profile) {
+                return Err(EngineError::ProfileInUse(profile));
+            }
+            st.profiles.remove(&profile);
+        }
+        self.shared.emit(EngineEvent::ProfileUnloaded { profile });
+        Ok(())
+    }
+
+    fn open_window(&mut self, profile: ProfileId) -> Result<WindowId> {
+        if !self.shared.state().profiles.contains_key(&profile) {
+            return Err(EngineError::UnknownProfile(profile));
+        }
+        let id = WindowId(self.next_id());
+        let hidden = self.shared.hide_next_window.swap(false, Ordering::SeqCst);
+        self.shared.state().windows.insert(
+            id,
+            WinRec {
+                profile,
+                label: format!("w{}", id.0),
+                tabs: Vec::new(),
+                order: Vec::new(),
+                sidebar_width: self.shared.config.ui.as_ref().map_or(0, |u| u.width),
+                sidebar_visible: self.shared.config.ui.is_some(),
+                sidebar_right: false,
+                sidebar_overlay: false,
+                float_created: false,
+                float_visible: false,
+                float_shown: None,
+                float_height: FLOAT_HEIGHT,
+                dock: None,
+                dock_visible: false,
+                topbar: None,
+                topbar_visible: false,
+                grid: Vec::new(),
+                split_stacked: false,
+                split_flex: Vec::new(),
+                split_key: Vec::new(),
+                splitters: 0,
+                background: UI_BACKGROUND,
+                hidden,
+            },
+        );
+        if let Err(e) = self.create_window_views(id) {
+            self.shared.state().windows.remove(&id);
+            return Err(e);
+        }
+        self.shared.emit(EngineEvent::WindowOpened {
+            window: id,
+            profile,
+        });
+        Ok(id)
+    }
+
+    fn close_window(&mut self, window: WindowId) -> Result<()> {
+        let (tabs, label) = {
+            let st = self.shared.state();
+            let w = st
+                .windows
+                .get(&window)
+                .ok_or(EngineError::UnknownWindow(window))?;
+            (w.tabs.clone(), w.label.clone())
+        };
+        let mut events = Vec::new();
+        for tab in tabs {
+            self.drop_view(tab);
+            if self.shared.state().tabs.remove(&tab).is_some() {
+                events.push(EngineEvent::TabClosed { tab });
+            }
+        }
+        self.shared.state().windows.remove(&window);
+        if let Some(n) = self.app().get_window(&label) {
+            let _ = n.destroy();
+        }
+        events.push(EngineEvent::WindowClosed { window });
+        self.shared.emit_all(events);
+        Ok(())
+    }
+
+    fn open_tab(&mut self, window: WindowId, url: &str, opts: TabOptions) -> Result<TabId> {
+        validate_url(url)?;
+        let clean = self.clean_url(url);
+        let url = clean.as_str();
+        let profile = self.tab_profile(window, opts)?;
+        let tab = TabId(self.next_id());
+        let lifecycle = if opts.background {
+            Lifecycle::Hidden
+        } else {
+            Lifecycle::Active
+        };
+        {
+            let mut st = self.shared.state();
+            st.tabs.insert(
+                tab,
+                TabRec {
+                    window,
+                    profile,
+                    ui: opts.ui,
+                    lite_mode: opts.lite_mode,
+                    overlay: opts.overlay,
+                    lifecycle,
+                    visible: !opts.background,
+                    generation: 0,
+                    live: false,
+                    history: vec![HistoryEntry {
+                        url: url.to_owned(),
+                        title: String::new(),
+                    }],
+                    index: 0,
+                    live_offset: 0,
+                    live_end: 0,
+                    pending: Pending::Load,
+                    blocked_requests: 0,
+                    muted: false,
+                    zoom: 0.0,
+                    doc_script: None,
+                    doc_source: String::new(),
+                },
+            );
+            if let Some(w) = st.windows.get_mut(&window) {
+                w.tabs.push(tab);
+            }
+        }
+        if !opts.background && !opts.overlay {
+            self.hide_siblings(window, tab);
+        }
+        self.shared.emit(EngineEvent::TabOpened { tab, window });
+        if let Err(e) = self.spawn_view(tab, url) {
+            let mut st = self.shared.state();
+            st.tabs.remove(&tab);
+            if let Some(w) = st.windows.get_mut(&window) {
+                w.tabs.retain(|t| *t != tab);
+            }
+            return Err(e);
+        }
+        self.relayout(window);
+        Ok(tab)
+    }
+
+    fn restore_tab(
+        &mut self,
+        window: WindowId,
+        history: Vec<HistoryEntry>,
+        index: usize,
+        opts: TabOptions,
+    ) -> Result<TabId> {
+        validate_history(&history, index)?;
+        let profile = self.tab_profile(window, opts)?;
+        let tab = TabId(self.next_id());
+        {
+            let mut st = self.shared.state();
+            st.tabs.insert(
+                tab,
+                TabRec {
+                    window,
+                    profile,
+                    ui: opts.ui,
+                    lite_mode: opts.lite_mode,
+                    overlay: opts.overlay,
+                    lifecycle: Lifecycle::Discarded,
+                    visible: true,
+                    generation: 0,
+                    live: false,
+                    history,
+                    index,
+                    live_offset: index,
+                    live_end: index,
+                    pending: Pending::None,
+                    blocked_requests: 0,
+                    muted: false,
+                    zoom: 0.0,
+                    doc_script: None,
+                    doc_source: String::new(),
+                },
+            );
+            if let Some(w) = st.windows.get_mut(&window) {
+                w.tabs.push(tab);
+            }
+        }
+        self.shared.emit(EngineEvent::TabOpened { tab, window });
+        Ok(tab)
+    }
+
+    fn close_tab(&mut self, tab: TabId) -> Result<()> {
+        let window = self
+            .shared
+            .state()
+            .tabs
+            .get(&tab)
+            .ok_or(EngineError::UnknownTab(tab))?
+            .window;
+        self.drop_view(tab);
+        {
+            let mut st = self.shared.state();
+            st.tabs.remove(&tab);
+            st.devtools_event_tabs.remove(&tab);
+            if let Some(w) = st.windows.get_mut(&window) {
+                w.tabs.retain(|t| *t != tab);
+                w.order.retain(|t| *t != tab);
+                w.grid.retain(|t| *t != tab);
+            }
+        }
+        self.shared.emit(EngineEvent::TabClosed { tab });
+        self.relayout(window);
+        Ok(())
+    }
+
+    fn navigate(&mut self, tab: TabId, url: &str) -> Result<()> {
+        validate_url(url)?;
+        let clean = self.clean_url(url);
+        let url = clean.as_str();
+        let (discarded, ui) = {
+            let st = self.shared.state();
+            let t = st.tabs.get(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            (t.lifecycle == Lifecycle::Discarded || !t.live, t.ui)
+        };
+        // A dsurf page tab runs in dsurf's own context: the web opens in a
+        // normal tab instead.
+        if ui && !ui_host::is_ui_url(url) {
+            self.shared.emit(EngineEvent::PopupRequested {
+                tab,
+                url: url.to_owned(),
+                background: false,
+                glance: false,
+            });
+            return Ok(());
+        }
+        let index = {
+            let mut st = self.shared.state();
+            let t = st.tabs.get_mut(&tab).expect("checked above");
+            t.history.truncate(t.index + 1);
+            t.history.push(HistoryEntry {
+                url: url.to_owned(),
+                title: String::new(),
+            });
+            t.index = t.history.len() - 1;
+            t.live_end = t.index;
+            t.pending = Pending::Load;
+            t.index
+        };
+        if discarded {
+            return self.recreate_at(tab, index);
+        }
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        let u = Url::parse(url).map_err(|_| EngineError::InvalidUrl(url.to_owned()))?;
+        #[cfg(windows)]
+        win::prime_doc_script(&v, self.shared.clone(), tab, url);
+        v.navigate(u)
+            .map_err(|e| EngineError::Backend(e.to_string()))
+    }
+
+    fn go_back(&mut self, tab: TabId) -> Result<bool> {
+        self.move_history(tab, false)
+    }
+
+    fn go_forward(&mut self, tab: TabId) -> Result<bool> {
+        self.move_history(tab, true)
+    }
+
+    fn set_lifecycle(&mut self, tab: TabId, target: Lifecycle) -> Result<()> {
+        let (current, index, window) = {
+            let st = self.shared.state();
+            let t = st.tabs.get(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            (t.lifecycle, t.index, t.window)
+        };
+        if current == target {
+            if target == Lifecycle::Active {
+                if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+                    t.visible = true;
+                }
+                self.relayout(window);
+            }
+            return Ok(());
+        }
+        if current == Lifecycle::Discarded {
+            if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+                t.visible = target == Lifecycle::Active;
+            }
+            self.recreate_at(tab, index)?;
+            if target == Lifecycle::Active {
+                return Ok(());
+            }
+            return self.set_lifecycle(tab, target);
+        }
+        #[cfg(windows)]
+        let view = self.tab_view(tab);
+        match target {
+            Lifecycle::Discarded => self.drop_view(tab),
+            Lifecycle::Hidden | Lifecycle::Frozen => {
+                if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+                    t.visible = false;
+                }
+                #[cfg(windows)]
+                if let Some(v) = &view {
+                    let state = if target == Lifecycle::Frozen {
+                        "frozen"
+                    } else {
+                        "active"
+                    };
+                    if target == Lifecycle::Frozen || current == Lifecycle::Frozen {
+                        win::devtools(
+                            v,
+                            "Page.setWebLifecycleState",
+                            &json!({"state": state}).to_string(),
+                            |_| {},
+                        );
+                    }
+                }
+            }
+            Lifecycle::Active => {
+                #[cfg(windows)]
+                if current == Lifecycle::Frozen
+                    && let Some(v) = &view
+                {
+                    win::devtools(
+                        v,
+                        "Page.setWebLifecycleState",
+                        &json!({"state": "active"}).to_string(),
+                        |_| {},
+                    );
+                }
+                if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+                    t.visible = true;
+                }
+            }
+        }
+        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+            t.lifecycle = target;
+        }
+        self.shared.emit(EngineEvent::LifecycleChanged {
+            tab,
+            lifecycle: target,
+        });
+        self.relayout(window);
+        Ok(())
+    }
+
+    fn tab_state(&self, tab: TabId) -> Result<TabState> {
+        let st = self.shared.state();
+        let t = st.tabs.get(&tab).ok_or(EngineError::UnknownTab(tab))?;
+        Ok(TabState {
+            tab,
+            window: t.window,
+            profile: t.profile,
+            history: t.history.clone(),
+            history_index: t.index,
+            lifecycle: t.lifecycle,
+            lite_mode: t.lite_mode,
+            blocked_requests: t.blocked_requests,
+        })
+    }
+
+    fn extensions(&mut self, tab: TabId, op: Value) -> Result<CallId> {
+        #[cfg(windows)]
+        {
+            let call = CallId(self.next_id());
+            let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+            let shared = self.shared.clone();
+            win::extensions(&v, op, move |result| {
+                shared.emit(EngineEvent::DevToolsResult { call, tab, result });
+            });
+            Ok(call)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (tab, op);
+            Err(EngineError::Unsupported("extensions"))
+        }
+    }
+
+    fn devtools_call(&mut self, tab: TabId, method: &str, params: Value) -> Result<CallId> {
+        {
+            let st = self.shared.state();
+            let t = st.tabs.get(&tab).ok_or(EngineError::UnknownTab(tab))?;
+            if t.lifecycle == Lifecycle::Discarded || !t.live {
+                return Err(EngineError::TabDiscarded(tab));
+            }
+        }
+        let call = CallId(self.next_id());
+        #[cfg(windows)]
+        {
+            let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+            let shared = self.shared.clone();
+            win::devtools(&v, method, &params.to_string(), move |result| {
+                shared.emit(EngineEvent::DevToolsResult { call, tab, result });
+            });
+            Ok(call)
+        }
+        #[cfg(not(windows))]
+        {
+            // No DevTools protocol in WebKitGTK: evaluate scripts directly.
+            if method == "Runtime.evaluate"
+                && let Some(expr) = params.get("expression").and_then(Value::as_str)
+            {
+                let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+                let shared = self.shared.clone();
+                let _ = v.eval_with_callback(
+                    format!("JSON.stringify((()=>{{ return ({expr}); }})())"),
+                    move |out| {
+                        let value: Value = serde_json::from_str(&out)
+                            .ok()
+                            .and_then(|s: Value| {
+                                s.as_str().and_then(|s| serde_json::from_str(s).ok())
+                            })
+                            .unwrap_or(Value::Null);
+                        shared.emit(EngineEvent::DevToolsResult {
+                            call,
+                            tab,
+                            result: Ok(json!({"result": {"type": "object", "value": value}})),
+                        });
+                    },
+                );
+                return Ok(call);
+            }
+            let _ = method;
+            Err(EngineError::Unsupported("DevTools protocol"))
+        }
+    }
+
+    fn devtools_events(&mut self, tab: TabId, on: bool) {
+        let first = {
+            let mut st = self.shared.state();
+            if on {
+                st.devtools_event_tabs.insert(tab)
+            } else {
+                st.devtools_event_tabs.remove(&tab);
+                false
+            }
+        };
+        #[cfg(windows)]
+        if first && let Some(v) = self.tab_view(tab) {
+            win::subscribe_devtools_events(&v, self.shared.clone(), tab);
+        }
+        #[cfg(not(windows))]
+        let _ = first;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_and_labels() {
+        let c = argb_color(0xFF_16_17_1C);
+        assert_eq!((c.0, c.1, c.2, c.3), (0x16, 0x17, 0x1C, 255));
+        assert!(cosmetic_injector(".ad{display:none}").contains("__dsurf_shields"));
+        assert!(ui_host::is_ui_url(&ui_url(WindowId(3), "index.html")));
+    }
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<nav id="nav">
+  <div id="nav-head">
+    <span class="logo"><i data-ic="gear-six"></i></span><span class="title">Settings</span>
+  </div>
+  <input id="search" class="input" type="search" placeholder="Search settings" aria-label="Search settings" spellcheck="false">
+  <div id="nav-list" role="tablist" aria-orientation="vertical"></div>
+  <div class="grow"></div>
+  <button id="close" class="btn" title="Close settings (Esc)">Close</button>
+</nav>
+<main id="main" tabindex="-1">
+  <div id="content"></div>
+</main>
+<div id="modal" hidden role="dialog" aria-modal="true">
+  <div class="card" id="modal-card"></div>
+</div>
+<div id="toast" hidden role="status" aria-live="polite"></div>
+<script src="theme.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>

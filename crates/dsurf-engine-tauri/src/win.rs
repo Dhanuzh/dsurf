@@ -1,0 +1,927 @@
+//! WebView2 specifics (Windows): shortcuts, request filtering, popups and
+//! page messages, the page context menu, favicons, crashes and the DevTools
+//! protocol. All of it runs on the UI thread, inside `with_webview`.
+
+#![allow(unsafe_code)]
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use dsurf_engine::{EngineEvent, FilterDecision, ResourceKind, TabId, WindowId, validate_url};
+use serde_json::{Value, json};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
+    CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler,
+};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+};
+use windows_core::{BOOL, HSTRING, Interface, PWSTR};
+
+use super::{KeyPress, LINK_MENU, PAGE_MENU, Shared};
+use crate::test_hosts;
+
+thread_local! {
+    /// UI views already hooked (their page-load callback runs per load).
+    static UI_HOOKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// DevTools events forwarded to outside agents (`devtools_events`).
+const FORWARDED_EVENTS: [&str; 10] = [
+    "Page.loadEventFired",
+    "Page.frameNavigated",
+    "Page.javascriptDialogOpening",
+    "Page.fileChooserOpened",
+    "Page.downloadWillBegin",
+    "Runtime.consoleAPICalled",
+    "Runtime.exceptionThrown",
+    "Network.requestWillBeSent",
+    "Network.responseReceived",
+    "Network.loadingFinished",
+];
+
+fn take(mut p: PWSTR) -> String {
+    let s = CoTaskMemPWSTR::from(std::mem::replace(&mut p, PWSTR::null()));
+    s.to_string()
+}
+
+fn string(f: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> String {
+    let mut p = PWSTR::null();
+    if f(&mut p).is_ok() {
+        take(p)
+    } else {
+        String::new()
+    }
+}
+
+/// The installed WebView2 runtime version.
+pub(crate) fn runtime_version() -> Option<String> {
+    let mut p = PWSTR::null();
+    unsafe {
+        GetAvailableCoreWebView2BrowserVersionString(windows_core::PCWSTR::null(), &mut p).ok()?
+    };
+    let v = take(p);
+    (!v.is_empty()).then_some(v)
+}
+
+fn key_press(vk: u32) -> KeyPress {
+    let down = |k: u16| unsafe { GetKeyState(i32::from(k)) } < 0;
+    KeyPress {
+        key_code: i32::try_from(vk).unwrap_or(0),
+        ctrl: down(VK_CONTROL.0),
+        shift: down(VK_SHIFT.0),
+        alt: down(VK_MENU.0),
+        meta: down(VK_LWIN.0),
+    }
+}
+
+/// Browser shortcuts pressed in a view of `window`.
+fn hook_keys(controller: &ICoreWebView2Controller, shared: Arc<Shared>, window: WindowId) {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+        let mut vk = 0u32;
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut vk)?;
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+        {
+            return Ok(());
+        }
+        // Lone modifiers are never shortcuts.
+        if matches!(vk, 0x10..=0x12 | 0x5B | 0x5C) {
+            return Ok(());
+        }
+        if shared.accelerator(window, key_press(vk)) {
+            unsafe { args.SetHandled(true)? };
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe {
+        let _ = controller.add_AcceleratorKeyPressed(&handler, &mut token);
+    }
+}
+
+/// Hook one of dsurf's own views (once): shortcuts and window dragging by
+/// CSS `app-region: drag`.
+pub(crate) fn attach_ui(view: &tauri::Webview, shared: Arc<Shared>, window: WindowId) {
+    let label = view.label().to_owned();
+    if UI_HOOKED.with(|h| !h.borrow_mut().insert(label)) {
+        return;
+    }
+    let _ = view.with_webview(move |pw| {
+        let controller = pw.controller();
+        hook_keys(&controller, shared, window);
+        unsafe {
+            if let Ok(core) = controller.CoreWebView2()
+                && let Ok(settings) = core.Settings()
+                && let Ok(s9) = settings.cast::<ICoreWebView2Settings9>()
+            {
+                let _ = s9.SetIsNonClientRegionSupportEnabled(true);
+            }
+        }
+    });
+}
+
+fn kind_of(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> ResourceKind {
+    match ctx {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => ResourceKind::Document,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => ResourceKind::Stylesheet,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => ResourceKind::Script,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => ResourceKind::Image,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => ResourceKind::Font,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => ResourceKind::Media,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => ResourceKind::Xhr,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => ResourceKind::Ping,
+        _ => ResourceKind::Other,
+    }
+}
+
+fn response(
+    env: &ICoreWebView2Environment,
+    status: i32,
+    reason: &str,
+    body: &[u8],
+    headers: &str,
+) -> Option<ICoreWebView2WebResourceResponse> {
+    unsafe {
+        let stream = SHCreateMemStream(Some(body));
+        env.CreateWebResourceResponse(
+            stream.as_ref(),
+            status,
+            &HSTRING::from(reason),
+            &HSTRING::from(headers),
+        )
+        .ok()
+    }
+}
+
+/// Hook a tab's page view.
+pub(crate) fn attach_tab(
+    view: &tauri::Webview,
+    shared: Arc<Shared>,
+    window: WindowId,
+    tab: TabId,
+    generation: u64,
+    ui: bool,
+) {
+    let _ = view.with_webview(move |pw| {
+        let controller = pw.controller();
+        let env = pw.environment();
+        let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+        hook_keys(&controller, shared.clone(), window);
+        let mut token = 0i64;
+
+        // Committed URL → history and NavigationCommitted.
+        let s = shared.clone();
+        let h = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(core) = sender {
+                let url = string(|p| unsafe { core.Source(p) });
+                if s.is_current(tab, generation) {
+                    s.on_commit(tab, generation, &url);
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_SourceChanged(&h, &mut token);
+        }
+
+        // Before a main-frame load: tracking-parameter rewrite, then the
+        // early document script (scriptlets, Glance hook).
+        let s = shared.clone();
+        let h = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+            let (Some(core), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            if !s.is_current(tab, generation) {
+                return Ok(());
+            }
+            let url = string(|p| unsafe { args.Uri(p) });
+            if let Some(filter) = &s.config.request_filter
+                && let Some(clean) = filter.rewrite_navigation(&url)
+                && clean != url
+                && validate_url(&clean).is_ok()
+            {
+                unsafe { args.SetCancel(true)? };
+                let core2 = core.clone();
+                // Navigate after this callback returns.
+                let clean2 = clean.clone();
+                post_ui_local(move || unsafe {
+                    let _ = core2.Navigate(&HSTRING::from(clean2.as_str()));
+                });
+                return Ok(());
+            }
+            if super::ui_host::is_ui_url(&url) {
+                return Ok(());
+            }
+            let changed = set_doc_script(&core, &s, tab, &s.doc_script_for(&url));
+            // A script added now is too late for this document: load it
+            // again once the script is in (new loads only; history moves
+            // and reloads get it next time).
+            let new_document = args
+                .cast::<ICoreWebView2NavigationStartingEventArgs3>()
+                .ok()
+                .and_then(|a| {
+                    let mut kind = COREWEBVIEW2_NAVIGATION_KIND::default();
+                    unsafe { a.NavigationKind(&mut kind) }.ok().map(|()| kind)
+                })
+                .is_some_and(|k| k == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
+            if changed && new_document {
+                unsafe { args.SetCancel(true)? };
+                let core2 = core.clone();
+                // Right away, the new load would be dropped with the
+                // cancelled one.
+                post_ui_local_delayed(30, move || unsafe {
+                    let _ = core2.Navigate(&HSTRING::from(url.as_str()));
+                });
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_NavigationStarting(&h, &mut token);
+        }
+
+        // The first page's early script, before it starts loading.
+        if !ui {
+            let first = shared
+                .state()
+                .tabs
+                .get(&tab)
+                .and_then(|t| t.history.get(t.index).map(|e| e.url.clone()))
+                .unwrap_or_default();
+            if !first.is_empty() && !super::ui_host::is_ui_url(&first) {
+                let _ = set_doc_script(&core, &shared, tab, &shared.doc_script_for(&first));
+            }
+        }
+
+        // Popups: dsurf page messages, Glance, or new tabs.
+        let s = shared.clone();
+        let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            unsafe { args.SetHandled(true)? };
+            if !s.is_current(tab, generation) {
+                return Ok(());
+            }
+            let url = string(|p| unsafe { args.Uri(p) });
+            let name = args
+                .cast::<ICoreWebView2NewWindowRequestedEventArgs2>()
+                .map(|a| string(|p| unsafe { a.Name(p) }))
+                .unwrap_or_default();
+            let glance = name == super::GLANCE_TARGET;
+            if let Some(channel) = name.strip_prefix("_dsurf_").filter(|_| !glance) {
+                s.emit(EngineEvent::PageMessage {
+                    tab,
+                    channel: channel.chars().take(32).collect(),
+                    payload: url.chars().take(4096).collect(),
+                });
+                return Ok(());
+            }
+            if validate_url(&url).is_ok() {
+                s.emit(EngineEvent::PopupRequested {
+                    tab,
+                    url,
+                    background: false,
+                    glance,
+                });
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_NewWindowRequested(&h, &mut token);
+        }
+
+        // Network: offline test hosts, Shields, agent lite mode.
+        let needs_requests = shared.config.request_filter.is_some()
+            || shared.config.serve_test_hosts
+            || shared.state().tabs.get(&tab).is_some_and(|t| t.lite_mode);
+        if needs_requests && !ui {
+            let s = shared.clone();
+            let env2 = env.clone();
+            let h = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let request = unsafe { args.Request()? };
+                let url = string(|p| unsafe { request.Uri(p) });
+                if !(url.starts_with("http://") || url.starts_with("https://"))
+                    || super::ui_host::is_ui_url(&url)
+                {
+                    return Ok(());
+                }
+                if s.config.serve_test_hosts && test_hosts::is_test_url(&url) {
+                    // Blocked test-host ads still go through the filter below.
+                    let blocked = s.config.request_filter.as_ref().is_some_and(|f| {
+                        let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                        unsafe {
+                            let _ = args.ResourceContext(&mut ctx);
+                        }
+                        let kind = kind_of(ctx);
+                        let first = first_party(&s, tab, &url, kind);
+                        f.check(&url, &first, kind) == FilterDecision::Block
+                    });
+                    if blocked {
+                        count_block(&s, tab);
+                        if let Some(r) = response(&env2, 403, "Blocked", b"", "") {
+                            unsafe { args.SetResponse(&r)? };
+                        }
+                        return Ok(());
+                    }
+                    let t = test_hosts::respond(&url);
+                    let mut headers =
+                        format!("Content-Type: {}\r\nCache-Control: no-store", t.mime);
+                    if let Some(d) = t.disposition {
+                        headers.push_str(&format!("\r\nContent-Disposition: {d}"));
+                    }
+                    if let Some(r) = response(&env2, 200, "OK", &t.body, &headers) {
+                        unsafe { args.SetResponse(&r)? };
+                    }
+                    return Ok(());
+                }
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                unsafe { args.ResourceContext(&mut ctx)? };
+                let kind = kind_of(ctx);
+                let lite = s.state().tabs.get(&tab).is_some_and(|t| t.lite_mode)
+                    && matches!(
+                        kind,
+                        ResourceKind::Image | ResourceKind::Media | ResourceKind::Font
+                    );
+                let block = lite
+                    || (kind != ResourceKind::Document
+                        && s.config.request_filter.as_ref().is_some_and(|f| {
+                            let first = first_party(&s, tab, &url, kind);
+                            f.check(&url, &first, kind) == FilterDecision::Block
+                        }));
+                if block {
+                    if !lite {
+                        count_block(&s, tab);
+                    }
+                    if let Some(r) = response(&env2, 403, "Blocked", b"", "") {
+                        unsafe { args.SetResponse(&r)? };
+                    }
+                }
+                Ok(())
+            }));
+            unsafe {
+                let filter = HSTRING::from("*");
+                let added = core.cast::<ICoreWebView2_22>().is_ok_and(|c| {
+                    c.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        &filter,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    )
+                    .is_ok()
+                });
+                if !added {
+                    let _ = core.AddWebResourceRequestedFilter(
+                        &filter,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    );
+                }
+                let _ = core.add_WebResourceRequested(&h, &mut token);
+            }
+        }
+
+        // Favicon.
+        if let Ok(c15) = core.cast::<ICoreWebView2_15>() {
+            let s = shared.clone();
+            let h = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(core) = sender.and_then(|c| c.cast::<ICoreWebView2_15>().ok()) {
+                    let url = string(|p| unsafe { core.FaviconUri(p) });
+                    if !url.is_empty() && s.is_current(tab, generation) {
+                        s.emit(EngineEvent::FaviconChanged { tab, url });
+                    }
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = c15.add_FaviconChanged(&h, &mut token);
+            }
+        }
+
+        // Downloads: keep each one's operation so it can be cancelled
+        // (Tauri's own handler picks the file name and reports progress).
+        if let Ok(c4) = core.cast::<ICoreWebView2_4>() {
+            let h = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args
+                    && let Ok(op) = unsafe { args.DownloadOperation() }
+                {
+                    let url = string(|p| unsafe { op.Uri(p) });
+                    DOWNLOADS.with(|d| {
+                        let mut d = d.borrow_mut();
+                        d.retain(|(_, o)| {
+                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                            unsafe { o.State(&mut st) }.is_ok()
+                                && st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                        });
+                        d.push((url, op));
+                    });
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = c4.add_DownloadStarting(&h, &mut token);
+            }
+        }
+
+        // Renderer crash.
+        let s = shared.clone();
+        let h = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            unsafe { args.ProcessFailedKind(&mut kind)? };
+            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED)
+                && s.is_current(tab, generation)
+            {
+                s.emit(EngineEvent::TabCrashed { tab });
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_ProcessFailed(&h, &mut token);
+        }
+
+        // Right-click: dsurf's link, selection and page items.
+        if !ui
+            && let (Ok(c11), Ok(env9)) = (
+                core.cast::<ICoreWebView2_11>(),
+                env.cast::<ICoreWebView2Environment9>(),
+            )
+        {
+            let s = shared.clone();
+            let h = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let target = unsafe { args.ContextMenuTarget()? };
+                let flag = |f: &dyn Fn(*mut BOOL) -> windows_core::Result<()>| {
+                    let mut b = BOOL::default();
+                    f(&mut b).is_ok() && b.as_bool()
+                };
+                let has_link = flag(&|b| unsafe { target.HasLinkUri(b) });
+                let has_sel = flag(&|b| unsafe { target.HasSelection(b) });
+                let editable = flag(&|b| unsafe { target.IsEditable(b) });
+                let link = string(|p| unsafe { target.LinkUri(p) });
+                let page = string(|p| unsafe { target.PageUri(p) });
+                let text = string(|p| unsafe { target.SelectionText(p) });
+                let mut items: Vec<(String, &'static str, String)> = Vec::new();
+                if has_link && link.starts_with("http") {
+                    for (label, cmd) in LINK_MENU {
+                        items.push((label.to_owned(), cmd, link.clone()));
+                    }
+                } else if has_sel && !editable && !text.trim().is_empty() {
+                    let short: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let short = if short.chars().count() > 28 {
+                        format!("{}…", short.chars().take(28).collect::<String>())
+                    } else {
+                        short
+                    };
+                    items.push((
+                        format!("Search for “{short}”"),
+                        "search_selection",
+                        page.clone(),
+                    ));
+                    items.push((
+                        "Copy link to highlight".into(),
+                        "copy_highlight_link",
+                        page.clone(),
+                    ));
+                } else if !editable && page.starts_with("http") {
+                    for (label, cmd) in PAGE_MENU {
+                        items.push((label.to_owned(), cmd, page.clone()));
+                    }
+                }
+                if items.is_empty() {
+                    return Ok(());
+                }
+                let list = unsafe { args.MenuItems()? };
+                let mut count = 0u32;
+                unsafe { list.Count(&mut count)? };
+                unsafe {
+                    if let Ok(sep) = env9.CreateContextMenuItem(
+                        &HSTRING::from(""),
+                        None::<&windows::Win32::System::Com::IStream>,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+                    ) {
+                        let _ = list.InsertValueAtIndex(count, &sep);
+                        count += 1;
+                    }
+                }
+                for (label, cmd, url) in items {
+                    let item = unsafe {
+                        env9.CreateContextMenuItem(
+                            &HSTRING::from(label.as_str()),
+                            None::<&windows::Win32::System::Com::IStream>,
+                            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                        )?
+                    };
+                    let s2 = s.clone();
+                    let text2 = text.clone();
+                    let picked = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                        if s2.is_current(tab, generation) && !url.is_empty() {
+                            s2.emit(EngineEvent::PageMessage {
+                                tab,
+                                channel: "ctx".into(),
+                                payload: json!({"cmd": cmd, "url": url, "text": text2}).to_string(),
+                            });
+                        }
+                        Ok(())
+                    }));
+                    let mut t = 0i64;
+                    unsafe {
+                        let _ = item.add_CustomItemSelected(&picked, &mut t);
+                        let _ = list.InsertValueAtIndex(count, &item);
+                    }
+                    count += 1;
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = c11.add_ContextMenuRequested(&h, &mut token);
+            }
+        }
+
+        // Saved mute state (a recreated view keeps it).
+        if shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
+            && let Ok(c8) = core.cast::<ICoreWebView2_8>()
+        {
+            unsafe {
+                let _ = c8.SetIsMuted(true);
+            }
+        }
+    });
+}
+
+fn count_block(shared: &Arc<Shared>, tab: TabId) {
+    if let Some(t) = shared.state().tabs.get_mut(&tab) {
+        t.blocked_requests += 1;
+    }
+}
+
+fn first_party(shared: &Arc<Shared>, tab: TabId, url: &str, kind: ResourceKind) -> String {
+    if kind == ResourceKind::Document {
+        return url.to_owned();
+    }
+    shared
+        .state()
+        .tabs
+        .get(&tab)
+        .and_then(|t| t.history.get(t.index).map(|e| e.url.clone()))
+        .unwrap_or_else(|| url.to_owned())
+}
+
+/// Replace the tab's early document script.
+///
+/// The script stays registered across navigations: removing and adding it
+/// back is asynchronous, and a fast page could load in between.
+///
+/// Returns whether the script changed.
+fn set_doc_script(core: &ICoreWebView2, shared: &Arc<Shared>, tab: TabId, source: &str) -> bool {
+    let old = {
+        let mut st = shared.state();
+        let Some(t) = st.tabs.get_mut(&tab) else {
+            return false;
+        };
+        if t.doc_source == source {
+            return false;
+        }
+        t.doc_source = source.to_owned();
+        t.doc_script.take()
+    };
+    if let Some(id) = old {
+        let _ = unsafe { core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id.as_str())) };
+    }
+    if source.trim().is_empty() {
+        return true;
+    }
+    let s = shared.clone();
+    let handler =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
+            if hr.is_ok()
+                && let Some(t) = s.state().tabs.get_mut(&tab)
+            {
+                t.doc_script = Some(id);
+            }
+            Ok(())
+        }));
+    let _ = unsafe { core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(source), &handler) };
+    true
+}
+
+fn call(
+    core: &ICoreWebView2,
+    method: &str,
+    params: &str,
+    done: impl FnOnce(Result<Value, String>) + 'static,
+) {
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+        done(match hr {
+            Ok(()) => serde_json::from_str(&json).map_err(|e| e.to_string()),
+            Err(e) => Err(if json.is_empty() { e.message() } else { json }),
+        });
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(params),
+            &handler,
+        );
+    }
+}
+
+/// Call a DevTools protocol method on `view`'s page.
+pub(crate) fn devtools(
+    view: &tauri::Webview,
+    method: &str,
+    params: &str,
+    done: impl FnOnce(Result<Value, String>) + Send + 'static,
+) {
+    let (method, params) = (method.to_owned(), params.to_owned());
+    let _ = view.with_webview(move |pw| {
+        let Ok(core) = (unsafe { pw.controller().CoreWebView2() }) else {
+            done(Err("no web view".into()));
+            return;
+        };
+        call(&core, &method, &params, done);
+    });
+}
+
+/// Forward DevTools events of `tab` while it is switched on.
+pub(crate) fn subscribe_devtools_events(view: &tauri::Webview, shared: Arc<Shared>, tab: TabId) {
+    let _ = view.with_webview(move |pw| {
+        let Ok(core) = (unsafe { pw.controller().CoreWebView2() }) else {
+            return;
+        };
+        for name in FORWARDED_EVENTS {
+            let Ok(receiver) =
+                (unsafe { core.GetDevToolsProtocolEventReceiver(&HSTRING::from(name)) })
+            else {
+                continue;
+            };
+            let s = shared.clone();
+            let h = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                if !s.state().devtools_event_tabs.contains(&tab) {
+                    return Ok(());
+                }
+                let raw = string(|p| unsafe { args.ParameterObjectAsJson(p) });
+                let params = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                s.emit(EngineEvent::DevToolsEvent {
+                    tab,
+                    method: name.to_owned(),
+                    params,
+                });
+                Ok(())
+            }));
+            let mut token = 0i64;
+            unsafe {
+                let _ = receiver.add_DevToolsProtocolEventReceived(&h, &mut token);
+            }
+        }
+    });
+}
+
+/// Register the early document script for a load of `url` the engine is
+/// about to start, so it is in before the page's first script.
+pub(crate) fn prime_doc_script(view: &tauri::Webview, shared: Arc<Shared>, tab: TabId, url: &str) {
+    if super::ui_host::is_ui_url(url) {
+        return;
+    }
+    let url = url.to_owned();
+    let _ = view.with_webview(move |pw| {
+        if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+            let _ = set_doc_script(&core, &shared, tab, &shared.doc_script_for(&url));
+        }
+    });
+}
+
+pub(crate) fn set_muted(view: &tauri::Webview, muted: bool) {
+    let _ = view.with_webview(move |pw| unsafe {
+        if let Ok(core) = pw.controller().CoreWebView2()
+            && let Ok(c8) = core.cast::<ICoreWebView2_8>()
+        {
+            let _ = c8.SetIsMuted(muted);
+        }
+    });
+}
+
+thread_local! {
+    /// Running downloads' operations, by URL (UI thread).
+    static DOWNLOADS: RefCell<Vec<(String, ICoreWebView2DownloadOperation)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Cancel the running download of `url`.
+pub(crate) fn cancel_download(url: &str) {
+    let op = DOWNLOADS.with(|d| {
+        let mut d = d.borrow_mut();
+        d.iter().position(|(u, _)| u == url).map(|i| d.remove(i).1)
+    });
+    if let Some(op) = op {
+        let _ = unsafe { op.Cancel() };
+    }
+}
+
+/// Bring a child view to the front of its siblings.
+pub(crate) fn raise(view: &tauri::Webview) {
+    let _ = view.with_webview(|pw| unsafe {
+        let mut hwnd = HWND::default();
+        if pw.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    });
+}
+
+/// `post_ui` for jobs holding COM objects (not `Send`): they stay on this
+/// thread and run on a later turn of the loop.
+fn post_ui_local(f: impl FnOnce() + 'static) {
+    post_ui_local_delayed(0, f);
+}
+
+/// [`post_ui_local`] after `ms` milliseconds.
+fn post_ui_local_delayed(ms: u64, f: impl FnOnce() + 'static) {
+    thread_local! {
+        static JOBS: RefCell<Vec<Box<dyn FnOnce()>>> = RefCell::new(Vec::new());
+    }
+    JOBS.with(|j| j.borrow_mut().push(Box::new(f)));
+    super::post_ui_delayed(ms, || {
+        let jobs = JOBS.with(|j| std::mem::take(&mut *j.borrow_mut()));
+        for job in jobs {
+            job();
+        }
+    });
+}
+
+// ------------------------------------------------------------ extensions
+// Chrome extensions in a page's WebView2 profile. Only the browser's own
+// extension support is used (no API emulation): install an unpacked
+// folder, list, switch on or off, remove. Results come back through the
+// completion handlers on this UI thread.
+
+/// A reply sent once: from the completion handler, or at once if WebView2
+/// refused the call (then no handler will run).
+type ReplyFn = Box<dyn FnOnce(Result<Value, String>)>;
+
+#[derive(Clone)]
+struct Reply(std::rc::Rc<RefCell<Option<ReplyFn>>>);
+
+impl Reply {
+    fn new(f: impl FnOnce(Result<Value, String>) + 'static) -> Self {
+        Self(std::rc::Rc::new(RefCell::new(Some(Box::new(f)))))
+    }
+    fn send(&self, r: Result<Value, String>) {
+        let f = self.0.borrow_mut().take();
+        if let Some(f) = f {
+            f(r);
+        }
+    }
+    fn check(&self, r: windows_core::Result<()>) {
+        if let Err(e) = r {
+            self.send(Err(e.message()));
+        }
+    }
+}
+
+fn ext_info(item: &ICoreWebView2BrowserExtension) -> Value {
+    let id = string(|p| unsafe { item.Id(p) });
+    let name = string(|p| unsafe { item.Name(p) });
+    let mut on = BOOL::default();
+    let _ = unsafe { item.IsEnabled(&mut on) };
+    json!({"id": id, "name": name, "enabled": on.as_bool()})
+}
+
+fn ext_list(
+    profile: &ICoreWebView2Profile7,
+    reply: &Reply,
+    then: impl FnOnce(Vec<ICoreWebView2BrowserExtension>) + 'static,
+) {
+    let r = reply.clone();
+    let handler = webview2_com::ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+        move |hr, list| {
+            let res: Result<Vec<_>, String> = (|| {
+                hr.map_err(|e| e.message())?;
+                let list = list.ok_or("no extension list")?;
+                let mut n = 0u32;
+                unsafe { list.Count(&mut n) }.map_err(|e| e.message())?;
+                (0..n.min(256))
+                    .map(|i| unsafe { list.GetValueAtIndex(i) }.map_err(|e| e.message()))
+                    .collect()
+            })();
+            match res {
+                Ok(v) => then(v),
+                Err(e) => r.send(Err(e)),
+            }
+            Ok(())
+        },
+    ));
+    reply.check(unsafe { profile.GetBrowserExtensions(&handler) });
+}
+
+/// Run an extension operation in `view`'s profile. `op`:
+/// `{"op":"list"}`, `{"op":"add","path":dir}`, `{"op":"enable","id","on"}`,
+/// `{"op":"remove","id"}`.
+pub(crate) fn extensions(
+    view: &tauri::Webview,
+    op: Value,
+    done: impl FnOnce(Result<Value, String>) + Send + 'static,
+) {
+    let _ = view.with_webview(move |pw| {
+        let reply = Reply::new(done);
+        let profile = unsafe { pw.controller().CoreWebView2() }
+            .and_then(|c| c.cast::<ICoreWebView2_13>())
+            .and_then(|c| unsafe { c.Profile() })
+            .and_then(|p| p.cast::<ICoreWebView2Profile7>());
+        let Ok(profile) = profile else {
+            reply.send(Err(
+                "This WebView2 runtime does not support extensions. Update Microsoft Edge WebView2.".into(),
+            ));
+            return;
+        };
+        // InPrivate profiles run no extensions (pages refuse them).
+        let mut private = windows::core::BOOL::default();
+        if unsafe { profile.IsInPrivateModeEnabled(&mut private) }.is_ok() && private.as_bool() {
+            reply.send(Err("Extensions do not run in private browsing or in a profile that keeps nothing on disk.".into()));
+            return;
+        }
+        let kind = op.get("op").and_then(Value::as_str).unwrap_or("").to_owned();
+        let id = op.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+        match kind.as_str() {
+            "list" => {
+                let r = reply.clone();
+                ext_list(&profile, &reply, move |v| {
+                    r.send(Ok(Value::Array(v.iter().map(ext_info).collect())));
+                });
+            }
+            "add" => {
+                let path = op.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
+                let r = reply.clone();
+                let handler = webview2_com::ProfileAddBrowserExtensionCompletedHandler::create(
+                    Box::new(move |hr, item| {
+                        r.send(match (hr, item) {
+                            (Ok(()), Some(item)) => Ok(ext_info(&item)),
+                            (Err(e), _) => Err(e.message()),
+                            _ => Err("The extension was not added.".into()),
+                        });
+                        Ok(())
+                    }),
+                );
+                reply.check(unsafe { profile.AddBrowserExtension(&HSTRING::from(path), &handler) });
+            }
+            "enable" | "remove" => {
+                let on = op.get("on").and_then(Value::as_bool).unwrap_or(true);
+                let r = reply.clone();
+                ext_list(&profile, &reply, move |v| {
+                    let Some(item) = v.into_iter().find(|i| string(|p| unsafe { i.Id(p) }) == id)
+                    else {
+                        r.send(Err("That extension is not installed.".into()));
+                        return;
+                    };
+                    let r2 = r.clone();
+                    if kind == "enable" {
+                        let it = item.clone();
+                        let h = webview2_com::BrowserExtensionEnableCompletedHandler::create(
+                            Box::new(move |hr| {
+                                r2.send(hr.map(|()| ext_info(&it)).map_err(|e| e.message()));
+                                Ok(())
+                            }),
+                        );
+                        r.check(unsafe { item.Enable(on, &h) });
+                    } else {
+                        let h = webview2_com::BrowserExtensionRemoveCompletedHandler::create(
+                            Box::new(move |hr| {
+                                r2.send(hr.map(|()| json!({"removed": true})).map_err(|e| e.message()));
+                                Ok(())
+                            }),
+                        );
+                        r.check(unsafe { item.Remove(&h) });
+                    }
+                });
+            }
+            _ => reply.send(Err(format!("unknown extension operation {kind:?}"))),
+        }
+    });
+}

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dsurf</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="mods.css">
+<script src="icons.js"></script>
+</head>
+<body>
+<div id="side">
+  <div class="grain"></div>
+  <div id="resizer" title="Drag to resize the sidebar · double-click to reset"></div>
+  <div id="titlebar">
+    <button id="compact" class="tb" title="Compact mode (Ctrl+Alt+C)" aria-label="Compact mode"><i data-ic="sidebar-simple"></i></button>
+    <button id="back" class="tb" title="Back (Alt+Left)" aria-label="Back"><i data-ic="arrow-left"></i></button>
+    <button id="forward" class="tb" title="Forward (Alt+Right)" aria-label="Forward"><i data-ic="arrow-right"></i></button>
+    <button id="reload" class="tb" title="Reload (Ctrl+R)" aria-label="Reload"><i data-ic="arrow-clockwise"></i></button>
+    <span class="grow drag"><span class="private-chip"><i data-ic="eye-slash" class="xs"></i>Private</span></span>
+    <button id="split" class="tb" title="Split view (Ctrl+Shift+S)" aria-label="Split view"><i data-ic="columns"></i></button>
+    <button id="little-expand" class="tb" title="Open in main window" aria-label="Open in main window" hidden><i data-ic="corners-out"></i></button>
+    <button id="agent-toggle" class="tb" title="Agent (Ctrl+Shift+E)" aria-label="Agent"><i data-ic="sparkle"></i><span id="agent-badge" class="badge" hidden></span></button>
+    <span class="wc-sep"></span>
+    <button id="win-min" class="wc" title="Minimize" aria-label="Minimize"><i data-ic="minus" class="sm"></i></button>
+    <button id="win-max" class="wc" title="Maximize" aria-label="Maximize"><i data-ic="square" class="xs"></i></button>
+    <button id="win-close" class="wc close-win" title="Close window" aria-label="Close window"><i data-ic="x" class="sm"></i></button>
+  </div>
+  <div id="modes" class="seg" role="group" aria-label="Browse or Work">
+    <button id="mode-browse" aria-pressed="true" title="Browse"><i data-ic="globe-simple" class="sm"></i><span>Browse</span></button>
+    <button id="mode-work" aria-pressed="false" title="Work: describe an outcome, helpers do it on a canvas (Ctrl+Shift+J)"><i data-ic="briefcase" class="sm"></i><span>Work</span></button>
+  </div>
+  <div id="address-row">
+    <button id="address" title="Search or enter address (Ctrl+L)" aria-label="Address">
+      <span id="lock"></span><span id="domain">Enter an address</span>
+    </button>
+    <button id="bookmark" class="addr-act" title="Bookmark this page (Ctrl+Shift+D)" aria-label="Bookmark this page"></button>
+    <button id="share-btn" class="addr-act" title="Share page" aria-label="Share page"><i data-ic="export" class="sm"></i></button>
+    <button id="ext-btn" class="addr-shield" title="Extensions" aria-label="Extensions" aria-haspopup="menu" hidden><i data-ic="puzzle-piece" class="sm"></i></button>
+    <button id="shields" class="addr-shield" title="Shields" aria-label="Shields"><i data-ic="shield-check" class="sm"></i><span id="shields-count"></span></button>
+    <div id="load-bar"><i></i></div>
+  </div>
+  <div id="find-bar" class="card" hidden>
+    <i data-ic="magnifying-glass" class="sm muted-ic"></i>
+    <input id="find" spellcheck="false" placeholder="Find in page" aria-label="Find in page">
+    <button id="find-prev" class="mini" aria-label="Previous match"><i data-ic="caret-up" class="sm"></i></button>
+    <button id="find-next" class="mini" aria-label="Next match"><i data-ic="caret-down" class="sm"></i></button>
+    <button id="find-close" class="mini" aria-label="Close find"><i data-ic="x" class="sm"></i></button>
+  </div>
+  <div id="shields-panel" class="card pop" hidden>
+    <div class="site-acts">
+      <button id="sa-bookmark" title="Bookmark this page (Ctrl+Shift+D)"><i data-ic="star"></i><span>Bookmark</span></button>
+      <button id="sa-boost" title="Boost this site (Ctrl+Shift+B)"><i data-ic="magic-wand"></i><span>Boost</span></button>
+      <button id="sa-shot" title="Save a screenshot of the page"><i data-ic="camera"></i><span>Screenshot</span></button>
+      <button id="sa-share" title="Share page"><i data-ic="export"></i><span>Share</span></button>
+    </div>
+    <div class="shields-only panel-title"><i data-ic="shield-check" class="accent-ic"></i><span>Shields</span><span class="grow"></span><button id="shields-close" class="mini" aria-label="Close"><i data-ic="x" class="sm"></i></button></div>
+    <div id="shields-host" class="host-line shields-only"></div>
+    <div id="shields-modes" class="seg wide shields-only" role="radiogroup">
+      <button data-mode="off" title="No blocking on this site">Off</button>
+      <button data-mode="standard" title="Standard: block ads and trackers">On</button>
+      <button data-mode="aggressive" title="Also first-party trackers">Strict</button>
+    </div>
+    <div class="stat-row shields-only"><span class="big-num" id="shields-num">0</span><span class="stat-txt"><span>blocked on this tab</span><span class="muted" id="shields-stats"></span></span></div>
+    <div class="zap-row shields-only" id="zap-row"><button class="btn" id="zap-btn" title="Pick an element to hide on this site"><i data-ic="cursor-click" class="sm"></i>Zap element</button><button class="btn ghost" id="zap-clear" title="Show zapped elements again"><i data-ic="arrow-counter-clockwise" class="sm"></i>Clear zapped</button></div>
+    <div class="site-foot"><span id="site-sec" class="chip"></span><span class="grow"></span><button id="site-more" class="mini" title="More for this site"><i data-ic="dots-three" class="sm"></i></button></div>
+  </div>
+  <div id="glance-card" class="card" hidden>
+    <div class="panel-title"><i data-ic="eye" class="accent-ic"></i>Glance preview</div>
+    <div class="glance-page"><span id="glance-fav"></span><span id="glance-title"></span></div>
+    <div class="btns"><button class="btn primary" id="glance-open">Open as tab</button><button class="btn" id="glance-split">Split</button><button class="btn ghost" id="glance-close">Close</button></div>
+  </div>
+  <div id="welcome" class="card" hidden>
+    <div class="panel-title"><i data-ic="sparkle" class="accent-ic"></i>Shortcuts to know <span class="grow"></span><button id="welcome-close" class="mini" title="Dismiss" aria-label="Dismiss"><i data-ic="x" class="sm"></i></button></div>
+    <dl class="keys">
+      <dt>Commands</dt><dd><kbd>Ctrl+K</kbd></dd>
+      <dt>Agent</dt><dd><kbd>Ctrl+Shift+E</kbd></dd>
+      <dt>Split view</dt><dd><kbd>Ctrl+Shift+S</kbd></dd>
+      <dt>Preview a link</dt><dd><kbd>Alt</kbd>+click</dd>
+    </dl>
+  </div>
+  <div id="doorbell" class="card attention" hidden role="alertdialog">
+    <div class="panel-title"><i data-ic="robot" class="accent-ic"></i>Allow automation?</div>
+    <div id="doorbell-text"></div>
+    <label class="doorbell-profile">Browse with <select id="doorbell-profile" class="input"></select></label>
+    <div class="btns"><button class="btn primary" id="doorbell-allow">Allow once</button><button class="btn" id="doorbell-always">Always</button><button class="btn ghost" id="doorbell-deny">Deny</button></div>
+  </div>
+  <div id="approve" class="card attention" hidden role="alertdialog" aria-live="assertive">
+    <div class="panel-title"><i data-ic="hand-palm" class="accent-ic"></i><span>Needs your OK</span><span class="grow"></span><span class="muted" id="approve-n"></span></div>
+    <div class="approve-task" id="approve-task"></div>
+    <div class="approve-why" id="approve-why"></div>
+    <div class="btns"><button class="btn primary" id="approve-yes">Allow</button><button class="btn" id="approve-no">Deny</button><button class="btn ghost" id="approve-watch" title="Show the agent's tab">Watch</button></div>
+  </div>
+  <div id="pw-card" class="card" hidden role="dialog" aria-live="polite">
+    <div class="panel-title"><i data-ic="key" class="accent-ic"></i><span id="pw-title">Save login?</span><span class="grow"></span><button class="icon-btn" id="pw-x" title="Not now" aria-label="Not now"><i data-ic="x" class="sm"></i></button></div>
+    <div class="approve-why" id="pw-text"></div>
+    <div class="btns"><button class="btn primary" id="pw-yes">Save</button><button class="btn ghost" id="pw-never">Never for this site</button></div>
+  </div>
+  <div id="media"></div>
+  <div id="ws-title"><button id="ws-switch" title="Switch space" aria-label="Switch space" aria-haspopup="menu"><span id="ws-icon"></span><span id="ws-name"></span><i data-ic="caret-down" class="xs"></i></button><span class="grow"></span><span id="ws-profile" class="chip"></span><button id="tab-filter-btn" class="mini" title="Search tabs in this space" aria-label="Search tabs"><i data-ic="magnifying-glass" class="sm"></i></button><button id="ws-new" class="mini" title="New tab (Ctrl+T)" aria-label="New tab"><i data-ic="plus" class="sm"></i></button></div>
+  <div id="tab-filter-row" hidden><i data-ic="magnifying-glass" class="sm"></i><input id="tab-filter" spellcheck="false" autocomplete="off" placeholder="Search tabs" aria-label="Search tabs"><button id="tab-filter-x" class="mini" aria-label="Clear"><i data-ic="x" class="sm"></i></button></div>
+  <div id="lists">
+    <div id="pinned"></div>
+    <div id="sep"></div>
+    <button id="new-tab" class="row new-tab-row"><i data-ic="plus" class="sm"></i><span>New tab</span></button>
+    <div id="tabs"></div>
+  </div>
+  <div id="downloads"></div>
+  <div id="theme-panel" class="card pop" hidden role="dialog" aria-label="Space theme">
+    <div class="head"><i data-ic="palette" class="accent-ic"></i><span>Space theme</span><span class="grow"></span><span class="muted" id="theme-space"></span></div>
+    <div id="pad" title="Click to add a colour (up to 3) · drag to move · double-click a dot to remove it"></div>
+    <div class="algos" id="algos"></div>
+    <div class="trow"><span>Opacity</span><input type="range" class="range" id="t-opacity" min="0" max="100"></div>
+    <div class="trow"><span>Texture</span><input type="range" class="range" id="t-texture" min="0" max="100"></div>
+    <div class="trow"><span>Mode</span><div class="seg" id="t-mode"><button data-v="auto">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+    <div class="presets" id="presets"></div>
+    <div class="foot"><button class="btn ghost" id="t-reset">Reset</button><button class="btn primary" id="t-done">Done</button></div>
+  </div>
+  <div id="icon-panel" class="card pop" hidden role="dialog" aria-label="Choose an icon">
+    <div class="head"><span>Choose an icon</span><span class="grow"></span><button class="mini" id="icon-close" aria-label="Close"><i data-ic="x" class="sm"></i></button></div>
+    <div class="icon-tools"><div class="seg" id="icon-kind"><button data-v="sym" aria-pressed="true">Symbols</button><button data-v="emoji" aria-pressed="false">Emoji</button></div><input id="icon-filter" class="input" spellcheck="false" placeholder="Filter"></div>
+    <div id="icon-grid"></div>
+    <div class="foot"><button class="btn ghost" id="icon-default" hidden>Default</button><input id="icon-text" class="input" maxlength="2" placeholder="Emoji or letter"><button class="btn" id="icon-use">Use</button></div>
+  </div>
+  <nav id="quick" aria-label="Agents, tasks, notes and library">
+    <button id="agents-btn" class="qk" title="Agent Center: running, finished and scheduled agents"><i data-ic="robot"></i><span>Agents</span><span id="agents-badge" class="badge" hidden></span></button>
+    <button id="tasks-btn" class="qk" title="Tasks"><i data-ic="check-square"></i><span>Tasks</span></button>
+    <button id="notes-btn" class="qk" title="Notes (Ctrl+Alt+N)"><i data-ic="notepad"></i><span>Notes</span></button>
+    <button id="library-btn" class="qk" title="Library: history, bookmarks, downloads (Ctrl+Shift+O)"><i data-ic="books"></i><span>Library</span></button>
+  </nav>
+  <div id="bottom">
+    <button id="profile-btn" class="icon-btn" title="Profile" aria-label="Profile"></button>
+    <div id="essentials"></div>
+    <div id="workspaces"></div>
+    <span class="grow"></span>
+    <button id="settings-btn" class="icon-btn" title="Settings (Ctrl+,)" aria-label="Settings"><i data-ic="gear-six"></i></button>
+    <button id="add-ws" class="icon-btn" title="New space" aria-label="New space" hidden><i data-ic="plus"></i></button>
+    <button id="app-btn" class="icon-btn" title="Menu" aria-label="Menu"><i data-ic="dots-three"></i></button>
+  </div>
+  <div id="menu" hidden role="menu"></div>
+  <div id="toast" hidden role="status" aria-live="polite"></div>
+</div>
+<script src="theme.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

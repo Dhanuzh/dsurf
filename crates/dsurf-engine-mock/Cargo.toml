@@ -1,0 +1,15 @@
+[package]
+name = "dsurf-engine-mock"
+description = "In-memory, deterministic Engine backend for tests and UI development."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dsurf-engine.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

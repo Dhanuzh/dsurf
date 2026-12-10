@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes, tasks and focus</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<script src="md.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body class="hub-body">
+<div class="grain"></div>
+<header class="hub-head">
+  <nav class="seg" id="hub-tabs">
+    <button data-pane="notes"><i data-ic="notepad" class="sm"></i>Notes</button>
+    <button data-pane="tasks"><i data-ic="check-square" class="sm"></i>Tasks</button>
+    <button data-pane="focus"><i data-ic="timer" class="sm"></i>Focus</button>
+  </nav>
+  <span class="grow"></span>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</header>
+<main id="pane" class="hub-pane"></main>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="when.js"></script>
+<script src="hub.js"></script>
+</body>
+</html>

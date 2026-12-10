@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agents</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<header class="bar">
+  <span class="logo"><i data-ic="robot"></i></span><span class="title">Agents</span>
+  <span class="grow"></span>
+  <button class="ag-model" id="model" title="Model and agent settings"></button>
+  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+</header>
+<div class="lib">
+  <div class="lib-tabs" id="tabs" role="tablist" aria-orientation="vertical"></div>
+  <div class="lib-main" id="main"><div class="inner" id="inner"></div></div>
+</div>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="md.js"></script>
+<script src="agents.js"></script>
+</body>
+</html>

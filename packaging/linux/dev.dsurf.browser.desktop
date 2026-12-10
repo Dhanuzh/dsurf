@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=dsurf
+GenericName=Web Browser
+Comment=Low-RAM Chromium browser with a built-in agent
+Exec=dsurf %U
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=dsurf

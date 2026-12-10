@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Boost</title>
+<link rel="stylesheet" href="theme.css">
+<script src="icons.js"></script>
+<link rel="stylesheet" href="panels.css">
+<link rel="stylesheet" href="mods.css">
+</head>
+<body>
+<div class="grain"></div>
+<div class="boost" id="root">
+  <div class="site">
+    <span class="logo"><i data-ic="magic-wand"></i></span><span class="h" id="host">Boost</span>
+    <input type="checkbox" class="switch" id="enabled" title="Boost on/off for this site" aria-label="Boost on">
+    <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
+  </div>
+  <div id="none" class="note" hidden>Boosts work on websites. Open a site, then press Ctrl+Shift+B.</div>
+  <div id="editor">
+    <div class="bsec">
+      <div class="st"><i data-ic="drop" class="sm accent-ic"></i><span>Colour</span><span class="grow"></span><input type="checkbox" class="switch" id="color" aria-label="Tint the page"></div>
+      <div id="wheel" title="Drag: angle = colour, distance = strength"><div class="dot" id="wdot"></div></div>
+    </div>
+    <div class="bsec">
+      <div class="st"><i data-ic="sliders-horizontal" class="sm accent-ic"></i>Adjust</div>
+      <div class="slider"><span>Brightness</span><input type="range" class="range" id="brightness" min="0" max="100"><span class="v" id="brightness-v"></span></div>
+      <div class="slider"><span>Saturation</span><input type="range" class="range" id="saturation" min="0" max="100"><span class="v" id="saturation-v"></span></div>
+      <div class="slider"><span>Contrast</span><input type="range" class="range" id="contrast" min="0" max="100"><span class="v" id="contrast-v"></span></div>
+      <div class="opt"><span class="grow">Dark mode (smart invert)</span><input type="checkbox" class="switch" id="invert" aria-label="Dark mode"></div>
+    </div>
+    <div class="bsec">
+      <div class="st"><i data-ic="text-aa" class="sm accent-ic"></i>Text</div>
+      <div class="opt"><span>Font</span><span class="grow"></span><select class="input" id="font" aria-label="Font"></select></div>
+      <div class="slider"><span>Size</span><input type="range" class="range" id="size" min="50" max="200" step="5"><span class="v" id="size-v"></span></div>
+      <div class="opt"><span class="grow">Case</span>
+        <div class="seg case-seg" id="case"><button data-v="none" title="As written">Aa</button><button data-v="uppercase" title="Upper case">AA</button><button data-v="lowercase" title="Lower case">aa</button><button data-v="capitalize" title="Capitalize">Ab</button></div>
+      </div>
+    </div>
+    <div class="bsec">
+      <div class="st"><i data-ic="cursor-click" class="sm accent-ic"></i><span>Zap</span><span class="grow"></span><button class="btn" id="zap">Pick element</button></div>
+      <div class="note">Hide anything on this site: click Pick, then the element. Esc cancels.</div>
+    </div>
+    <div class="bsec">
+      <div class="st"><i data-ic="code" class="sm accent-ic"></i><span>Code</span><span class="grow"></span><button class="btn" id="code-toggle">Show</button></div>
+      <textarea class="input code" id="css" hidden spellcheck="false" placeholder="/* CSS for this site */"></textarea>
+    </div>
+    <div class="foot">
+      <button class="btn" id="shuffle" title="Random colours"><i data-ic="arrows-clockwise" class="sm"></i>Shuffle</button>
+      <button class="btn" id="reset">Reset edits</button>
+      <span class="grow"></span>
+      <button class="btn danger" id="delete">Delete boost</button>
+    </div>
+  </div>
+</div>
+<div id="toast" hidden role="status"></div>
+<script src="theme.js"></script>
+<script src="boost.js"></script>
+</body>
+</html>

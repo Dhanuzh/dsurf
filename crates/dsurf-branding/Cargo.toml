@@ -1,0 +1,11 @@
+[package]
+name = "dsurf-branding"
+description = "Product identity constants for dsurf. Values here are load-bearing; see lib.rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,63 @@
+[package]
+name = "dsurf"
+description = "The dsurf browser on the system web view (WebView2 on Windows, WebKitGTK on Linux)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dsurf"
+path = "src/main.rs"
+
+[dependencies]
+dsurf-branding.workspace = true
+dsurf-engine.workspace = true
+dsurf-engine-tauri.workspace = true
+tauri.workspace = true
+tauri-plugin-single-instance = "2"
+dsurf-shields.workspace = true
+dsurf-tabs.workspace = true
+dsurf-agent.workspace = true
+dsurf-llm.workspace = true
+dsurf-mcp.workspace = true
+dsurf-import.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+url = "2"
+interprocess = "2"
+getrandom = "0.4"
+ureq = "3"
+sha2 = "0.10"
+ring = "0.17"
+flate2 = "1"
+chacha20poly1305 = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+base64 = "0.22"
+arboard = { version = "3", default-features = false }
+serde_json.workspace = true
+serde.workspace = true
+
+[lints.rust]
+# Platform calls (share sheet, process checks).
+unsafe_code = "allow"
+missing_debug_implementations = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Share sheet (DataTransferManager).
+windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Foundation", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

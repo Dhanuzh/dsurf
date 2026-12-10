@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.0.1 (2026-12-10)
+
+First release of dsurf on the system web view. Version numbers start again at 0.0.1. The earlier Chromium-based builds (0.1.x) are retired.
+
+### Architecture
+- **New engine backend, `dsurf-engine-tauri`**: Tauri 2 with Microsoft Edge WebView2 on Windows and WebKitGTK on Linux. It replaces the embedded Chromium (CEF). The Windows download is a single 22 MB `dsurf.exe` plus the 0.5 MB MCP bridge; the engine is the WebView2 runtime that Windows keeps up to date.
+- Same `Engine` trait and conformance suite as before. Browser logic, the tab model, Shields and the agent are unchanged.
+- UI surfaces (sidebar, command bar, panels, split handles) are child web views on a private origin. Only dsurf's own views can reach the command endpoint, and no Tauri IPC is exposed.
+- Early document scripts (ad-block scriptlets, Glance, Boosts) use WebView2's native document-created scripts, so they run before the page's own scripts.
+- Release workflow builds `dsurf.exe`, the zip and the per-user installer on Windows, and a tar.gz and `.deb` for Linux (preview).
+
+### New
+- **Chrome extensions** (Windows): paste a Chrome Web Store link or extension ID in Settings › Extensions, or pick an unpacked extension folder. dsurf downloads the package from Google, checks its CRX3 signature and unpacks it; Microsoft Edge WebView2 runs it. Extensions can be switched off, removed and opened (options page); ones with a popup open from the puzzle button in the address row. Each profile keeps its own extensions; private windows run none.
+- **Calm look** (adapted from Zephium, MPL-2.0): a graphite palette with no accent colour by default (Settings › Appearance can add one or follow the space colour), Browse / Work switch at the top of the sidebar, a space switcher in the header, and a quiet Start page: a dithered day or night sky with the time and three chips (trackers blocked, focus or time on the web, tasks due). The widget dashboard is one click away under Customize. New tabs open the Start page.
+- **Agent Center** (sidebar menu, command bar, or the panel's "Open Agent Center"): one page for running, waiting, finished and scheduled agents. Start a task with an agent type (research, extract, compare, write, browse), a start page and an optional schedule. Running tasks can be paused, resumed and stopped; finished ones keep their answer, steps, model and duration (last 100, kept across restarts) and can be retried. Includes search, filters and the activity log.
+- **Tasks v2** (its own page): lists with colours, priority, tags, notes, subtasks, repeating tasks (daily, weekdays, weekly, monthly, yearly), a week view, a change history per task, keyboard shortcuts and drag to reorder. The JSON format stays backward-compatible.
+- **Notes v2** (its own page): folders (subfolders of the notes folder), tags from front matter or inline `#tags`, favourites, a formatting toolbar, live preview, and version history (a snapshot at most every 10 minutes, last 20 kept). Deleted notes go to a `.trash` folder. Notes stay plain Markdown files.
+- **Model providers**: besides Claude and dcode-ai, the built-in agent runs on OpenAI, OpenRouter, Google Gemini, Ollama, LM Studio or any OpenAI-compatible server. Settings › AI Agent has the provider, key (one per provider, in the OS keychain), endpoint, a model list loaded from the provider, a connection test, and a model per agent type.
+- **Start page**: backgrounds (five presets or your own picture, with a dim slider) and drag-to-reorder widgets.
+- **Redesign** after a review of Zen, Arc, Dia, Comet, Vivaldi and Helium ([docs/ui-research.md](docs/ui-research.md)):
+  - Sidebar: one header row with navigation and the window buttons; a labelled dock for Agents, Tasks, Notes and Library (with a running-agents badge); a profile button and the menu in the bottom row.
+  - Command bar: quick actions when empty, "Ask the agent" for what you typed (`Ctrl+Enter`), grouped results with key chips.
+  - Agent panel: shows the model in use; the setup card offers a key, dcode-ai or other providers.
+  - Settings panes grouped (General, AI, Privacy and data, Advanced); Library empty states that say what goes there; a shorter tab menu with a More submenu; a compact shortcuts card.
+  - Site panel (lock or shield button) floats over the tab list instead of pushing it down, with labelled actions; the Glance card shows the page on its own line; login cards show the site's icon.
+  - Welcome tour: a step to set up the agent (an Anthropic key, dcode-ai, or later) and an overview of Agents, Tasks, Notes and Library.
+  - Light mode checked on every page; on a dark Start page background, inputs and site tiles now match the glass cards.
+- Settings › About shows the web view version.
+
+### Fixed
+- Settings, Library and the other dsurf page tabs opened empty: their data was only sent to the side panel.
+- Filling a saved login could leave the fields empty when the dsurf window was not in front.
+- The command bar no longer closes by itself when dsurf loses the foreground (another app, a locked screen) or while it is opening.
+- A dsurf page tab (Settings, Library) that is asked to load a web address opens it in a normal tab instead.
+- Dragging a split-view handle tracks the pointer on scaled (HiDPI) displays.
+- Tracking parameters are stripped before a tab records the address.
+- Cancel in the downloads list stops the download (WebView2 download operation).
+
+### Known limitations
+- Linux (WebKitGTK): shortcuts inside pages, popups as tabs, the custom context menu and the agent's page control are not wired up yet.
+- Chrome extensions need Windows (WebView2) and do not run in private windows.
+- No macOS build.
