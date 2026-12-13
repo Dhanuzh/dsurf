@@ -2676,20 +2676,33 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             }
             mouse("mouseReleased", 200, 0);
         };
+        // What the page saw, for the failure message on a CI machine.
+        let _ = eval_str(
+            a,
+            "(window.__glog=[],['mousedown','mousemove','mouseup','contextmenu'].forEach(t=>addEventListener(t,e=>{if(window.__glog.length<40)window.__glog.push(t[5]+e.button+':'+e.buttons+'@'+e.screenX)},true)),'ok')",
+        );
         gesture();
         // A slow machine can lose the first try (script not ready yet):
         // draw it again while still on g2.
-        pump_until_retry(
-            "gesture ← goes back",
-            25,
-            6,
-            || {
-                if url_of(a) == "https://b.test/g2" {
-                    gesture();
-                }
-            },
-            || url_of(a) == "https://b.test/g1",
-        );
+        let start = std::time::Instant::now();
+        let mut last = start;
+        while url_of(a) != "https://b.test/g1" {
+            if start.elapsed().as_secs() >= 25 {
+                let seen = eval_str(
+                    a,
+                    "JSON.stringify({script:!!window.__dsurfGest,active:!!(navigator.userActivation&&navigator.userActivation.hasBeenActive),focus:document.hasFocus(),log:window.__glog})",
+                );
+                panic!(
+                    "timeout: gesture ← goes back (at {}; page saw {seen})",
+                    url_of(a)
+                );
+            }
+            if last.elapsed().as_secs() >= 6 && url_of(a) == "https://b.test/g2" {
+                last = std::time::Instant::now();
+                gesture();
+            }
+            pump_for_ms(20);
+        }
         #[cfg(windows)]
         assert!(
             browser::open_menu().is_none(),
