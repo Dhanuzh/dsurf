@@ -297,6 +297,21 @@ pub fn run(
         slot.get_or_insert_with(HashMap::new).remove(&window)
     };
     if conn.is_none() {
+        // dcode-ai reaches this browser through the dsurf-mcp relay next to
+        // dsurf; without it, it would quietly open its own Chrome instead.
+        let relay = std::env::current_exe().ok().map(|e| {
+            e.with_file_name(if cfg!(windows) {
+                "dsurf-mcp.exe"
+            } else {
+                "dsurf-mcp"
+            })
+        });
+        if relay.as_ref().is_some_and(|r| !r.exists()) {
+            return Err(format!(
+                "dcode-ai cannot reach dsurf: {} is missing (reinstall dsurf)",
+                relay.map(|r| r.display().to_string()).unwrap_or_default()
+            ));
+        }
         host.event(&AgentEvent::Note {
             text: format!("Starting dcode-ai… ({})", describe(&command(settings))),
         });

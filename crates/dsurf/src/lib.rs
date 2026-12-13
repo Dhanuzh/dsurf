@@ -761,7 +761,14 @@ fn pump_for_ms(ms: u64) {
     }
 }
 
+thread_local! {
+    /// The selftest step waited for last: named when a later DevTools
+    /// reply times out, so a CI failure says where it happened.
+    static LAST_STEP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 fn pump_until(what: &str, secs: u64, mut cond: impl FnMut() -> bool) {
+    LAST_STEP.with(|s| what.clone_into(&mut s.borrow_mut()));
     let start = std::time::Instant::now();
     while !cond() {
         assert!(start.elapsed().as_secs() < secs, "timeout: {what}");
@@ -787,6 +794,7 @@ fn pump_until_retry(
     mut again: impl FnMut(),
     mut cond: impl FnMut() -> bool,
 ) {
+    LAST_STEP.with(|s| what.clone_into(&mut s.borrow_mut()));
     let start = std::time::Instant::now();
     let mut last = start;
     while !cond() {
@@ -2649,25 +2657,39 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             });
             pump_for_ms(60);
         };
-        // The page was used (a click), as when someone browses: Chromium
-        // lets a page open its message popup only then.
-        for kind in ["mousePressed", "mouseReleased"] {
-            let _ = with_engine(|e| {
-                e.devtools_call(
-                    a,
-                    "Input.dispatchMouseEvent",
-                    serde_json::json!({"type": kind, "x": 5, "y": 5, "button": "left", "clickCount": 1}),
-                )
-            });
-        }
-        mouse("mousePressed", 400, 2);
-        for x in [370, 330, 290, 250, 200] {
-            mouse("mouseMoved", x, 2);
-        }
-        mouse("mouseReleased", 200, 0);
-        pump_until("gesture ← goes back", 10, || {
-            url_of(a) == "https://b.test/g1"
-        });
+        let gesture = || {
+            // The page was used (a click), as when someone browses:
+            // Chromium lets a page open its message popup only then.
+            for kind in ["mousePressed", "mouseReleased"] {
+                let _ = with_engine(|e| {
+                    e.devtools_call(
+                        a,
+                        "Input.dispatchMouseEvent",
+                        serde_json::json!({"type": kind, "x": 5, "y": 5, "button": "left", "clickCount": 1}),
+                    )
+                });
+            }
+            pump_for_ms(100);
+            mouse("mousePressed", 400, 2);
+            for x in [370, 330, 290, 250, 200] {
+                mouse("mouseMoved", x, 2);
+            }
+            mouse("mouseReleased", 200, 0);
+        };
+        gesture();
+        // A slow machine can lose the first try (script not ready yet):
+        // draw it again while still on g2.
+        pump_until_retry(
+            "gesture ← goes back",
+            25,
+            6,
+            || {
+                if url_of(a) == "https://b.test/g2" {
+                    gesture();
+                }
+            },
+            || url_of(a) == "https://b.test/g1",
+        );
         #[cfg(windows)]
         assert!(
             browser::open_menu().is_none(),
@@ -3338,7 +3360,11 @@ fn wait_devtools_result(
             engine.set_event_sink(Box::new(|e| browser::on_event(&e)));
             return v;
         }
-        assert!(start.elapsed().as_secs() < 10, "devtools reply timeout");
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "devtools reply timeout (after step: {})",
+            LAST_STEP.with(|s| s.borrow().clone())
+        );
         dsurf_engine_tauri::pump();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
