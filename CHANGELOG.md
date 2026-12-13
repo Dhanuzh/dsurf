@@ -29,6 +29,7 @@
 - **Dark smoked glass by default.** Glass is a neutral dark tint with a hint of your space colour (no more purple wash), and dsurf's surfaces use the dark theme while glass is on, so text stays readable.
 
 ### Fixed
+- The agent panel stops with a clear message when dsurf-mcp (the bridge dcode-ai uses) is missing, instead of dcode-ai opening Chrome.
 - **Compact mode with glass**: the sidebar floating over the page is solid dark, so the page no longer shows through it, sharp and overlapping.
 - Mouse gestures and the device-size preview held up in slower test runs.
 - Two screenshots taken in the same second no longer overwrite each other.
