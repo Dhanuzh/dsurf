@@ -14,6 +14,8 @@ use serde_json::Value;
 
 /// How long the user has to answer an approval before it counts as "no".
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a question from the agent waits for an answer.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(1800);
 const CDP_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A request from the worker to the UI thread.
@@ -43,6 +45,12 @@ pub enum Op {
         task: Option<u64>,
         why: String,
         reply: Sender<bool>,
+    },
+    /// The agent asks the user a question with choices (agent panel).
+    Question {
+        window: WindowId,
+        question: Value,
+        reply: Sender<Option<Value>>,
     },
     Event {
         window: WindowId,
@@ -434,6 +442,24 @@ impl Host for WorkerHost {
             APPROVAL_TIMEOUT,
         )
         .unwrap_or(false)
+    }
+
+    fn question(&mut self, question: &Value) -> Option<Value> {
+        // Background tasks have no one watching: the agent's suggestion.
+        if self.task.is_some() {
+            self.note("Asked a question; going with its suggested answer");
+            return None;
+        }
+        let (window, question) = (self.window, question.clone());
+        ask(
+            |reply| Op::Question {
+                window,
+                question,
+                reply,
+            },
+            QUESTION_TIMEOUT,
+        )
+        .flatten()
     }
 
     fn event(&mut self, event: &AgentEvent) {

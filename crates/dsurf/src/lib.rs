@@ -163,6 +163,16 @@ pub(crate) mod perf {
     static FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
     static SIDEBAR: OnceLock<u128> = OnceLock::new();
     static PAGE: OnceLock<u128> = OnceLock::new();
+    static MARKS: std::sync::Mutex<Vec<(&'static str, u128)>> = std::sync::Mutex::new(Vec::new());
+
+    /// A named point in startup (reported with --perf-report).
+    pub fn mark(what: &'static str) {
+        if FILE.get().is_some()
+            && let Ok(mut m) = MARKS.lock()
+        {
+            m.push((what, since()));
+        }
+    }
 
     pub fn start(file: &str) {
         START.get_or_init(Instant::now);
@@ -177,7 +187,8 @@ pub(crate) mod perf {
         };
         let _ = std::fs::write(
             f,
-            serde_json::json!({"sidebar_ms": s, "first_page_ms": p, "version": env!("CARGO_PKG_VERSION")})
+            serde_json::json!({"sidebar_ms": s, "first_page_ms": p, "version": env!("CARGO_PKG_VERSION"),
+                "marks": MARKS.lock().map(|m| m.iter().map(|(k, v)| serde_json::json!([k, v])).collect::<Vec<_>>()).unwrap_or_default()})
                 .to_string(),
         );
     }
@@ -252,6 +263,7 @@ pub fn run() -> i32 {
             );
         }));
     }
+    perf::mark("app building");
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
         Err(e) => {
@@ -1325,7 +1337,9 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     });
     let answer = browser::task_answer(4).unwrap_or_default();
     assert!(
-        answer.contains("fake answer: allow") && answer.contains(&user_title),
+        answer.contains("fake answer: allow")
+            && answer.contains(&user_title)
+            && answer.contains("question: cancelled"),
         "answer {answer:?} names the user's tab {user_title:?}"
     );
     let _ = std::fs::remove_file(&agent_json);
@@ -2337,7 +2351,15 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             eval_str(a, "String(window.__dsurfMark)") == "y"
         });
         with_engine(|e| e.set_glass(true));
-        cmd(serde_json::json!({"cmd": "debug_right_click"}));
+        for kind in ["mousePressed", "mouseReleased"] {
+            let _ = with_engine(|e| {
+                e.devtools_call(
+                    a,
+                    "Input.dispatchMouseEvent",
+                    serde_json::json!({"type": kind, "x": 200, "y": 200, "button": "right", "clickCount": 1}),
+                )
+            });
+        }
         pump_until("glass right-click menu opens", 10, || {
             browser::open_menu().is_some()
         });
@@ -3410,7 +3432,9 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
             );
         });
     }
+    perf::mark("window setup starts");
     let shields = shields_on.then(|| start_shields(&root_cache_path));
+    perf::mark("shields loaded");
     let sites_path = root_cache_path.join("Shields").join("sites.json");
     if let Some(sh) = &shields {
         let n = sh.load_site_modes(&sites_path);
@@ -3440,6 +3464,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         browser::on_event(&event);
         PENDING_EVENTS.with(|q| q.borrow_mut().push(event));
     }));
+    perf::mark("engine made");
     let session_path = root_cache_path.join("Session").join("session.json");
     SESSION_PATH.with(|p| *p.borrow_mut() = Some(session_path.clone()));
     let profile = match engine.load_profile(&ProfileSpec::user_default()) {
@@ -3458,6 +3483,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     if let Some(sh) = &shields {
         sh.load_user_hides(&zap_path);
     }
+    perf::mark("profile loaded");
     let mut state = browser::Browser::new(
         profile,
         shields,
@@ -3532,6 +3558,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
             state.open_background_tab(&mut engine, window, u);
         }
     }
+    perf::mark("first window opened");
     state.init_prefs(&mut engine);
     ENGINE.with(|slot| *slot.borrow_mut() = Some(engine));
     browser::install(state);

@@ -326,6 +326,20 @@ fn turn(
         };
         match v["method"].as_str() {
             Some("session/update") => on_update(&v["params"]["update"], &mut answer, host),
+            // A question with choices (dcode-ai's ask_question): the user
+            // answers in the panel.
+            Some("session/request_permission")
+                if v["params"]["_meta"]["dcode"]["question"].is_object() =>
+            {
+                let q = &v["params"]["_meta"]["dcode"]["question"];
+                let result = if cancel.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    host.question(q)
+                };
+                let result = result.unwrap_or_else(|| json!({"outcome": {"outcome": "cancelled"}}));
+                conn.send(&json!({"jsonrpc": "2.0", "id": v["id"], "result": result}))?;
+            }
             Some("session/request_permission") => {
                 let p = &v["params"]["toolCall"];
                 let input: String = p["rawInput"].to_string().chars().take(300).collect();
@@ -468,8 +482,30 @@ pub fn fake_agent() -> i32 {
                         break;
                     }
                 }
+                // A question with choices (dcode-ai's ask_question).
+                send(
+                    json!({"jsonrpc": "2.0", "id": 901, "method": "session/request_permission",
+                    "params": {"sessionId": "fake", "toolCall": {"toolCallId": "t3", "title": "Which stack?"},
+                        "options": [{"optionId": "node", "name": "Node", "kind": "allow_once"}],
+                        "_meta": {"dcode": {"question": {"question_id": "q1", "call_id": "t3", "prompt": "Which stack?",
+                            "options": [{"id": "node", "label": "Node"}], "allow_custom": true, "suggested_answer": "Node"}}}}}),
+                );
+                let mut asked = String::from("none");
+                for l in lines.by_ref() {
+                    let Ok(l) = l else { break };
+                    if let Ok(r) = serde_json::from_str::<Value>(&l)
+                        && r["id"] == 901
+                    {
+                        asked = r["result"]["outcome"]["optionId"]
+                            .as_str()
+                            .or_else(|| r["result"]["outcome"]["outcome"].as_str())
+                            .unwrap_or("none")
+                            .to_owned();
+                        break;
+                    }
+                }
                 send(update(
-                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("fake answer: {option} on {title}")}}),
+                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("fake answer: {option} on {title}; question: {asked}")}}),
                 ));
                 send(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
             }

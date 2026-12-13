@@ -445,6 +445,57 @@ window.dsurf = {
     deny.focus();
     scrollDown();
   },
+  // A question with choices from the agent (dcode-ai's ask_question): pick
+  // one (or several), write your own, or take its suggestion.
+  agentQuestion(q) {
+    const card = el("div", "approval question");
+    if (q.header) card.append(el("div", "qh", q.header));
+    card.append(el("div", "q", q.prompt || "The agent asks:"));
+    const picked = new Set();
+    const opts = el("div", "qopts");
+    const done = (label, args) => {
+      api("agent_answer", args);
+      card.replaceWith(el("div", "step", `Answered: ${label}`));
+    };
+    for (const o of q.options || []) {
+      const b = el("button", "qopt");
+      b.append(el("b", "", o.label));
+      if (o.description) b.append(el("span", "", o.description));
+      b.onclick = () => {
+        if (!q.multi_select) { done(o.label, { optionIds: [o.id] }); return; }
+        picked.has(o.id) ? picked.delete(o.id) : picked.add(o.id);
+        b.classList.toggle("on", picked.has(o.id));
+        send.disabled = !picked.size;
+      };
+      opts.append(b);
+    }
+    card.append(opts);
+    const btns = el("div", "btns");
+    const send = el("button", "allow", "Send");
+    if (q.multi_select) {
+      send.disabled = true;
+      send.onclick = () => done((q.options || []).filter((o) => picked.has(o.id)).map((o) => o.label).join(", "), { optionIds: [...picked] });
+      btns.append(send);
+    }
+    if (q.allow_custom !== false) {
+      const own = el("input", "qown");
+      own.placeholder = "Or write your own answer…";
+      own.onkeydown = (e) => { if (e.key === "Enter" && own.value.trim()) done(own.value.trim(), { text: own.value.trim() }); };
+      const go = el("button", "", "Answer");
+      go.onclick = () => { if (own.value.trim()) done(own.value.trim(), { text: own.value.trim() }); };
+      card.append(own);
+      btns.append(go);
+    }
+    if (q.suggested_answer) {
+      const sug = el("button", "", `Use suggestion: ${q.suggested_answer.length > 40 ? q.suggested_answer.slice(0, 39) + "…" : q.suggested_answer}`);
+      sug.title = q.suggested_answer;
+      sug.onclick = () => done(q.suggested_answer, { suggested: true });
+      btns.append(sug);
+    }
+    card.append(btns);
+    (current ? current.reply : $("thread")).append(card);
+    scrollDown();
+  },
   focus() { $("input").focus(); },
   askNow(text) {
     if (running) { $("input").value = text; autosize(); $("input").focus(); return; }

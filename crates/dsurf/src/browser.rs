@@ -322,6 +322,8 @@ pub struct Browser {
     agents: HashMap<WindowId, Arc<AtomicBool>>,
     /// Pending approval per window.
     approvals: HashMap<WindowId, Sender<bool>>,
+    /// A question from the agent waiting for the user's answer.
+    agent_questions: HashMap<WindowId, Sender<Option<Value>>>,
     /// What a connected tool (dcode-ai…) asks to do, shown on the sidebar's
     /// "Needs your OK" card while its answer in `approvals` is pending.
     approval_why: HashMap<WindowId, (String, String)>,
@@ -1459,6 +1461,7 @@ impl Browser {
             agent_settings,
             agents: HashMap::new(),
             approvals: HashMap::new(),
+            agent_questions: HashMap::new(),
             approval_why: HashMap::new(),
             cdp_waiters: HashMap::new(),
             cdp_subs: HashMap::new(),
@@ -2264,6 +2267,20 @@ impl Browser {
                     &format!("window.dsurf && dsurf.agentApproval({why})"),
                 );
             }
+            Op::Question {
+                window,
+                question,
+                reply,
+            } => {
+                self.agent_questions.insert(window, reply);
+                engine.dock_show(window, "agent.html", agent_width());
+                engine.dock_execute(
+                    window,
+                    &format!(
+                        "window.dsurf && dsurf.agentQuestion && dsurf.agentQuestion({question})"
+                    ),
+                );
+            }
             Op::Event {
                 window,
                 task: None,
@@ -2559,6 +2576,7 @@ impl Browser {
                 crate::agent_host::set_paused(window, None, false);
                 self.agents.remove(&window);
                 self.approvals.remove(&window);
+                self.agent_questions.remove(&window);
                 self.dirty.insert(window);
             }
         }
@@ -5635,6 +5653,43 @@ impl Browser {
                 }
                 if let Some(tx) = self.approvals.remove(&window) {
                     let _ = tx.send(false);
+                }
+                if let Some(tx) = self.agent_questions.remove(&window) {
+                    let _ = tx.send(None);
+                }
+                false
+            }
+            // The user's answer to an agent question: one choice, several,
+            // own words, or the agent's suggestion.
+            "agent_answer" => {
+                if let Some(tx) = self.agent_questions.remove(&window) {
+                    let text = v
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    let ids: Vec<Value> = v
+                        .get("optionIds")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let result = if v.get("suggested").and_then(Value::as_bool) == Some(true) {
+                        None
+                    } else if !text.is_empty() {
+                        Some(
+                            json!({"outcome": {"outcome": "selected", "optionId": "__custom"}, "_meta": {"dcode": {"text": text}}}),
+                        )
+                    } else if ids.len() > 1 {
+                        Some(
+                            json!({"outcome": {"outcome": "selected", "optionId": "__multi"}, "_meta": {"dcode": {"optionIds": ids}}}),
+                        )
+                    } else {
+                        ids.first()
+                            .and_then(Value::as_str)
+                            .map(|id| json!({"outcome": {"outcome": "selected", "optionId": id}}))
+                    };
+                    let _ = tx.send(result);
                 }
                 false
             }

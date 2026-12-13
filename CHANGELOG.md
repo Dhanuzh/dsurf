@@ -30,6 +30,7 @@
 - The selftest checks H.264/AAC playback and passkeys (WebAuthn), and names any step slower than 1.5 s.
 
 ### Fixed
+- **Agent questions (dcode-ai) are shown.** When dcode-ai asked you to choose (e.g. "Which stack?"), the question never reached the panel and the agent waited forever. The panel now shows the question with its choices, a box for your own answer and its suggestion. Needs the matching dcode-ai update.
 - **Shortcuts that sometimes did nothing.** When no page or panel had the keyboard (right after a pop-up, a closed tab or a click on the window edge), keys went to the bare window and were lost. They now run the shortcut and the page gets the keyboard back. Ctrl/Shift/Alt pressed quickly are no longer missed either.
 - **Drag and drop files from Explorer.** Dropping files on a page works again (attachments in Gmail and Outlook, uploads, or the file opens in the tab). Files dropped on the sidebar open in new tabs.
 - **Glass sidebar is see-through now.** In 0.0.7 the sidebar stayed solid (only a colour tint showed): the page under it painted an opaque background. Now the windows and desktop behind dsurf show through, blurred (Acrylic on Windows 11 22H2 and later, Mica on earlier Windows 11). Like other Windows apps, the glass turns solid while dsurf is not the active window.

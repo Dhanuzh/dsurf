@@ -35,6 +35,12 @@ pub trait Host {
     fn wait_settled(&mut self);
     /// Ask the user; `false` = denied (or no answer).
     fn approve(&mut self, why: &str) -> bool;
+    /// A question from the agent with choices (dcode-ai's `ask_question`):
+    /// the answer as the ACP result, or `None` (no one answered: the agent
+    /// takes its own suggestion). Default: no one to ask.
+    fn question(&mut self, _question: &serde_json::Value) -> Option<serde_json::Value> {
+        None
+    }
     fn event(&mut self, event: &AgentEvent);
     fn cancelled(&self) -> bool;
     /// Metadata-only critic (PLAN.md §6.3): sees the goal and a one-line
