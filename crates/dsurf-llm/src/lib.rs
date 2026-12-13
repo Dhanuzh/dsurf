@@ -47,9 +47,52 @@ pub struct Reply {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Prompt-cache reads and writes (Anthropic), part of the input.
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    /// Answered in fast mode (billed at twice the price).
+    pub fast: bool,
+}
+
+/// List prices in US dollars per million tokens: (input, output, cache
+/// read). Cache writes cost 1.25x input. `None` for models dsurf does not
+/// know (other providers, local models).
+pub fn price_per_mtok(model: &str) -> Option<(f64, f64, f64)> {
+    Some(match model {
+        m if m.starts_with("claude-fable-5-2") || m.starts_with("claude-mythos-5-2") => {
+            (8.0, 40.0, 0.20)
+        }
+        m if m.starts_with("claude-fable-5") || m.starts_with("claude-mythos-5") => {
+            (10.0, 50.0, 1.0)
+        }
+        m if m.starts_with("claude-opus-5-5") => (4.0, 20.0, 0.20),
+        m if m.starts_with("claude-opus-5") || m.starts_with("claude-opus-4") => (5.0, 25.0, 0.50),
+        m if m.starts_with("claude-sonnet-5-5") => (2.0, 10.0, 0.10),
+        m if m.starts_with("claude-sonnet-5") => (2.0, 10.0, 0.20),
+        m if m.starts_with("claude-sonnet-4") => (3.0, 15.0, 0.30),
+        m if m.starts_with("claude-haiku-5-5") => (0.10, 0.50, 0.01),
+        m if m.starts_with("claude-haiku-4") => (1.0, 5.0, 0.10),
+        _ => return None,
+    })
 }
 
 impl Reply {
+    /// What this reply cost at list prices (US dollars), if known.
+    /// Fast mode bills twice the price.
+    pub fn cost_usd(&self) -> Option<f64> {
+        let fast = self.fast;
+        let (i, o, r) = price_per_mtok(&self.model)?;
+        let plain = self
+            .input_tokens
+            .saturating_sub(self.cache_read_tokens + self.cache_write_tokens);
+        let usd = (plain as f64 * i
+            + self.cache_write_tokens as f64 * i * 1.25
+            + self.cache_read_tokens as f64 * r
+            + self.output_tokens as f64 * o)
+            / 1_000_000.0;
+        Some(if fast { usd * 2.0 } else { usd })
+    }
+
     /// Concatenated text blocks.
     pub fn text(&self) -> String {
         self.content
@@ -84,8 +127,18 @@ impl Reply {
             content,
             stop_reason: v["stop_reason"].as_str().unwrap_or_default().to_owned(),
             model: v["model"].as_str().unwrap_or_default().to_owned(),
-            input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+            // Anthropic reports cached input separately: all of it is input.
+            input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0)
+                + v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0)
+                + v["usage"]["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
             output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+            cache_read_tokens: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
+            cache_write_tokens: v["usage"]["cache_creation_input_tokens"]
+                .as_u64()
+                .unwrap_or(0),
+            fast: v["usage"]["speed"] == "fast",
         })
     }
 }
@@ -142,6 +195,13 @@ pub struct Settings {
     /// differ from `model`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub agent_models: std::collections::BTreeMap<String, String>,
+    /// Fast mode for Claude Opus 5.5: up to 2.5x faster output at twice
+    /// the price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    /// Stop an agent run once it has cost this much (US cents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_cents: Option<u32>,
 }
 
 impl Settings {
@@ -352,6 +412,7 @@ mod keychain {
 pub struct Claude {
     key: String,
     model: String,
+    fast: bool,
     agent: ureq::Agent,
     url: String,
 }
@@ -376,6 +437,7 @@ impl Claude {
         Ok(Self {
             key,
             model: settings.model_name(),
+            fast: settings.fast == Some(true),
             agent,
             url: API_URL.to_owned(),
         })
@@ -423,7 +485,10 @@ impl Llm for Claude {
         messages: &[Value],
         effort: Effort,
     ) -> Result<Reply, LlmError> {
-        let body = request_body(&self.model, system, tools, messages, effort);
+        let mut body = request_body(&self.model, system, tools, messages, effort);
+        if self.fast && self.model.starts_with("claude-opus-5-5") {
+            body["speed"] = json!("fast");
+        }
         let mut req = self
             .agent
             .post(&self.url)
@@ -480,6 +545,22 @@ impl Llm for Scripted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replies_know_their_cost() {
+        let r = Reply::from_json(&json!({
+            "content": [], "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 1000, "cache_read_input_tokens": 9000, "cache_creation_input_tokens": 0, "output_tokens": 500},
+        }))
+        .unwrap();
+        assert_eq!(r.input_tokens, 10_000);
+        // 1000 x $4 + 9000 x $0.20 + 500 x $20 per million.
+        let c = r.cost_usd().unwrap();
+        assert!((c - 0.0158).abs() < 1e-9, "{c}");
+        assert!(price_per_mtok("llama3").is_none());
+        let fast = Reply { fast: true, ..r };
+        assert!((fast.cost_usd().unwrap() - 0.0316).abs() < 1e-9);
+    }
 
     #[test]
     fn body_shape() {

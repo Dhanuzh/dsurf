@@ -141,6 +141,44 @@ impl Bookmarks {
         id
     }
 
+    /// The top-level folder called `name` (made if missing): its id.
+    pub fn folder(&mut self, name: &str, now: u64) -> u64 {
+        if let Some(f) = self.roots.iter().find(|n| n.is_folder() && n.title == name) {
+            return f.id;
+        }
+        let id = self.id();
+        self.roots.push(Node {
+            id,
+            title: name.to_owned(),
+            url: None,
+            children: Vec::new(),
+            added: now,
+        });
+        id
+    }
+
+    /// Add a link at the top of top-level folder `name` (made if missing);
+    /// `None` when that folder already holds `url`.
+    pub fn add_to(&mut self, name: &str, title: &str, url: &str, now: u64) -> Option<u64> {
+        let folder = self.folder(name, now);
+        let id = self.id();
+        let f = self.roots.iter_mut().find(|n| n.id == folder)?;
+        if f.children.iter().any(|c| c.url.as_deref() == Some(url)) {
+            return None;
+        }
+        f.children.insert(
+            0,
+            Node {
+                id,
+                title: title.to_owned(),
+                url: Some(url.to_owned()),
+                children: Vec::new(),
+                added: now,
+            },
+        );
+        Some(id)
+    }
+
     /// Remove node `id` (and a folder's contents). True when found.
     pub fn remove(&mut self, id: u64) -> bool {
         fn walk(n: &mut Vec<Node>, id: u64) -> bool {
@@ -379,6 +417,23 @@ impl Bookmarks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_list_folder() {
+        let mut b = Bookmarks::default();
+        let a = b.add_to("Reading list", "A", "https://a/", 1);
+        assert!(a.is_some());
+        assert!(
+            b.add_to("Reading list", "A", "https://a/", 2).is_none(),
+            "once"
+        );
+        b.add_to("Reading list", "B", "https://b/", 3);
+        let f = b.folder("Reading list", 4);
+        let kids = &b.node(f).unwrap().children;
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[0].url.as_deref(), Some("https://b/"));
+        assert_eq!(b.roots.iter().filter(|n| n.is_folder()).count(), 1);
+    }
 
     fn link(t: &str, u: &str) -> Item {
         Item::Link {

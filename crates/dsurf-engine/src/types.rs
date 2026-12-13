@@ -262,6 +262,12 @@ pub enum EngineEvent {
         x: i32,
         y: i32,
     },
+    /// The permissions sites were given in `tab`'s profile, as JSON:
+    /// `[{origin, kind, state}]` (answer to `site_permissions`).
+    SitePermissions {
+        tab: TabId,
+        list: String,
+    },
     /// Files from another app were dropped on the sidebar.
     FilesDropped {
         window: WindowId,

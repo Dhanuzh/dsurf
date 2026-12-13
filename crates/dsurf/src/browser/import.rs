@@ -204,6 +204,9 @@ fn enc(s: &str) -> String {
         .replace('+', "%20")
 }
 
+/// The bookmarks folder that holds the reading list.
+const READING_LIST: &str = "Reading list";
+
 impl Browser {
     /// Bookmark, share and import commands; `None` = not one of them.
     pub(super) fn run_import(
@@ -320,6 +323,65 @@ impl Browser {
             }
             // A folder on the bookmarks bar (or the overflow, id 0): list it
             // in the command bar.
+            // Reading list: pages saved for later, a bookmarks folder.
+            "read_later" => {
+                let t = v.get("tab").and_then(Value::as_u64).map(TabId).or(tab);
+                let Some(st) = t.and_then(|t| engine.tab_state(t).ok()) else {
+                    return Some(false);
+                };
+                let cur = st.current().clone();
+                if !imp::is_allowed_str(&cur.url) {
+                    self.toast(engine, window, "Only web pages can go on the reading list");
+                    return Some(false);
+                }
+                let key = self.win_profile(window);
+                let store = self.stores.get(&key);
+                let title = if cur.title.is_empty() {
+                    cur.url.clone()
+                } else {
+                    cur.title.clone()
+                };
+                let added = store
+                    .bookmarks
+                    .add_to(READING_LIST, &title, &cur.url, now_secs())
+                    .is_some();
+                store.bookmarks_dirty += 1;
+                store.save();
+                self.toast_action(
+                    engine,
+                    window,
+                    if added {
+                        "Saved to your reading list"
+                    } else {
+                        "Already on your reading list"
+                    },
+                    "Open the list",
+                    "reading_list",
+                );
+                self.refresh_library(engine, window);
+                false
+            }
+            "reading_list" => {
+                let key = self.win_profile(window);
+                let store = self.stores.get(&key);
+                let id = store.bookmarks.folder(READING_LIST, now_secs());
+                store.bookmarks_dirty += 1;
+                let empty = store
+                    .bookmarks
+                    .node(id)
+                    .is_none_or(|n| n.children.is_empty());
+                if empty {
+                    self.toast(engine, window, "Your reading list is empty: “Read later” (Ctrl+K or a tab's menu) saves pages here");
+                    return Some(false);
+                }
+                return self.run_import(
+                    engine,
+                    window,
+                    "bookmark_folder",
+                    &json!({"cmd": "bookmark_folder", "id": id}),
+                    tab,
+                );
+            }
             "bookmark_folder" => {
                 let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
                 let key = self.win_profile(window);
@@ -360,9 +422,43 @@ impl Browser {
                     json!({"format": "png", "captureBeyondViewport": false}),
                 ) {
                     Ok(call) => {
-                        self.screenshot_calls.insert(call, (window, title));
+                        self.screenshot_calls.insert(call, (window, title, "png"));
                     }
                     Err(e) => self.toast(engine, window, &format!("Screenshot failed: {e}")),
+                }
+                false
+            }
+            // The whole page, top to bottom (first its size, then the shot).
+            "screenshot_full" => {
+                let Some(t) = tab else { return Some(false) };
+                let title = engine
+                    .tab_state(t)
+                    .map(|s| s.current().title.clone())
+                    .unwrap_or_default();
+                match engine.devtools_call(
+                    t,
+                    "Runtime.evaluate",
+                    json!({"expression": "({w: Math.max(document.documentElement.scrollWidth, innerWidth), h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0, innerHeight)})", "returnByValue": true}),
+                ) {
+                    Ok(call) => {
+                        self.full_shot_calls.insert(call, (window, t, title));
+                    }
+                    Err(e) => self.toast(engine, window, &format!("Screenshot failed: {e}")),
+                }
+                false
+            }
+            // Save the page as a PDF (as printed, with backgrounds).
+            "save_pdf" => {
+                let Some(t) = tab else { return Some(false) };
+                let title = engine
+                    .tab_state(t)
+                    .map(|s| s.current().title.clone())
+                    .unwrap_or_default();
+                match engine.devtools_call(t, "Page.printToPDF", json!({"printBackground": true})) {
+                    Ok(call) => {
+                        self.screenshot_calls.insert(call, (window, title, "pdf"));
+                    }
+                    Err(e) => self.toast(engine, window, &format!("PDF failed: {e}")),
                 }
                 false
             }
@@ -704,6 +800,7 @@ impl Browser {
         engine: &WebEngine,
         window: WindowId,
         title: &str,
+        ext: &str,
         result: Option<Value>,
     ) {
         let Some(bytes) = result
@@ -711,7 +808,15 @@ impl Browser {
             .and_then(|v| v["data"].as_str())
             .and_then(b64)
         else {
-            self.toast(engine, window, "Screenshot failed");
+            self.toast(
+                engine,
+                window,
+                if ext == "pdf" {
+                    "PDF failed"
+                } else {
+                    "Screenshot failed"
+                },
+            );
             return;
         };
         let safe: String = title
@@ -728,8 +833,9 @@ impl Browser {
             .take(8)
             .collect::<Vec<_>>()
             .join(" ");
+        let what = if ext == "pdf" { "Page" } else { "Screenshot" };
         let name = format!(
-            "Screenshot {} {}.png",
+            "{what} {} {}.{ext}",
             if safe.is_empty() { "page" } else { &safe },
             now_secs()
         );
@@ -739,14 +845,16 @@ impl Browser {
         } else {
             std::path::PathBuf::from(dir)
         };
-        let path = dir.join(name);
+        // Never overwrite an earlier one (two saves in the same second).
+        let mut path = dir.join(&name);
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(name.replacen(&format!(".{ext}"), &format!(" ({n}).{ext}"), 1));
+            n += 1;
+        }
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
-            Ok(()) => self.toast(
-                engine,
-                window,
-                &format!("Screenshot saved to {}", path.display()),
-            ),
-            Err(e) => self.toast(engine, window, &format!("Screenshot not saved: {e}")),
+            Ok(()) => self.toast(engine, window, &format!("Saved to {}", path.display())),
+            Err(e) => self.toast(engine, window, &format!("Not saved: {e}")),
         }
     }
 

@@ -15,10 +15,11 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationStartingEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler,
+    GetNonDefaultPermissionSettingsCompletedHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SaveFileSecurityCheckStartingEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    SaveFileSecurityCheckStartingEventHandler, SetPermissionStateCompletedHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -844,6 +845,139 @@ pub(crate) fn prime_doc_script(view: &tauri::Webview, shared: Arc<Shared>, tab: 
     let _ = view.with_webview(move |pw| {
         if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
             let _ = set_doc_script(&core, &shared, tab, &shared.doc_script_for(&url));
+        }
+    });
+}
+
+const PERMISSION_KINDS: &[(i32, &str)] = &[
+    (1, "microphone"),
+    (2, "camera"),
+    (3, "location"),
+    (4, "notifications"),
+    (5, "motion sensors"),
+    (6, "clipboard"),
+    (7, "several downloads"),
+    (8, "files"),
+    (9, "autoplay"),
+    (10, "local fonts"),
+    (11, "MIDI devices"),
+    (12, "window management"),
+];
+
+/// The permissions sites were given in `view`'s profile (Allow / Block),
+/// as JSON `[{origin, kind, state}]`, sent as `SitePermissions`.
+pub(crate) fn site_permissions(view: &tauri::Webview, shared: Arc<Shared>, tab: TabId) {
+    let _ = view.with_webview(move |pw| unsafe {
+        let Some(profile) = pw
+            .controller()
+            .CoreWebView2()
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_13>().ok())
+            .and_then(|c| c.Profile().ok())
+            .and_then(|p| p.cast::<ICoreWebView2Profile4>().ok())
+        else {
+            return;
+        };
+        let s = shared.clone();
+        let h =
+            GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |_, list| {
+                let mut out = Vec::new();
+                if let Some(list) = list {
+                    let mut n = 0u32;
+                    let _ = list.Count(&mut n);
+                    for i in 0..n {
+                        let Ok(p) = list.GetValueAtIndex(i) else {
+                            continue;
+                        };
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        let mut state = COREWEBVIEW2_PERMISSION_STATE::default();
+                        let _ = p.PermissionKind(&mut kind);
+                        let _ = p.PermissionState(&mut state);
+                        let origin = string(|x| p.PermissionOrigin(x));
+                        let kind = PERMISSION_KINDS
+                            .iter()
+                            .find(|(k, _)| *k == kind.0)
+                            .map_or("other", |(_, n)| n);
+                        let state = match state.0 {
+                            1 => "allow",
+                            2 => "block",
+                            _ => continue,
+                        };
+                        out.push(json!({"origin": origin, "kind": kind, "state": state}));
+                    }
+                }
+                s.emit(EngineEvent::SitePermissions {
+                    tab,
+                    list: Value::from(out).to_string(),
+                });
+                Ok(())
+            }));
+        let _ = profile.GetNonDefaultPermissionSettings(&h);
+    });
+}
+
+/// Set what `origin` may do for permission `kind` (as `site_permissions`
+/// names it): "allow", "block" or "ask"; then send the list again.
+pub(crate) fn set_site_permission(
+    view: &tauri::Webview,
+    shared: Arc<Shared>,
+    tab: TabId,
+    origin: &str,
+    kind: &str,
+    state: &str,
+) {
+    let Some(kind) = PERMISSION_KINDS
+        .iter()
+        .find(|(_, n)| *n == kind)
+        .map(|(k, _)| *k)
+    else {
+        return;
+    };
+    let state = match state {
+        "allow" => 1,
+        "block" => 2,
+        _ => 0,
+    };
+    let origin = origin.to_owned();
+    let v2 = view.clone();
+    let _ = view.with_webview(move |pw| unsafe {
+        let Some(profile) = pw
+            .controller()
+            .CoreWebView2()
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_13>().ok())
+            .and_then(|c| c.Profile().ok())
+            .and_then(|p| p.cast::<ICoreWebView2Profile4>().ok())
+        else {
+            return;
+        };
+        let h = SetPermissionStateCompletedHandler::create(Box::new(move |_| {
+            // Outside this handler: a nested call does not complete.
+            let (v2, shared) = (v2.clone(), shared.clone());
+            super::post_ui_delayed(50, move || site_permissions(&v2, shared, tab));
+            Ok(())
+        }));
+        let _ = profile.SetPermissionState(
+            COREWEBVIEW2_PERMISSION_KIND(kind),
+            &HSTRING::from(origin.as_str()),
+            COREWEBVIEW2_PERMISSION_STATE(state),
+            &h,
+        );
+    });
+}
+
+/// A hidden tab asks WebView2 to keep its memory low (caches trimmed; the
+/// page keeps running, nothing is frozen); a shown one goes back to normal.
+pub(crate) fn set_memory_low(view: &tauri::Webview, low: bool) {
+    let _ = view.with_webview(move |pw| unsafe {
+        if let Ok(core) = pw.controller().CoreWebView2()
+            && let Ok(c19) = core.cast::<ICoreWebView2_19>()
+        {
+            let _ = c19.SetMemoryUsageTargetLevel(if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
         }
     });
 }

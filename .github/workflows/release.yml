@@ -40,6 +40,38 @@ jobs:
           $p = Start-Process -FilePath target\dsurf\dsurf.exe -ArgumentList '--selftest' -Wait -PassThru
           Get-Content $env:DSURF_SELFTEST_LOG
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      # Speed check: startup and memory per tab on this runner, compared
+      # with the previous release's run here (warns at 10% worse; runners
+      # vary, so it never fails the release).
+      - name: restore speed baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: target/perf-baseline.json
+          key: perf-baseline-${{ github.run_id }}
+          restore-keys: perf-baseline-
+      - name: speed check
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $out = "$PWD\target\perf-ci.md"
+          tools\perf.ps1 -Dsurf target\dsurf\dsurf.exe -Runs 3 -Tabs 6 -Settle 20 -Out $out
+          $row = (Get-Content $out | Select-Object -Last 1).Split('|') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+          $now = @{ sidebar = [double]$row[3]; per_tab = [double]$row[7] }
+          "## Speed`n`n| | Sidebar ready (ms) | Per extra tab (MB) |`n|---|---|---|`n| ${{ github.ref_name }} | $($now.sidebar) | $($now.per_tab) |" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path target\perf-baseline.json) {
+            $old = Get-Content target\perf-baseline.json | ConvertFrom-Json
+            "| previous ($($old.ref)) | $($old.sidebar) | $($old.per_tab) |" >> $env:GITHUB_STEP_SUMMARY
+            foreach ($k in 'sidebar', 'per_tab') {
+              if ($old.$k -gt 0 -and $now[$k] -gt $old.$k * 1.10) { "::warning title=dsurf got slower::$k is $($now[$k]) (was $($old.$k) in $($old.ref))" }
+            }
+          }
+          @{ ref = '${{ github.ref_name }}'; sidebar = $now.sidebar; per_tab = $now.per_tab } | ConvertTo-Json | Set-Content target\perf-baseline.json
+      - name: save speed baseline
+        uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: target/perf-baseline.json
+          key: perf-baseline-${{ github.run_id }}
       - name: upload unsigned bundle
         id: unsigned
         uses: actions/upload-artifact@v4

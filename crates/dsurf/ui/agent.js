@@ -125,6 +125,10 @@ function render() {
   $("model").hidden = !a.has_key;
   running = !!a.running;
   $("stop").hidden = !running;
+  for (const b of document.querySelectorAll(".pause-chip")) {
+    b.replaceChildren(dsurfIcons.ic(a.paused ? "play" : "pause", "sm"), a.paused ? "Continue" : "Pause");
+    b.title = a.paused ? "Hand the tab back to the agent" : "Take over: the agent waits until you continue";
+  }
   $("usage").hidden = running || innerWidth < 380;
   $("send").disabled = (running && !$("bg").checked) || !a.has_key;
   const nav = S.nav;
@@ -205,15 +209,19 @@ function ask(text, m) {
   details.hidden = true;
   const live = el("div", "live");
   live.append(el("span", "dot"), el("span", "t", m === "act" ? "Working…" : "Reading the page…"));
+  // Pause = take over: the agent waits before its next step until you
+  // hand the tab back with Continue.
+  const pauseChip = el("button", "chip-btn ghost pause-chip");
+  pauseChip.onclick = () => api(S && S.agent && S.agent.paused ? "agent_resume" : "agent_pause");
   const stopChip = el("button", "chip-btn ghost");
   stopChip.append(dsurfIcons.ic("stop", "sm"), "Stop");
   stopChip.onclick = () => api("agent_stop");
-  live.append(stopChip);
+  live.append(pauseChip, stopChip);
   const answerBox = el("div", "answer-box");
   reply.append(agentHead(), details, answerBox, live);
   $("thread").append(reply);
   current = { q: text, mode: m, details, sum, live, answerBox, reply, answer: "", n: 0 };
-  usage.input = 0; usage.output = 0; $("usage").textContent = "";
+  usage.input = 0; usage.output = 0; usage.cost = 0; usage.priced = false; $("usage").textContent = "";
   api("agent_run", { text, mode: m, history: history.slice(-4) });
   scrollDown();
 }
@@ -272,6 +280,8 @@ const SUGGEST = [
   ["article", "Summarize this page", "ask", "Summarize this page in a few bullet points."],
   ["list", "Key facts and numbers", "ask", "List the key facts, names, dates and numbers on this page."],
   ["question", "What should I know?", "ask", "What are the important things I should know from this page, and anything that looks wrong or risky?"],
+  ["columns", "Compare my open tabs", "compare", ""],
+  ["calendar-check", "Find key dates and deadlines", "ask", "List every date, deadline and time-sensitive item on this page, soonest first."],
   ["cursor-click", "Do something here…", "act", ""],
 ];
 function renderSuggest() {
@@ -281,6 +291,8 @@ function renderSuggest() {
     const b = el("button", "suggest");
     b.append(dsurfIcons.ic(ic, "sm"), el("span", "", label));
     b.onclick = () => {
+      // Compare: dsurf gathers the tabs' text first, then asks.
+      if (m === "compare") { if (!running) api("agent_compare_tabs"); return; }
       setMode(m);
       if (prompt && !running) ask(prompt, m);
       else $("input").focus();
@@ -393,7 +405,10 @@ window.dsurf = {
     if (!current) return;
     if (e.kind === "usage") {
       usage.input += e.input; usage.output += e.output;
-      $("usage").textContent = `${(usage.input / 1000).toFixed(1)}k in · ${(usage.output / 1000).toFixed(1)}k out`;
+      if (typeof e.cost === "number") { usage.cost = (usage.cost || 0) + e.cost; usage.priced = true; }
+      const money = usage.priced ? " · $" + (usage.cost < 0.01 ? usage.cost.toFixed(4) : usage.cost.toFixed(2)) : "";
+      $("usage").textContent = `${(usage.input / 1000).toFixed(1)}k in · ${(usage.output / 1000).toFixed(1)}k out${money}`;
+      $("usage").title = usage.priced ? "Cost at list prices for this run" : "";
       return;
     }
     if (e.kind === "done") {

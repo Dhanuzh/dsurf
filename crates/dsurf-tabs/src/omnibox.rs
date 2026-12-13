@@ -378,6 +378,7 @@ pub fn accelerator(key: i32, m: Mods) -> Option<&'static str> {
             _ => "workspace_10",
         },
         (true, false, true, 0x53) => "toggle_peek", // Ctrl+Alt+S
+        (true, false, false, 0xBF) => "shortcut_sheet", // Ctrl+/
         (true, true, false, 0xDD) => "pip",         // Ctrl+Shift+] (as Firefox)
         (true, true, false, 0x4D) => "device_preview", // Ctrl+Shift+M (as Chrome)
         (true, true, false, 0x4B) => "close_unpinned", // Ctrl+Shift+K

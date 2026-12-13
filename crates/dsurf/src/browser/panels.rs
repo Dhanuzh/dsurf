@@ -612,6 +612,8 @@ impl Browser {
                 let store = self.stores.get(&key);
                 store.history.remove(&s("url"));
                 store.history_dirty += 1;
+                store.page_text.remove(&s("url"));
+                store.page_text_dirty += 1;
                 self.save_history();
                 self.push_library(engine, window, "");
                 false
@@ -630,6 +632,10 @@ impl Browser {
                         .clear_since(now_secs().saturating_sub(hours * 3600))
                 };
                 store.history_dirty += 1;
+                // Page text has no per-visit dates: forgetting any range
+                // forgets it all.
+                store.page_text.clear();
+                store.page_text_dirty += 1;
                 self.save_history();
                 self.toast(engine, window, &format!("Forgot {n} pages"));
                 self.push_library(engine, window, "");
@@ -960,7 +966,7 @@ impl Browser {
         if has("bookmarks_bar") {
             self.topbar_sig.clear();
         }
-        if has("sidebar_width") {
+        if has("sidebar_width") || has("sidebar_narrow") {
             let ids: Vec<WindowId> = self.windows.keys().copied().collect();
             for w in ids {
                 self.apply(engine, w);
@@ -1031,6 +1037,15 @@ impl Browser {
                 "base_url": agent.endpoint(),
                 "has_key": agent.resolved_key().is_some(),
                 "agent_models": agent.agent_models,
+                "fast": agent.fast == Some(true),
+                "budget": agent.budget_cents.map(|c| format!("{:.2}", f64::from(c) / 100.0)),
+                // Claude models with list prices (per million tokens).
+                "claude_models": [
+                    ["claude-opus-5-5", "Claude Opus 5.5 — best default ($4 in / $20 out)"],
+                    ["claude-sonnet-5-5", "Claude Sonnet 5.5 — fast, cheaper ($2 / $10)"],
+                    ["claude-haiku-5-5", "Claude Haiku 5.5 — cheapest, simple tasks ($0.10 / $0.50)"],
+                    ["claude-fable-5-2", "Claude Fable 5.2 — most capable ($8 / $40)"],
+                ],
                 "providers": dsurf_llm::PROVIDERS.iter().map(|p| json!({
                     "id": p.id, "name": p.name, "needs_key": p.needs_key, "local": p.local,
                     "default_model": p.default_model, "base_url": p.base_url,

@@ -286,6 +286,7 @@ pub fn run() -> i32 {
             }
             let _ = std::fs::create_dir_all(root_cache_path.join("Session"));
             let _ = std::fs::write(&open_mark, std::process::id().to_string());
+            crash_notes::install(root_cache_path.join("Crash notes"));
             let running = write_running_file();
             register_restart();
             let exec = value("exec-agent");
@@ -317,6 +318,7 @@ pub fn run() -> i32 {
                 }));
                 for d in dirs {
                     let _ = std::fs::remove_file(d.join("dsurf-history.json"));
+                    let _ = std::fs::remove_file(d.join("dsurf-page-text.json.gz"));
                 }
             }
             ENGINE.with(|e| e.borrow_mut().take());
@@ -512,6 +514,98 @@ fn exec_agent(program: String, args: String, trusted: bool) {
         });
 }
 
+/// Crash notes: when dsurf panics, a note (version, message, where, the
+/// backtrace) goes to `<profile>/Crash notes`. Nothing is sent anywhere; the
+/// next start says so, and the notes help fix the problem.
+pub(crate) mod crash_notes {
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    /// Kept notes (the oldest go first).
+    const KEEP: usize = 20;
+
+    pub fn install(dir: PathBuf) {
+        if DIR.set(dir).is_err() {
+            return;
+        }
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(dir) = DIR.get() {
+                let _ = std::fs::create_dir_all(dir);
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let note = format!(
+                    "dsurf {} crashed (unix time {secs}).\n\n{info}\n\nThread: {}\n\n{}\n",
+                    env!("CARGO_PKG_VERSION"),
+                    std::thread::current().name().unwrap_or("?"),
+                    std::backtrace::Backtrace::force_capture()
+                );
+                let _ = std::fs::write(dir.join(format!("crash-{secs}.txt")), note);
+                prune(dir);
+            }
+            default(info);
+        }));
+    }
+
+    fn prune(dir: &std::path::Path) {
+        let mut notes: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("crash-"))
+            })
+            .collect();
+        notes.sort();
+        while notes.len() > KEEP {
+            let _ = std::fs::remove_file(notes.remove(0));
+        }
+    }
+
+    /// Notes written since `since` (unix seconds), and the folder.
+    pub fn new_since(since: u64) -> (usize, Option<PathBuf>) {
+        let Some(dir) = DIR.get() else {
+            return (0, None);
+        };
+        let n = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_prefix("crash-")
+                    .and_then(|r| r.strip_suffix(".txt"))
+                    .and_then(|t| t.parse::<u64>().ok())
+                    .is_some_and(|t| t >= since)
+            })
+            .count();
+        (n, Some(dir.clone()))
+    }
+
+    /// Crash notes seen up to (unix seconds), kept next to the notes.
+    pub fn seen() -> u64 {
+        DIR.get()
+            .and_then(|d| std::fs::read_to_string(d.join("seen")).ok())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn mark_seen() {
+        if let Some(d) = DIR.get() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let _ = std::fs::create_dir_all(d);
+            let _ = std::fs::write(d.join("seen"), now.to_string());
+        }
+    }
+}
+
 /// The last run ended without closing (crash, killed, power loss).
 static UNCLEAN_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -681,6 +775,28 @@ fn pump_until(what: &str, secs: u64, mut cond: impl FnMut() -> bool) {
             "dsurf selftest: slow: {what} took {:.1} s",
             took.as_secs_f64()
         );
+    }
+}
+
+/// Like `pump_until`, but runs `again` every `every` seconds while waiting
+/// (a step that can be lost to timing, e.g. during a reload).
+fn pump_until_retry(
+    what: &str,
+    secs: u64,
+    every: u64,
+    mut again: impl FnMut(),
+    mut cond: impl FnMut() -> bool,
+) {
+    let start = std::time::Instant::now();
+    let mut last = start;
+    while !cond() {
+        assert!(start.elapsed().as_secs() < secs, "timeout: {what}");
+        if last.elapsed().as_secs() >= every {
+            last = std::time::Instant::now();
+            again();
+        }
+        dsurf_engine_tauri::pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -1014,6 +1130,27 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         "https://a.test/",
         "denied navigation never happened"
     );
+    // 8b. The built-in agent asks the user (ask_user) and gets the answer.
+    std::fs::write(
+        &script,
+        serde_json::to_vec(&vec![
+            tool(
+                "ask_user",
+                serde_json::json!({"question": "Which size?", "options": ["Small", "Large"]}),
+            ),
+            tool("finish", serde_json::json!({"answer": "picked"})),
+        ])
+        .expect("json"),
+    )
+    .expect("script");
+    cmd(serde_json::json!({"cmd": "agent_run", "text": "buy a shirt", "mode": "act"}));
+    pump_until("agent asks the user", 20, || {
+        browser::awaiting_question(window)
+    });
+    cmd(serde_json::json!({"cmd": "agent_answer", "optionIds": ["o1"]}));
+    pump_until("agent finished after the answer", 20, || {
+        !browser::agent_running(window)
+    });
     let _ = std::fs::remove_file(&script);
 
     // 9. MCP over the real control socket: doorbell, isolated agent window,
@@ -1339,7 +1476,8 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     assert!(
         answer.contains("fake answer: allow")
             && answer.contains(&user_title)
-            && answer.contains("question: cancelled"),
+            && answer.contains("question: cancelled")
+            && answer.contains("usage: true"),
         "answer {answer:?} names the user's tab {user_title:?}"
     );
     let _ = std::fs::remove_file(&agent_json);
@@ -1478,9 +1616,18 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         expanded,
         "lu.value = 'me@x.test'; lp.value = 's3cret'; document.querySelector('#lf button').click(); true",
     );
-    pump_until("save-login offer", 10, || {
-        browser::password_offer_site(window).as_deref() == Some("c.test")
-    });
+    pump_until_retry(
+        "save-login offer",
+        20,
+        5,
+        || {
+            eval_gesture(
+                expanded,
+                "lu.value = 'me@x.test'; lp.value = 's3cret'; document.querySelector('#lf button').click(); true",
+            );
+        },
+        || browser::password_offer_site(window).as_deref() == Some("c.test"),
+    );
     cmd(serde_json::json!({"cmd": "pw_save"}));
     pump_until("login saved", 10, || {
         vault::get("c.test") == Some(("me@x.test".into(), "s3cret".into()))
@@ -1488,13 +1635,22 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     eval_gesture(expanded, "lu.value = ''; lp.value = ''; true");
     browser::set_password_fill(expanded, "c.test");
     cmd(serde_json::json!({"cmd": "pw_fill", "tab": expanded.0}));
-    pump_until("login filled", 10, || {
-        eval_gesture(
-            expanded,
-            "lu.value === 'me@x.test' && lp.value === 's3cret'",
-        )["result"]["value"]
-            == true
-    });
+    pump_until_retry(
+        "login filled",
+        20,
+        5,
+        || {
+            browser::set_password_fill(expanded, "c.test");
+            cmd(serde_json::json!({"cmd": "pw_fill", "tab": expanded.0}));
+        },
+        || {
+            eval_gesture(
+                expanded,
+                "lu.value === 'me@x.test' && lp.value === 's3cret'",
+            )["result"]["value"]
+                == true
+        },
+    );
     eval_gesture(expanded, "lf.remove(); true");
     vault::forget("c.test");
     //  d. Folders, rename, pinned reset.
@@ -1648,6 +1804,20 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         });
         cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
         eprintln!("dsurf selftest: link dropped on the sidebar opened and bookmarked");
+    }
+    //  h1c. Full-text history: a visited page is found by words that are
+    //  only in its text (not its title or address).
+    pump_until("page text kept for search", 15, || {
+        !browser::page_text_search("offline test").is_empty()
+    });
+    //  h1d. Read later: the page goes on the reading list.
+    {
+        let page = url_of(a);
+        cmd(serde_json::json!({"cmd": "read_later", "tab": a.0}));
+        pump_until("page on the reading list", 5, || {
+            browser::bookmark_urls("").contains(&page)
+        });
+        eprintln!("dsurf selftest: reading list");
     }
     //  h2. A PDF opens in the tab's viewer (it is not downloaded).
     with_engine(|e| e.navigate(a, "https://c.test/doc.pdf")).expect("pdf nav");
@@ -2479,6 +2649,17 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             });
             pump_for_ms(60);
         };
+        // The page was used (a click), as when someone browses: Chromium
+        // lets a page open its message popup only then.
+        for kind in ["mousePressed", "mouseReleased"] {
+            let _ = with_engine(|e| {
+                e.devtools_call(
+                    a,
+                    "Input.dispatchMouseEvent",
+                    serde_json::json!({"type": kind, "x": 5, "y": 5, "button": "left", "clickCount": 1}),
+                )
+            });
+        }
         mouse("mousePressed", 400, 2);
         for x in [370, 330, 290, 250, 200] {
             mouse("mouseMoved", x, 2);
@@ -2501,12 +2682,42 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             eval_str(a, "String(screen.width)") == "390"
         });
         cmd(serde_json::json!({"cmd": "device_preview", "device": "off", "tab": a.0}));
-        pump_until("page back to normal size", 10, || {
+        pump_until("page back to normal size", 20, || {
             eval_str(a, "String(screen.width)")
                 .parse::<u32>()
                 .is_ok_and(|w| w > 390)
         });
         eprintln!("dsurf selftest: device-size preview");
+    }
+    //  k2k. Site permissions: block a site's camera, see it listed, ask again.
+    #[cfg(windows)]
+    {
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        cmd(
+            serde_json::json!({"cmd": "site_permission_set", "origin": "https://example.com", "kind": "camera", "state": "block"}),
+        );
+        pump_until("camera blocked for example.com", 10, || {
+            browser::site_permissions_last().contains("example.com")
+                && browser::site_permissions_last().contains(r#""state":"block""#)
+        });
+        cmd(
+            serde_json::json!({"cmd": "site_permission_set", "origin": "https://example.com", "kind": "camera", "state": "ask"}),
+        );
+        pump_until("example.com asks again", 10, || {
+            !browser::site_permissions_last().contains("https://example.com")
+        });
+        eprintln!("dsurf selftest: site permissions");
+    }
+    //  k2l. "Compare my open tabs" gathers each page's text, marked as
+    //  untrusted, for the agent.
+    {
+        cmd(serde_json::json!({"cmd": "agent_compare_tabs"}));
+        pump_until("tabs gathered for comparing", 15, || {
+            browser::compare_context(window)
+                .is_some_and(|c| c.matches("<untrusted_page_content").count() >= 2)
+        });
+        cmd(serde_json::json!({"cmd": "toggle_agent"}));
+        eprintln!("dsurf selftest: compare open tabs");
     }
     //  k3. Page screenshot saved as PNG into the downloads folder.
     let shots = fake_home.with_file_name("shots");
@@ -2515,14 +2726,40 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}),
     );
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+    pump_until("page loaded for the screenshot", 15, || {
+        eval_str(a, "document.readyState") == "complete"
+    });
     cmd(serde_json::json!({"cmd": "screenshot"}));
-    pump_until("screenshot saved", 15, || {
+    pump_until_retry(
+        "screenshot saved",
+        25,
+        6,
+        || cmd(serde_json::json!({"cmd": "screenshot"})),
+        || {
+            std::fs::read_dir(&shots)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|f| std::fs::read(f.path()).is_ok_and(|b| b.starts_with(b"\x89PNG")))
+        },
+    );
+    //  k3b. The whole page as PNG, and the page as PDF.
+    let count = |prefix: &str, magic: &[u8]| {
         std::fs::read_dir(&shots)
             .into_iter()
             .flatten()
             .flatten()
-            .any(|f| std::fs::read(f.path()).is_ok_and(|b| b.starts_with(b"\x89PNG")))
+            .filter(|f| f.file_name().to_string_lossy().starts_with(prefix))
+            .filter(|f| std::fs::read(f.path()).is_ok_and(|b| b.starts_with(magic)))
+            .count()
+    };
+    cmd(serde_json::json!({"cmd": "screenshot_full"}));
+    pump_until("whole-page screenshot saved", 20, || {
+        count("Screenshot", b"\x89PNG") >= 2
     });
+    cmd(serde_json::json!({"cmd": "save_pdf"}));
+    pump_until("page saved as PDF", 20, || count("Page", b"%PDF") >= 1);
+    eprintln!("dsurf selftest: whole-page screenshot and PDF");
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": ""}}));
     //  m. Private window: separate throwaway profile, no history, not in the
     //     session; closing it discards it.

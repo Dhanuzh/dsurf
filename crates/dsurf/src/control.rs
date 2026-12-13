@@ -322,6 +322,16 @@ impl Conn {
                 .ok_or_else(|| "missing tab".to_owned())
         };
         let s = |k: &str| p[k].as_str().unwrap_or("").to_owned();
+        // The panel's dcode-ai acts on pages through here: while the user
+        // has paused it, its next page action waits (up to 30 minutes).
+        if self.trusted && method.starts_with("page.") && method != "page.snapshot" {
+            let started = std::time::Instant::now();
+            while crate::acp::dcode_paused()
+                && started.elapsed() < std::time::Duration::from_secs(1800)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
         match method {
             "tabs.open" => {
                 let url = s("url");

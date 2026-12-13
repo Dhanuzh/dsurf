@@ -10,8 +10,14 @@ html, body {
 #side > .grain { z-index: -1; }
 /* Glass: the window behind shows Mica through a see-through sidebar. */
 html[data-glass] { background: transparent; }
-html[data-glass] body { background: color-mix(in srgb, var(--bg) var(--glass-tint, 42%), transparent); }
+/* Dark glass by default: a neutral smoky tint, the space colour only a hint. */
+html[data-glass] body { background: color-mix(in srgb, #101014 var(--glass-tint, 42%), transparent); }
 html[data-glass] #side { background: var(--space-gradient, transparent); }
+html[data-glass] #side::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(180deg, rgba(12, 12, 16, .30), rgba(12, 12, 16, .45)); }
+/* Over the page (compact mode) nothing blurs what is behind: near-solid. */
+html[data-glass] body.floating { background: #141418; }
+html[data-glass] body.floating #side { background: transparent; }
 /* While the window glides the sidebar open or shut, its content keeps its
    width and is uncovered/covered instead of squeezing and re-wrapping. */
 #side { min-width: 200px; }
@@ -595,3 +601,22 @@ button:hover { background: var(--row-hover); }
 #menu .msep, #submenu .msep { background: var(--menu-sep); margin: 5px 8px; }
 #address-row:not(.has-page) #lock { display: none; }
 #menu .mi .mimg, #submenu .mi .mimg { width: 16px; height: 16px; border-radius: 3px; flex: none; }
+
+/* Icons-only sidebar: favicons and buttons in a narrow strip; hovering a
+   tab still shows its preview, and its name is in the tooltip. */
+body.narrow #side { min-width: 0; padding: 6px 6px; }
+body.narrow #titlebar { flex-direction: column; height: auto; gap: 2px; align-items: center; }
+body.narrow #titlebar > :not(#compact):not(#agent-toggle) { display: none; }
+body.narrow #modes, body.narrow #address-row, body.narrow #cal-card, body.narrow #ws-profile,
+body.narrow #tab-filter-btn, body.narrow #ws-name, body.narrow #ws-switch .ic, body.narrow .folder > span:not(.fic):not(.chev),
+body.narrow #quick span, body.narrow #essentials, body.narrow #workspaces, body.narrow .new-tab-row span { display: none !important; }
+body.narrow .new-tab-row { justify-content: center; }
+body.narrow #titlebar #compact { display: inline-grid !important; }
+body.narrow #ws-title { justify-content: center; }
+body.narrow .tab { justify-content: center; padding: 0; gap: 0; }
+body.narrow .tab .title, body.narrow .tab .close, body.narrow .tab .audio { display: none; }
+body.narrow .tab .fav { margin: 0; }
+body.narrow #quick { grid-template-columns: 1fr; }
+body.narrow #bottom { flex-direction: column; gap: 4px; }
+body.narrow #bottom .grow { display: none; }
+

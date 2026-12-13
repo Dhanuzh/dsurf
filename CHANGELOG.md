@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.0.9 (2026-12-13)
+
+### New
+- **Find pages by what was on them**: history search (Ctrl+L, the Start page) also finds pages by words in their text, not just the title or address. Kept compressed on this computer, never for private windows, and cleared with your history.
+- **Whole-page screenshot and Save as PDF** (Ctrl+K).
+- **Reading list**: "Read later" (a tab's menu or Ctrl+K) saves a page; Ctrl+K › Reading list opens them. It is a bookmarks folder, so it shows in the Library too.
+- **Compare my open tabs** (agent panel): the agent reads up to six pages in your space and compares them in a table, with which fits best. Also new: "Find key dates and deadlines".
+- **Site permissions** in Settings › Privacy: every site you allowed or blocked the camera, microphone, location, notifications and so on, with Allow / Block / Ask again.
+- **All shortcuts at a glance**: Ctrl+/ lists every keyboard shortcut, your own keys included; type to filter, Enter runs one.
+- **Crash notes**: if dsurf crashes, a note about it is saved on this computer (nothing is sent), and the next start offers to show it.
+- Background tabs ask WebView2 to keep their memory low (the page keeps running; nothing is frozen).
+- Releases now measure startup time and memory per tab and warn if a release got more than 10% slower.
+
+- **Agent asks you** when it needs your choice or missing details: the question shows in the agent panel with buttons; it no longer guesses.
+- **Agent shows its target**: the element it is about to click or type into glows for a moment first.
+- **Cost per run**: the agent panel shows what a run cost at list prices next to the token count, and Settings › Agent has a **budget per run** that stops a task once reached.
+- **Model menu** for Claude in Settings › Agent: Opus 5.5 (default), Sonnet 5.5, Haiku 5.5 and Fable 5.2 with their prices; **Fast mode** for Opus 5.5 (up to 2.5x faster answers at twice the price).
+- **dcode-ai in the agent panel**: Pause / Continue (take over the tab; dcode-ai waits before its next page action or approval), cost per run and the budget limit (needs the dcode-ai release that reports usage), and the injection alert for pages it reads.
+- **Pause / Continue** button in the agent panel while a run works.
+- **Injection alert**: when a page hides text aimed at AI agents ("ignore previous instructions"), the agent panel warns you; the agent keeps following only your goal.
+
+### Changed
+- Agent gets past pop-ups and dead ends better: it closes cookie banners and sign-up walls first, scrolls for missing elements, and changes approach after a step fails twice. Error messages tell it what probably went wrong.
+- Cached prompt tokens are counted as input, so token counts match the bill.
+- **Faster agent steps**: the agent thinks hard on its first step and lighter on the clicks and typing after it, and waits less after each action (still waiting for real page loads).
+- **Icons-only sidebar** (Settings › Layout, or Ctrl+K): a narrow strip of tab icons and buttons; hover a tab to see what it is.
+- **Dark smoked glass by default.** Glass is a neutral dark tint with a hint of your space colour (no more purple wash), and dsurf's surfaces use the dark theme while glass is on, so text stays readable.
+
+### Fixed
+- **Compact mode with glass**: the sidebar floating over the page is solid dark, so the page no longer shows through it, sharp and overlapping.
+- Mouse gestures and the device-size preview held up in slower test runs.
+- Two screenshots taken in the same second no longer overwrite each other.
+- Steady tests for the screenshot and password-saving steps.
+
 ## 0.0.8 (2026-12-13)
 
 ### New

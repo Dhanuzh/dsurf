@@ -12,6 +12,8 @@ use crate::{log, prefs};
 
 pub(crate) const HISTORY_FILE: &str = "dsurf-history.json";
 pub(crate) const BOOKMARKS_FILE: &str = "dsurf-bookmarks.json";
+/// Page text for full-text history search (gzip).
+pub(crate) const PAGE_TEXT_FILE: &str = "dsurf-page-text.json.gz";
 
 #[derive(Debug, Default)]
 pub(crate) struct ProfileStore {
@@ -19,6 +21,8 @@ pub(crate) struct ProfileStore {
     pub history_dirty: u32,
     pub bookmarks: Bookmarks,
     pub bookmarks_dirty: u32,
+    pub page_text: super::pagetext::PageText,
+    pub page_text_dirty: u32,
     dir: PathBuf,
 }
 
@@ -27,6 +31,7 @@ impl ProfileStore {
         Self {
             history: History::load(&dir.join(HISTORY_FILE)),
             bookmarks: Bookmarks::load(&dir.join(BOOKMARKS_FILE)),
+            page_text: super::pagetext::PageText::load(&dir.join(PAGE_TEXT_FILE)),
             dir,
             ..Self::default()
         }
@@ -41,6 +46,12 @@ impl ProfileStore {
                 log(&format!("dsurf: cannot save history: {e}"));
             }
             self.history_dirty = 0;
+        }
+        if self.page_text_dirty > 0 {
+            if let Err(e) = self.page_text.save(&self.dir.join(PAGE_TEXT_FILE)) {
+                log(&format!("dsurf: cannot save page text: {e}"));
+            }
+            self.page_text_dirty = 0;
         }
         if self.bookmarks_dirty > 0 {
             if let Err(e) = self.bookmarks.save(&self.dir.join(BOOKMARKS_FILE)) {

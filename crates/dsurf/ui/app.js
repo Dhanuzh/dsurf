@@ -327,6 +327,10 @@ let rendered = false;
 function render() {
   if (!S) return;
   setEdge(S.compact && !S.peeking);
+  // Floating over the page (compact mode): glass cannot blur the page under
+  // it, so the sidebar turns a solid dark there.
+  document.body.classList.toggle("floating", !!S.compact);
+  document.body.classList.toggle("narrow", !!(S.prefs && S.prefs.sidebar_narrow) && !(S.compact && S.peeking));
   document.body.classList.toggle("right", !!S.sidebar_right);
   document.body.classList.toggle("private", !!S.private);
   document.body.classList.toggle("little", !!S.little);
@@ -963,6 +967,7 @@ function tabMenu(tab, section, x, y) {
   // Less common actions, one level down (keeps the menu scannable).
   const more = [];
   more.push(["Duplicate tab", () => api("open_url", { url: tab.url, new_tab: true }), "copy"]);
+  more.push(["Read later", () => api("read_later", { tab: tab.id }), "bookmark-simple"]);
   if (!S.private) more.push(["Move to new window", () => api("tab_new_window", { tab: tab.id }), "app-window"]);
   if (tab.id !== S.active && tab.lifecycle !== "discarded") more.push(["Unload tab", () => api("sleep_tab", { tab: tab.id }), "moon"]);
   if (/^https?:/.test(tab.url || "")) more.push(["Open in private window", () => api("new_private_window", { url: tab.url }), "eye-slash"]);

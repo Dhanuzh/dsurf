@@ -154,6 +154,8 @@ pub struct Prefs {
     pub glass_strength: u32,
     /// Mouse gestures: hold the right button and draw (← back, → forward…).
     pub gestures: bool,
+    /// Icons-only sidebar: a narrow strip of favicons and buttons.
+    pub sidebar_narrow: bool,
     /// Check for, download and install updates in the background.
     pub auto_update: bool,
     // ---- Shortcuts: command → combo ("Ctrl+Shift+K"; "" = disabled).
@@ -200,6 +202,7 @@ impl Default for Prefs {
             glass: true,
             glass_strength: 50,
             gestures: true,
+            sidebar_narrow: false,
             auto_pip: true,
             auto_update: true,
             start_page: true,
@@ -440,6 +443,7 @@ impl Prefs {
             "agent_memory": crate::skills::memory(),
             "glass_strength": self.glass_strength,
             "gestures": self.gestures,
+            "sidebar_narrow": self.sidebar_narrow,
             "auto_pip": self.auto_pip,
             "start_page": self.start_page,
             "global_launcher": self.global_launcher,
@@ -988,6 +992,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ),
     ("toggle_split", "Toggle split view", "Ctrl+Shift+S"),
     ("pip", "Picture in picture (video)", "Ctrl+Shift+]"),
+    ("shortcut_sheet", "All keyboard shortcuts", "Ctrl+/"),
     (
         "device_preview",
         "Preview the page as phone / tablet / laptop",

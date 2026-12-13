@@ -36,7 +36,7 @@ const CMD_ICON = {
   unsplit: "square", toggle_compact: "sidebar-simple", toggle_sidebar_side: "arrows-left-right", toggle_pin: "push-pin",
   reset_pinned: "arrow-counter-clockwise", toggle_essential: "star", rename_tab: "pencil-simple", new_folder: "folder-simple",
   new_live_folder: "rss", refresh_feeds: "arrows-clockwise", shared_folder_new: "share-network", shared_folder_join: "share-network", new_workspace: "plus", next_workspace: "caret-right",
-  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad", open_calendar: "calendar-blank", paste_files: "copy-simple", pip: "frame-corners", cast_screen: "monitor", swap_split: "arrows-left-right", device_preview: "monitor", sort_tabs_name: "list", sort_tabs_site: "globe-simple", sort_tabs_recent: "clock-counter-clockwise",
+  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad", open_calendar: "calendar-blank", paste_files: "copy-simple", pip: "frame-corners", cast_screen: "monitor", swap_split: "arrows-left-right", shortcut_sheet: "keyboard", toggle_narrow: "sidebar-simple", screenshot_full: "camera", save_pdf: "printer", read_later: "bookmark-simple", reading_list: "book-open", device_preview: "monitor", sort_tabs_name: "list", sort_tabs_site: "globe-simple", sort_tabs_recent: "clock-counter-clockwise",
   open_library: "books", boost_site: "magic-wand", share: "export", profile_new: "user-circle", open_settings_shortcuts: "keyboard",
   open_settings_mods: "paint-brush", open_settings_extensions: "puzzle-piece", route_site: "arrow-square-out", unroute_site: "x-circle", close_unpinned: "broom", tidy_up: "broom", little_window: "app-window", little_expand: "corners-out", close_duplicates: "copy-simple",
   unload_workspace: "moon", unload_other_workspaces: "moon", zap: "cursor-click", show_history: "clock-counter-clockwise",
@@ -96,6 +96,12 @@ const COMMANDS = [
   ["Paste copied files into the page (from File Explorer)", "paste_files", ""],
   ["Picture in picture (video)", "pip", "Ctrl+Shift+]"],
   ["Cast the screen to a TV or wireless display", "cast_screen", ""],
+  ["All keyboard shortcuts", "shortcut_sheet", "Ctrl+/"],
+  ["Icons-only sidebar (on / off)", "toggle_narrow", ""],
+  ["Screenshot of the whole page", "screenshot_full", ""],
+  ["Save the page as PDF", "save_pdf", ""],
+  ["Read later (add to the reading list)", "read_later", ""],
+  ["Reading list", "reading_list", ""],
   ["Swap split sides", "swap_split", ""],
   ["Preview the page at phone, tablet or laptop size (developers)", "device_preview", "Ctrl+Shift+M"],
   ["Sort tabs by name", "sort_tabs_name", ""],
@@ -264,6 +270,7 @@ function favicon(t) {
 }
 
 let webHits = [], webFor = "";
+let keyList = [];
 function requestHistory(q) {
   clearTimeout(historyTimer);
   // Settings › Search: no history suggestions while typing (Ctrl+H still works).
@@ -281,6 +288,15 @@ function build() {
       .map((b) => b.folder
         ? { group: bmFolder.title, text: b.title, icon: "folder-simple", run: () => api("bookmark_folder", { id: b.id }) }
         : { group: bmFolder.title, text: b.title || b.url, sub: b.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: b.url, favicon: "" }, run: (alt) => go(b.url, alt) });
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    render();
+    return;
+  }
+  if (mode === "keys") {
+    const q = $("q").value.trim().toLowerCase();
+    items = keyList
+      .filter((k) => !q || `${k.label} ${k.combo}`.toLowerCase().includes(q))
+      .map((k) => ({ group: "Keyboard shortcuts", text: k.label, kbd: k.combo, icon: "keyboard", run: () => runCommand(k.command) }));
     sel = Math.min(sel, Math.max(0, items.length - 1));
     render();
     return;
@@ -533,6 +549,16 @@ window.dsurf = {
     [...box.children].forEach((c, k) => c.classList.toggle("sel", k === i));
     const s = box.children[i];
     if (s) s.scrollIntoView({ block: "nearest", inline: "nearest" });
+  },
+  keySheet(list) {
+    keyList = Array.isArray(list) ? list : [];
+    mode = "keys";
+    setMode("keyboard");
+    $("q").value = "";
+    $("q").placeholder = "Search shortcuts";
+    sel = 0;
+    build();
+    $("q").focus();
   },
   historyResults(q, list, marks) {
     if (mode !== "history" && q !== $("q").value.trim()) return; // stale

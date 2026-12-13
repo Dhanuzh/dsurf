@@ -281,6 +281,10 @@ pub fn spawn(
                 cancel,
                 task,
                 critic,
+                budget: settings
+                    .budget_cents
+                    .filter(|c| *c > 0)
+                    .map(|c| f64::from(c) / 100.0),
             };
             // Offline tests: a JSON array of scripted model replies.
             let scripted = std::env::var_os("DSURF_AGENT_SCRIPT")
@@ -333,6 +337,8 @@ struct WorkerHost {
     /// Background task id (None = the window's foreground chat).
     task: Option<u64>,
     cancel: Arc<AtomicBool>,
+    /// Most a run may cost (US dollars).
+    budget: Option<f64>,
 }
 
 impl WorkerHost {
@@ -370,6 +376,10 @@ impl WorkerHost {
 }
 
 impl Host for WorkerHost {
+    fn budget_usd(&self) -> Option<f64> {
+        self.budget
+    }
+
     fn observe(&mut self) -> Result<Observation, String> {
         let (url, title, _) = self.state().ok_or("the agent's tab is gone")?;
         let tree = self.cdp("Accessibility.getFullAXTree", serde_json::json!({}))?;
@@ -418,15 +428,20 @@ impl Host for WorkerHost {
     fn wait_settled(&mut self) {
         // Give a click time to start a navigation, then wait for the load to
         // finish and the page to stay quiet briefly.
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(250));
         let start = Instant::now();
+        let mut loaded = false;
         while start.elapsed() < Duration::from_secs(15) {
             match self.state() {
                 Some((_, _, false)) | None => break,
-                _ => std::thread::sleep(Duration::from_millis(150)),
+                _ => {
+                    loaded = true;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
-        std::thread::sleep(Duration::from_millis(300));
+        // A page that just loaded gets a moment to finish its own scripts.
+        std::thread::sleep(Duration::from_millis(if loaded { 300 } else { 150 }));
     }
 
     fn approve(&mut self, why: &str) -> bool {

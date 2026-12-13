@@ -41,9 +41,13 @@ pub enum Action {
 pub enum ActionError {
     #[error("devtools call {method} failed: {message}")]
     Cdp { method: String, message: String },
-    #[error("element has no layout box (hidden or detached)")]
+    #[error(
+        "element has no layout box: it is hidden or gone (the page may have changed; look at the fresh outline, or scroll with PageDown to find it)"
+    )]
     NoBox,
-    #[error("click point is covered by another element")]
+    #[error(
+        "click point is covered by another element (likely a pop-up, cookie banner or overlay: close it, e.g. press Escape or click its close/reject button, then try again)"
+    )]
     Occluded,
     #[error("unknown key {0:?}")]
     UnknownKey(String),
@@ -86,6 +90,8 @@ pub fn perform(cdp: &mut dyn Cdp, action: &Action) -> Result<Outcome, ActionErro
             submit,
         } => {
             scroll_into_view(cdp, *backend)?;
+            show_target(cdp, *backend);
+            hide_target(cdp);
             call(cdp, "DOM.focus", json!({ "backendNodeId": backend }))?;
             if *clear {
                 clear_value(cdp, *backend)?;
@@ -118,8 +124,36 @@ fn scroll_into_view(cdp: &mut dyn Cdp, backend: i64) -> Result<(), ActionError> 
     .map(drop)
 }
 
+/// Show the user what the agent is about to use: the element glows for a
+/// moment (DevTools highlight; harmless if the page refuses it).
+fn show_target(cdp: &mut dyn Cdp, backend: i64) {
+    let _ = cdp.call("Overlay.enable", json!({}));
+    let shown = cdp.call(
+        "Overlay.highlightNode",
+        json!({ "backendNodeId": backend, "highlightConfig": {
+            "contentColor": {"r": 99, "g": 102, "b": 241, "a": 0.22},
+            "borderColor": {"r": 99, "g": 102, "b": 241, "a": 0.9},
+            "showInfo": false,
+        }}),
+    );
+    if shown.is_ok() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+fn hide_target(cdp: &mut dyn Cdp) {
+    let _ = cdp.call("Overlay.hideHighlight", json!({}));
+}
+
 fn click(cdp: &mut dyn Cdp, backend: i64) -> Result<Outcome, ActionError> {
     scroll_into_view(cdp, backend)?;
+    show_target(cdp, backend);
+    let r = click_now(cdp, backend);
+    hide_target(cdp);
+    r
+}
+
+fn click_now(cdp: &mut dyn Cdp, backend: i64) -> Result<Outcome, ActionError> {
     // Measure until two readings agree: a page still laying out (fonts,
     // images, a smooth scroll) moves the target between measuring and
     // clicking, and the click then lands beside it.
@@ -306,7 +340,23 @@ mod tests {
         };
         let out = perform(&mut cdp, &Action::Click { backend: 7 }).unwrap();
         assert_eq!(out, Outcome { x: 60.0, y: 40.0 });
-        let methods: Vec<_> = cdp.log.iter().map(|(m, _)| m.as_str()).collect();
+        // The target is shown to the user first (highlight), then hidden.
+        assert!(cdp.log.iter().any(|(m, _)| m == "Overlay.highlightNode"));
+        assert_eq!(
+            cdp.log.last().map(|(m, _)| m.as_str()),
+            Some("Overlay.hideHighlight")
+        );
+        let real: Vec<_> = cdp
+            .log
+            .iter()
+            .filter(|(m, _)| !m.starts_with("Overlay."))
+            .collect();
+        let methods: Vec<_> = cdp
+            .log
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .filter(|m| !m.starts_with("Overlay."))
+            .collect();
         assert_eq!(
             methods,
             [
@@ -319,8 +369,8 @@ mod tests {
                 "Input.dispatchMouseEvent"
             ]
         );
-        assert_eq!(cdp.log[5].1["type"], "mousePressed");
-        assert_eq!(cdp.log[5].1["button"], "left");
+        assert_eq!(real[5].1["type"], "mousePressed");
+        assert_eq!(real[5].1["button"], "left");
     }
 
     #[test]
@@ -379,7 +429,17 @@ mod tests {
             },
         )
         .unwrap();
-        let methods: Vec<_> = cdp.log.iter().map(|(m, _)| m.as_str()).collect();
+        let real: Vec<_> = cdp
+            .log
+            .iter()
+            .filter(|(m, _)| !m.starts_with("Overlay."))
+            .collect();
+        let methods: Vec<_> = cdp
+            .log
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .filter(|m| !m.starts_with("Overlay."))
+            .collect();
         assert_eq!(
             methods,
             [
@@ -394,8 +454,8 @@ mod tests {
                 "Input.dispatchKeyEvent"
             ]
         );
-        assert_eq!(cdp.log[6].1["text"], "hello");
-        assert_eq!(cdp.log[7].1["text"], "\r");
+        assert_eq!(real[6].1["text"], "hello");
+        assert_eq!(real[7].1["text"], "\r");
     }
 
     #[test]

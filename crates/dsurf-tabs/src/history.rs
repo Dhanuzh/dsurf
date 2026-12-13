@@ -119,6 +119,10 @@ impl History {
     }
 
     /// Update the title of a visited page.
+    pub fn get(&self, url: &str) -> Option<&Visit> {
+        self.entries.get(url)
+    }
+
     pub fn set_title(&mut self, url: &str, title: &str) {
         if let Some(e) = self.entries.get_mut(url)
             && !title.is_empty()

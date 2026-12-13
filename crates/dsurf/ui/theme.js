@@ -57,7 +57,8 @@
   }
   function gradientFor(colors, opacity, glass) {
     // Glass: the tint is see-through so the desktop shows behind it.
-    const pct = glass ? Math.round(18 + clamp(opacity, 0, 1) * 50) : Math.round(8 + clamp(opacity, 0, 1) * 60);
+    // Glass: only a hint of the space colour over the dark smoke.
+    const pct = glass ? Math.round(6 + clamp(opacity, 0, 1) * 22) : Math.round(8 + clamp(opacity, 0, 1) * 60);
     const c = (x) => `color-mix(in srgb, ${x} ${pct}%, ${glass ? "transparent" : "var(--bg)"})`;
     if (colors.length <= 1) {
       // One colour: a flat tint (Arc/Ardia), the same colour as the window
@@ -111,6 +112,8 @@
       const t = parseTheme(ws);
       let mode = p.theme_mode || "system";
       if (t && (t.mode === "light" || t.mode === "dark")) mode = t.mode;
+      // Glass is dark smoked glass: light text on it, whatever the theme.
+      if (p.glass) mode = "dark";
       setAttr(root, "data-theme", mode === "system" ? null : mode);
       setAttr(root, "data-dark-style", p.dark_style || "default");
       const colors = api.colors(ws, api.isDark() ? "dark" : "light");

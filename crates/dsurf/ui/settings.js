@@ -23,6 +23,29 @@ function el(tag, cls, text) {
   return e;
 }
 function set(patch) { api("pref_set", { patch }); }
+// Camera, microphone, location, notifications… that sites were allowed or
+// blocked (asked for when the pane opens; dsurf.sitePermissions fills it).
+let SITE_PERMS = null;
+function sitePermissions() {
+  const box = el("div", "group");
+  box.id = "site-perms";
+  fillSitePerms(box);
+  api("site_permissions_get");
+  return box;
+}
+function fillSitePerms(box) {
+  box.replaceChildren();
+  if (SITE_PERMS === null) { box.append(row("Loading…", "", [])); return; }
+  if (!SITE_PERMS.length) { box.append(row("No site has been allowed or blocked anything yet", "Sites ask when they want your camera, microphone, location or notifications; your answers show up here.", [])); return; }
+  for (const p of SITE_PERMS) {
+    const s = el("select", "input");
+    for (const [v, t] of [["allow", "Allow"], ["block", "Block"], ["ask", "Ask again"]]) {
+      const o = el("option", "", t); o.value = v; if (v === p.state) o.selected = true; s.append(o);
+    }
+    s.onchange = () => api("site_permission_set", { origin: p.origin, kind: p.kind, state: s.value });
+    box.append(row(p.origin.replace(/^https?:\/\//, ""), p.kind[0].toUpperCase() + p.kind.slice(1), [s]));
+  }
+}
 // Facts the agent keeps for every run ("remember that …" in the agent
 // panel adds one): one per line here.
 function agentMemory() {
@@ -362,6 +385,7 @@ const BUILD = {
         toggle("start_page", "New tab opens the Start page", "The sky, the time and the day's figures (or a dashboard of tasks, notes and recent sites: customize it on the page). Typing hands off to the command bar. Off: a new tab opens the command bar over the current page."),
         toggle("glass", "Glass", "Windows 11: the desktop shows through the sidebar, the window frame and the command bar, blurred. Off gives a solid look."),
         toggle("gestures", "Mouse gestures", "Hold the right mouse button and draw: ← back, → forward, ↑ new tab, ↓→ close tab, ↑↓ reload, ↓← reopen closed tab."),
+        toggle("sidebar_narrow", "Icons-only sidebar", "A narrow strip with just the tab icons and buttons; hover a tab to see what it is."),
         range("glass_strength", "Glass strength", "Low keeps a strong tint for easy reading; high is clearer glass.", 0, 100, 5, "%"),
         toggle("bookmarks_bar", "Show the bookmarks bar", "A thin strip above the page that opens on hover: your bookmarks and the window buttons (Ctrl+Shift+B)."),
       ),
@@ -692,6 +716,8 @@ const BUILD = {
         [["off", "Off"], ["standard", "Standard"], ["aggressive", "Aggressive"]])),
       h2("Site settings"),
       sites,
+      h2("Site permissions"),
+      sitePermissions(),
       h2("History"),
       group(clear, toggle("clear_history_on_exit", "Clear history when dsurf closes", "")),
     ];
@@ -850,6 +876,25 @@ const BUILD = {
     const dl = el("datalist");
     dl.id = "agent-models";
     for (const m of AGENT_MODELS) { const o = el("option"); o.value = m; dl.append(o); }
+    // Claude: a plain menu of the current models (prices per million tokens).
+    let claudePick = null;
+    if (prov.id === "anthropic") {
+      claudePick = el("select", "input");
+      claudePick.setAttribute("aria-label", "Claude model");
+      const known = (a.claude_models || []).map(([id]) => id);
+      for (const [id, label] of a.claude_models || []) { const o = el("option", "", label); o.value = id; if (id === a.model) o.selected = true; claudePick.append(o); }
+      const other = el("option", "", "Other model…"); other.value = ""; if (!known.includes(a.model)) other.selected = true; claudePick.append(other);
+      model.style.display = known.includes(a.model) ? "none" : "";
+      claudePick.onchange = () => { if (claudePick.value) apiRefresh("agent_model", { text: claudePick.value }); else { model.style.display = ""; model.focus(); } };
+      for (const [id] of a.claude_models || []) { const o = el("option"); o.value = id; dl.append(o); }
+    }
+    const fast = el("input"); fast.type = "checkbox"; fast.checked = !!a.fast;
+    fast.setAttribute("aria-label", "Fast mode");
+    fast.onchange = () => apiRefresh("agent_fast", { text: fast.checked ? "on" : "" });
+    const budget = el("input", "input");
+    budget.value = a.budget || ""; budget.placeholder = "No limit"; budget.style.width = "100px";
+    budget.setAttribute("aria-label", "Budget per run in dollars");
+    budget.onchange = () => apiRefresh("agent_budget", { text: budget.value.trim() });
     const load = button("Load models", () => { AGENT_NOTE.textContent = "Asking the provider…"; api("agent_models_fetch"); });
     const url = el("input", "input");
     url.value = a.base_url || "";
@@ -877,7 +922,9 @@ const BUILD = {
         builtIn ? row("Provider", prov.local ? "Runs on this computer: page content stays here." : "Page content you ask about is sent to this provider.", provSel) : null,
         builtIn && (prov.needs_key || prov.id === "custom") ? row(`${prov.name.replace(/ \(.*\)$/, "")} API key`, a.has_key ? "Saved in the system keychain." : prov.needs_key ? "Not set." : "Only if your server needs one.", [key, save]) : null,
         builtIn && prov.id !== "anthropic" ? row("Endpoint", prov.local ? "Start the server first (Ollama: “ollama serve”; LM Studio: Developer › Start server)." : "OpenAI-compatible base URL.", url) : null,
-        builtIn ? row("Model", "Used for Ask and Agent.", [model, dl, load]) : row("Model", "Chosen inside dcode-ai.", el("span", "chip", "dcode-ai")),
+        builtIn ? row("Model", "Used for Ask and Agent. Opus 5.5 is the best default; a cheaper one helps with simple tasks.", claudePick ? [claudePick, model, dl] : [model, dl, load]) : row("Model", "Chosen inside dcode-ai.", el("span", "chip", "dcode-ai")),
+        builtIn && prov.id === "anthropic" && /^claude-opus-5-5/.test(a.model) ? row("Fast mode", "Answers up to 2.5x faster; costs twice as much.", fast) : null,
+        builtIn ? row("Budget per run", "Stop a task once it has cost this much, in US dollars (Claude models).", budget) : null,
         builtIn ? row("Check", null, [test, AGENT_NOTE]) : null,
         a.backend === "dcode" ? row("dcode-ai command", "Set \"dcode_command\" in agent.json to change it.", el("span", "chip", a.dcode_command || "dcode-ai acp")) : null,
       ),
@@ -1092,6 +1139,11 @@ $("close").onclick = () => dsurfClosePage(api);
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) $("modal").hidden = true; });
 
 window.dsurf = {
+  sitePermissions(list) {
+    SITE_PERMS = Array.isArray(list) ? list : [];
+    const box = document.getElementById("site-perms");
+    if (box) fillSitePerms(box);
+  },
   update(state) {
     const first = !S;
     S = state;

@@ -2418,6 +2418,28 @@ impl WebEngine {
         self.shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
     }
 
+    /// Ask for the permissions sites have in `tab`'s profile: answered with
+    /// a `SitePermissions` event.
+    pub fn site_permissions(&self, tab: TabId) {
+        #[cfg(windows)]
+        if let Some(v) = self.tab_view(tab) {
+            win::site_permissions(&v, self.shared.clone(), tab);
+        }
+        #[cfg(not(windows))]
+        let _ = tab;
+    }
+
+    /// Allow, block or ask again ("ask") for `origin`'s `kind` permission
+    /// in `tab`'s profile; a `SitePermissions` event follows.
+    pub fn set_site_permission(&self, tab: TabId, origin: &str, kind: &str, state: &str) {
+        #[cfg(windows)]
+        if let Some(v) = self.tab_view(tab) {
+            win::set_site_permission(&v, self.shared.clone(), tab, origin, kind, state);
+        }
+        #[cfg(not(windows))]
+        let _ = (tab, origin, kind, state);
+    }
+
     /// Answer a `DownloadCheck`: keep (save) the program file or drop it.
     pub fn answer_download_check(&self, id: u64, keep: bool) {
         #[cfg(windows)]
@@ -3191,6 +3213,7 @@ impl Engine for WebEngine {
                 }
                 #[cfg(windows)]
                 if let Some(v) = &view {
+                    win::set_memory_low(v, true);
                     let state = if target == Lifecycle::Frozen {
                         "frozen"
                     } else {
@@ -3207,6 +3230,10 @@ impl Engine for WebEngine {
                 }
             }
             Lifecycle::Active => {
+                #[cfg(windows)]
+                if let Some(v) = &view {
+                    win::set_memory_low(v, false);
+                }
                 #[cfg(windows)]
                 if current == Lifecycle::Frozen
                     && let Some(v) = &view
