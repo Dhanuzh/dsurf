@@ -2643,9 +2643,15 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     {
         cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
         with_engine(|e| e.navigate(a, "https://b.test/g1")).expect("g1");
-        pump_until("g1", 10, || url_of(a) == "https://b.test/g1");
+        // Each page fully loaded before the next: a page left while still
+        // loading is replaced in history, and back would skip it.
+        pump_until("g1", 15, || {
+            url_of(a) == "https://b.test/g1" && eval_str(a, "document.readyState") == "complete"
+        });
         with_engine(|e| e.navigate(a, "https://b.test/g2")).expect("g2");
-        pump_until("g2", 10, || url_of(a) == "https://b.test/g2");
+        pump_until("g2", 15, || {
+            url_of(a) == "https://b.test/g2" && eval_str(a, "document.readyState") == "complete"
+        });
         pump_for_ms(500);
         let mouse = |kind: &str, x: i32, buttons: i32| {
             let _ = with_engine(|e| {
@@ -2681,9 +2687,10 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
             a,
             "(window.__glog=[],['mousedown','mousemove','mouseup','contextmenu'].forEach(t=>addEventListener(t,e=>{if(window.__glog.length<40)window.__glog.push(t[5]+e.button+':'+e.buttons+'@'+e.screenX)},true)),'ok')",
         );
+        let gestures = browser::gesture_count();
         gesture();
         // A slow machine can lose the first try (script not ready yet):
-        // draw it again while still on g2.
+        // draw it again only when no gesture arrived at all.
         let start = std::time::Instant::now();
         let mut last = start;
         while url_of(a) != "https://b.test/g1" {
@@ -2693,11 +2700,12 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
                     "JSON.stringify({script:!!window.__dsurfGest,active:!!(navigator.userActivation&&navigator.userActivation.hasBeenActive),focus:document.hasFocus(),log:window.__glog})",
                 );
                 panic!(
-                    "timeout: gesture ← goes back (at {}; page saw {seen})",
-                    url_of(a)
+                    "timeout: gesture ← goes back (at {}; {} gestures; page saw {seen})",
+                    url_of(a),
+                    browser::gesture_count() - gestures
                 );
             }
-            if last.elapsed().as_secs() >= 6 && url_of(a) == "https://b.test/g2" {
+            if last.elapsed().as_secs() >= 6 && browser::gesture_count() == gestures {
                 last = std::time::Instant::now();
                 gesture();
             }
@@ -2707,6 +2715,12 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         assert!(
             browser::open_menu().is_none(),
             "no right-click menu after a gesture"
+        );
+        pump_for_ms(700);
+        assert_eq!(
+            (browser::gesture_count() - gestures, url_of(a).as_str()),
+            (1, "https://b.test/g1"),
+            "one gesture, one page back"
         );
         eprintln!("dsurf selftest: mouse gesture went back");
     }

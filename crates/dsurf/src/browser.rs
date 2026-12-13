@@ -313,6 +313,9 @@ pub struct Browser {
     device_mode: HashMap<TabId, usize>,
     /// Ctrl+Shift+] picture-in-picture calls: call → window.
     pip_toggle_calls: HashMap<dsurf_engine::CallId, WindowId>,
+    /// When each tab last acted on a mouse gesture: one drawn gesture can
+    /// arrive twice (the page's message window), and must act once.
+    last_gesture: HashMap<TabId, std::time::Instant>,
     /// Page-text captures for full-text history: call → (profile, url).
     text_calls: HashMap<dsurf_engine::CallId, (String, String)>,
     /// The last site-permission list (Settings; the selftest reads it).
@@ -1342,6 +1345,15 @@ pub fn agent_running(window: WindowId) -> bool {
     })
 }
 
+thread_local! {
+    static GESTURES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Mouse gestures acted on so far (selftest).
+pub fn gesture_count() -> u32 {
+    GESTURES.with(std::cell::Cell::get)
+}
+
 pub fn awaiting_question(window: WindowId) -> bool {
     BROWSER.with(|b| {
         b.borrow()
@@ -1542,6 +1554,7 @@ impl Browser {
             split_picker: HashMap::new(),
             device_mode: HashMap::new(),
             pip_toggle_calls: HashMap::new(),
+            last_gesture: HashMap::new(),
             text_calls: HashMap::new(),
             site_perms_last: String::new(),
             compare_calls: HashMap::new(),
@@ -2108,6 +2121,16 @@ impl Browser {
             "DL" => "reopen_closed_tab",
             _ => return,
         };
+        let now = std::time::Instant::now();
+        if self
+            .last_gesture
+            .get(&tab)
+            .is_some_and(|t| now.duration_since(*t) < std::time::Duration::from_millis(600))
+        {
+            return;
+        }
+        self.last_gesture.insert(tab, now);
+        GESTURES.with(|g| g.set(g.get() + 1));
         self.run(engine, window, cmd, &json!({"cmd": cmd, "tab": tab.0}));
     }
 
