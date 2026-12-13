@@ -350,7 +350,7 @@ $("composer").addEventListener("submit", (e) => {
   e.preventDefault();
   const t = $("goal").value.trim();
   if (!t) return;
-  api("work_start", { text: t });
+  api("work_start", { text: t, skill: $("skill").value });
   $("goal").value = "";
   autosize();
 });
@@ -372,10 +372,53 @@ function toast(t) {
   toastTimer = setTimeout(() => { $("toast").hidden = true; }, 2000);
 }
 
+// ------------------------------------------------------------ skills
+let skillsDraft = [];
+function renderSkillPick() {
+  const sel = $("skill");
+  const keep = sel.value;
+  sel.replaceChildren();
+  const opt = (v, t) => { const o = el("option", "", t); o.value = v; return o; };
+  sel.append(opt("", "No method"));
+  for (const s of (D && D.skills) || []) sel.append(opt(s.name, s.name));
+  sel.append(opt("__edit", "Edit skills…"));
+  sel.value = [...sel.options].some((o) => o.value === keep) && keep !== "__edit" ? keep : "";
+}
+function renderSkillRows() {
+  $("sk-list").replaceChildren(...skillsDraft.map((s, i) => {
+    const row = el("div", "sk-row");
+    const top = el("div", "top");
+    const name = el("input"); name.value = s.name; name.placeholder = "Name, e.g. Compare options"; name.maxLength = 60;
+    name.oninput = () => { s.name = name.value; };
+    const del = el("button", "btn small", "Remove"); del.type = "button";
+    del.onclick = () => { skillsDraft.splice(i, 1); renderSkillRows(); };
+    top.append(name, del);
+    const text = el("textarea"); text.value = s.text; text.maxLength = 2000;
+    text.placeholder = "The method: what to check, and what the result should look like.";
+    text.oninput = () => { s.text = text.value; };
+    row.append(top, text);
+    return row;
+  }));
+}
+$("skill").onchange = () => {
+  if ($("skill").value !== "__edit") return;
+  $("skill").value = "";
+  skillsDraft = ((D && D.skills) || []).map((s) => ({ ...s }));
+  renderSkillRows();
+  $("skills-dlg").hidden = false;
+};
+$("sk-add").onclick = () => { skillsDraft.push({ name: "", text: "" }); renderSkillRows(); const n = $("sk-list").querySelectorAll("input"); if (n.length) n[n.length - 1].focus(); };
+$("sk-cancel").onclick = () => { $("skills-dlg").hidden = true; };
+$("sk-save").onclick = () => {
+  api("work_skills_save", { skills: skillsDraft.filter((s) => s.name.trim() && s.text.trim()) });
+  $("skills-dlg").hidden = true;
+};
+
 window.dsurf = {
   update(state) { dsurfTheme.apply(state); },
   works(data) {
     D = data;
+    renderSkillPick();
     renderRail();
     renderWork();
     const note = $("note");

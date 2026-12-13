@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.0.8 (2026-12-13)
+
+### New
+- **Search suggestions as you type** on the Start page and in the address bar (Ctrl+L), from your search engine (Google, Bing, DuckDuckGo, Brave, Ecosia), like other browsers. Off in Settings › Search; never in private windows.
+- **Glass strength** slider in Settings › Layout, and glass on dsurf's own pages (Settings, Library, Notes…) and sidebar menus.
+- **Glass right-click menu.** With glass on, a page's right-click menu is glass too, with all of Chromium's own items (Back, Refresh, Save image, Copy, Inspect…) and dsurf's. Arrow keys, Enter and Esc work; submenus open in place.
+- **Move a tab to its own window**: drag it out of the sidebar and drop it outside dsurf, or right-click › Move to new window.
+- **Drop things on the sidebar**: a link dragged from a page opens as a tab (in a folder if you drop it on one) with a "Bookmark it" button; an image is saved to Downloads; files from File Explorer open as tabs.
+- **Paste copied files** (Ctrl+K): files copied in File Explorer go into the page, e.g. as attachments in mail and chat, or into an upload box.
+- **Picture in picture** with Ctrl+Shift+] (or Ctrl+K): the page's video pops out into a small window that stays on top of other apps; again to bring it back. A playing video still pops out by itself when you switch tabs.
+- **Mouse gestures**: hold the right mouse button and draw: ← back, → forward, ↑ new tab, ↓→ close tab, ↑↓ reload, ↓← reopen closed tab. A plain right-click still opens the menu. Off in Settings › Layout.
+- **Work skills**: pick a method next to Start (Compare options, Find the best price, Research a topic, Plan a trip, or your own via "Edit skills…"); it shapes the plan and the write-up.
+- **The agent remembers**: tell it "remember that …" and every later answer and Work keeps it in mind. See and edit the list in Settings › AI Agent.
+- **Shared folders** through your cloud drive: Ctrl+K › New shared folder makes a folder of links in OneDrive (or Google Drive, Dropbox) › dsurf shared; share that file with your team in the drive. Ctrl+K › Add a shared folder adds one shared with you. Drop links on it to add them; everyone sees changes within half a minute.
+- **Cast the screen** (Ctrl+K): opens Windows' wireless display picker. Sharing a screen, window or tab in Meet, Teams or Zoom on the web uses the usual picker. (Casting a single tab to Chromecast is not possible in WebView2.)
+- **Sort tabs** by name, by site, by last use or in the order opened (right-click a space, or Ctrl+K).
+- **Ctrl+Tab card switcher**: hold Ctrl and press Tab to step through cards of your tabs, most recent first; let go of Ctrl to switch. A quick Ctrl+Tab still flips between the last two tabs.
+- **Split view asks which tab**: Ctrl+Shift+S puts a "Pick a tab" page on the other side, listing your tabs; click one, or type an address or search. Even with one tab open.
+- **Swap split sides**: drag a split tab above its partner in the sidebar, right-click › Swap split sides, or Ctrl+K.
+- **Your own Start page tiles**: "+" pins any site with your name for it; right-click a tile to rename or remove it. The address bar shows loading as a soft fill across the pill.
+- **Device-size preview for developers**: Ctrl+Shift+M shows the page as a phone, a tablet or a laptop (with touch and a mobile browser name for phone and tablet), and back.
+- **Richer first-run tour**: a "Make it yours" step (glass, mouse gestures, a calendar link) and the new shortcuts.
+- **Glass command bar.** On Windows 11 the Ctrl+K / Ctrl+L bar is glass too: the page and desktop blur through it. The bookmarks strip at the top is see-through like the frame around it.
+
+### Testing
+- `tools/perf.ps1` measures startup time and memory per tab and adds a row to `docs/perf.md` (run before each release); `--perf-report=<file>` makes dsurf write its startup times.
+- `tools/ui-shots.ps1` takes screenshots of the main screens of a debug build without touching the keyboard or mouse, for comparing releases.
+- The selftest checks H.264/AAC playback and passkeys (WebAuthn), and names any step slower than 1.5 s.
+
+### Fixed
+- **Shortcuts that sometimes did nothing.** When no page or panel had the keyboard (right after a pop-up, a closed tab or a click on the window edge), keys went to the bare window and were lost. They now run the shortcut and the page gets the keyboard back. Ctrl/Shift/Alt pressed quickly are no longer missed either.
+- **Drag and drop files from Explorer.** Dropping files on a page works again (attachments in Gmail and Outlook, uploads, or the file opens in the tab). Files dropped on the sidebar open in new tabs.
+- **Glass sidebar is see-through now.** In 0.0.7 the sidebar stayed solid (only a colour tint showed): the page under it painted an opaque background. Now the windows and desktop behind dsurf show through, blurred (Acrylic on Windows 11 22H2 and later, Mica on earlier Windows 11). Like other Windows apps, the glass turns solid while dsurf is not the active window.
+
 ## 0.0.7 (2026-12-10)
 
 ### New

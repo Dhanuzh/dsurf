@@ -9,7 +9,8 @@ html, body {
   background: var(--space-gradient); transition: background var(--d4) var(--ease); }
 #side > .grain { z-index: -1; }
 /* Glass: the window behind shows Mica through a see-through sidebar. */
-html[data-glass] body { background: color-mix(in srgb, var(--bg) 38%, transparent); }
+html[data-glass] { background: transparent; }
+html[data-glass] body { background: color-mix(in srgb, var(--bg) var(--glass-tint, 42%), transparent); }
 html[data-glass] #side { background: var(--space-gradient, transparent); }
 /* While the window glides the sidebar open or shut, its content keeps its
    width and is uncovered/covered instead of squeezing and re-wrapping. */
@@ -84,16 +85,18 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 #shields.off #shields-count { display: none; }
 #bookmark.on { color: var(--warn); }
 #bookmark.on svg { animation: bump var(--d3) var(--spring); }
-/* page loading: a thin shimmer along the bottom edge of the address pill.
-   Shown only after a short delay so fast loads do not flash. */
+/* Page loading: the address pill fills from the left. Shown only after a
+   short delay so fast loads do not flash. */
 /* A progress line that runs quickly at first, slows as it waits, and
    finishes with a short sweep to the end before fading (app.js). */
-#load-bar { position: absolute; left: 14px; right: 14px; bottom: 0; height: 2px; border-radius: 2px; overflow: hidden; pointer-events: none;
+#load-bar { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: 0;
   opacity: 0; transition: opacity 320ms var(--ease) 120ms; }
 #load-bar.on { opacity: 1; transition: opacity 200ms var(--ease) 180ms; }
-#load-bar i { display: block; height: 100%; width: 100%; border-radius: 2px; transform-origin: left center; transform: scaleX(0);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 40%, transparent), var(--accent) 60%, var(--accent-2));
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
+/* The pill fills with a soft tint as the page loads, edged by a bright line. */
+#load-bar i { display: block; height: 100%; width: 100%; transform-origin: left center; transform: scaleX(0);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 4%, transparent), color-mix(in srgb, var(--accent) 16%, transparent));
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 85%, transparent); }
+#address-row > :not(#load-bar) { position: relative; z-index: 1; }
 #load-bar.on i { animation: loadgrow 9s cubic-bezier(.08, .82, .17, 1) forwards; }
 #load-bar.done i { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); transform: scaleX(1); }
 @keyframes loadgrow { from { transform: scaleX(0); } 12% { transform: scaleX(.35); } to { transform: scaleX(.9); } }
@@ -260,6 +263,8 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 /* ------------------------------------------------------- quick access */
 /* Agents, Tasks, Notes, Library: labelled, one tap away (Arc keeps its
    Library here too). */
+/* Something from outside is dragged over the sidebar. */
+body.drop-in #side { box-shadow: inset 0 0 0 2px var(--accent); }
 #cal-card { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 4px; padding: 6px; border-radius: 12px; background: var(--panel, rgba(255,255,255,.04)); box-shadow: var(--row-rim); }
 #cal-card[hidden] { display: none; }
 #cal-card .cal-head { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; padding: 2px 4px 4px; cursor: pointer; text-align: left; border-radius: 8px; }
@@ -307,6 +312,8 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 #menu { position: fixed; z-index: 50; min-width: 200px; max-width: 280px; max-height: calc(100% - 16px); overflow-y: auto; background: var(--pop);
   backdrop-filter: blur(24px) saturate(1.4); border-radius: 12px; padding: 5px; box-shadow: var(--shadow-lg);
   animation: pop-in var(--d2) var(--ease) both; transform-origin: top left; }
+/* Glass: menus and pop-ups in the sidebar blur what is under them. */
+html[data-glass] #menu, html[data-glass] .card.pop { background: color-mix(in srgb, var(--pop) var(--glass-pop, 62%), transparent); backdrop-filter: blur(22px) saturate(1.5); }
 #menu .mi { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 0 9px; height: 30px; border-radius: 7px; color: var(--text); }
 #menu .mi .ic { color: var(--icon); width: 15px; height: 15px; }
 #menu .mi .glyph { width: 15px; font-size: 12px; }

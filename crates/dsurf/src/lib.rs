@@ -22,6 +22,7 @@ mod default_browser;
 mod launcher;
 mod prefs;
 mod share;
+mod skills;
 mod vault;
 
 use dsurf_engine::{Engine, ProfileSpec, TabOptions};
@@ -152,10 +153,57 @@ fn url_args(args: &[String]) -> Vec<String> {
 }
 
 /// Run dsurf. Returns the process exit code.
+/// `--perf-report=<file>`: when the sidebar and the first page were ready
+/// (tools/perf.ps1 reads it).
+pub(crate) mod perf {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    static START: OnceLock<Instant> = OnceLock::new();
+    static FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+    static SIDEBAR: OnceLock<u128> = OnceLock::new();
+    static PAGE: OnceLock<u128> = OnceLock::new();
+
+    pub fn start(file: &str) {
+        START.get_or_init(Instant::now);
+        if !file.is_empty() {
+            let _ = FILE.set(file.into());
+        }
+    }
+
+    fn write() {
+        let (Some(f), Some(s), Some(p)) = (FILE.get(), SIDEBAR.get(), PAGE.get()) else {
+            return;
+        };
+        let _ = std::fs::write(
+            f,
+            serde_json::json!({"sidebar_ms": s, "first_page_ms": p, "version": env!("CARGO_PKG_VERSION")})
+                .to_string(),
+        );
+    }
+
+    fn since() -> u128 {
+        START.get().map_or(0, |s| s.elapsed().as_millis())
+    }
+
+    pub fn sidebar_ready() {
+        if SIDEBAR.set(since()).is_ok() {
+            write();
+        }
+    }
+
+    pub fn page_loaded() {
+        if PAGE.set(since()).is_ok() {
+            write();
+        }
+    }
+}
+
 pub fn run() -> i32 {
     let args = Args::parse(std::env::args().skip(1));
     let has = |name: &str| args.has(name);
     let value = |name: &str| args.value(name);
+    perf::start(&value("perf-report"));
     // Test double for dcode-ai's ACP server (selftest only).
     if has("acp-fake") {
         return acp::fake_agent();
@@ -614,6 +662,14 @@ fn pump_until(what: &str, secs: u64, mut cond: impl FnMut() -> bool) {
         dsurf_engine_tauri::pump();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // Slow steps are named, so a slower dsurf shows up in the selftest.
+    let took = start.elapsed();
+    if took.as_millis() > 1500 {
+        eprintln!(
+            "dsurf selftest: slow: {what} took {:.1} s",
+            took.as_secs_f64()
+        );
+    }
 }
 
 fn unsafe_set_env(key: &str, value: &std::path::Path) {
@@ -876,7 +932,21 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         Some("toggle_split")
     );
     cmd(serde_json::json!({"cmd": "toggle_split"}));
+    // The other side asks for a tab: pick one.
+    let other = model()
+        .workspace()
+        .tabs
+        .iter()
+        .copied()
+        .find(|t| !model().split.contains(t))
+        .expect("a tab to pick");
+    cmd(serde_json::json!({"cmd": "pick_tab", "tab": other.0}));
     pump_until("toggle split", 10, || model().split.len() == 2);
+    let before = model().split.clone();
+    cmd(serde_json::json!({"cmd": "swap_split"}));
+    pump_until("split sides swapped", 5, || {
+        model().split == vec![before[1], before[0]]
+    });
 
     // 8. Agent end to end (scripted model, real browser plumbing): types via
     //    trusted input, then an injected-style navigation to another site
@@ -1170,7 +1240,27 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     });
     //     Work: the goal runs as a helper task and its finding lands on
     //     the canvas as the answer (offline: no planning/write-up model).
-    cmd(serde_json::json!({"cmd": "work_start", "text": "find the answer"}));
+    //     Skills and memory: "remember that …" to the agent is kept, and a
+    //     Work started with a skill carries its method and the memory.
+    cmd(
+        serde_json::json!({"cmd": "agent_run", "text": "Remember that I like tea.", "tab": browser::active_tab(window).expect("tab").0}),
+    );
+    pump_until("fact remembered", 5, || {
+        skills::memory().iter().any(|f| f == "I like tea")
+    });
+    cmd(
+        serde_json::json!({"cmd": "work_start", "text": "find the answer", "skill": "Compare options"}),
+    );
+    pump_until("Work with a skill starts", 10, || {
+        browser::work_latest_context().is_some_and(|c| !c.is_empty())
+    });
+    let ctx = browser::work_latest_context().unwrap_or_default();
+    assert!(
+        ctx.contains("Compare them in a table") && ctx.contains("I like tea"),
+        "Work context: {ctx}"
+    );
+    cmd(serde_json::json!({"cmd": "memory_set", "facts": []}));
+    pump_until("memory cleared", 5, || skills::memory().is_empty());
     pump_until("work done", 25, || {
         browser::work_latest().is_some_and(|(s, _)| s == "done")
     });
@@ -1523,6 +1613,28 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         });
         eprintln!("dsurf selftest: program download asked, then kept");
     }
+    //  h1b. A link dropped on the sidebar opens as a tab and can be
+    //  bookmarked; an image dropped there is saved to Downloads.
+    {
+        cmd(
+            serde_json::json!({"cmd": "drop_link", "url": "https://b.test/dropped", "title": "Dropped"}),
+        );
+        pump_until("dropped link opens", 10, || {
+            browser::window_tabs(window)
+                .iter()
+                .any(|t| url_of(*t) == "https://b.test/dropped")
+        });
+        cmd(
+            serde_json::json!({"cmd": "bookmark_url", "url": "https://b.test/dropped", "title": "Dropped"}),
+        );
+        pump_until("dropped link bookmarked", 5, || {
+            browser::bookmark_urls("")
+                .iter()
+                .any(|u| u == "https://b.test/dropped")
+        });
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        eprintln!("dsurf selftest: link dropped on the sidebar opened and bookmarked");
+    }
     //  h2. A PDF opens in the tab's viewer (it is not downloaded).
     with_engine(|e| e.navigate(a, "https://c.test/doc.pdf")).expect("pdf nav");
     pump_until("pdf url", 10, || url_of(a) == "https://c.test/doc.pdf");
@@ -1631,6 +1743,80 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         model().workspace().folders.iter().any(|f| f.feed.is_some()),
         "live folder in model"
     );
+    //  f2. Shared folder: a .dsurf.json file (in a cloud drive, here a temp
+    //  folder) becomes a sidebar folder; a link dropped on it is written to
+    //  the file for everyone.
+    {
+        let dir = std::env::temp_dir().join(format!("dsurf-shared-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("Team.dsurf.json");
+        std::fs::write(
+            &file,
+            r#"{"name": "Team", "links": [{"title": "Spec", "url": "https://d.test/spec"}]}"#,
+        )
+        .expect("shared file");
+        cmd(serde_json::json!({"cmd": "shared_folder_join", "text": dir.display().to_string()}));
+        pump_until("shared folder links", 10, || {
+            browser::live_item_urls()
+                .iter()
+                .any(|u| u == "https://d.test/spec")
+        });
+        let id = model()
+            .workspace()
+            .folders
+            .iter()
+            .find(|f| {
+                f.feed
+                    .as_deref()
+                    .is_some_and(|x| x.ends_with("Team.dsurf.json"))
+            })
+            .map(|f| f.id)
+            .expect("shared folder");
+        cmd(
+            serde_json::json!({"cmd": "shared_add", "folder": id, "url": "https://d.test/new", "title": "New"}),
+        );
+        pump_until("link written to the shared file", 5, || {
+            std::fs::read_to_string(&file).is_ok_and(|t| t.contains("https://d.test/new"))
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("dsurf selftest: shared folder read and written");
+    }
+    //  f3. Sort tabs by site: a.test comes before d.test.
+    {
+        for u in ["https://d.test/sort", "https://a.test/sort"] {
+            cmd(serde_json::json!({"cmd": "new_tab", "text": u}));
+            pump_until("sort tab", 10, || {
+                model().workspace().tabs.iter().any(|t| url_of(*t) == u)
+            });
+        }
+        cmd(serde_json::json!({"cmd": "sort_tabs", "by": "site"}));
+        let pos = |u: &str| {
+            model()
+                .workspace()
+                .tabs
+                .iter()
+                .position(|t| url_of(*t) == u)
+        };
+        pump_until("tabs sorted by site", 5, || {
+            pos("https://a.test/sort") < pos("https://d.test/sort")
+        });
+        eprintln!("dsurf selftest: tabs sorted by site");
+    }
+    //  f4. Ctrl+Tab switcher: the card picked becomes the active tab.
+    #[cfg(debug_assertions)]
+    {
+        let target = model()
+            .recent_order()
+            .get(1)
+            .copied()
+            .expect("a second tab");
+        cmd(serde_json::json!({"cmd": "debug_switcher"}));
+        cmd(serde_json::json!({"cmd": "switch_commit", "index": 1}));
+        pump_until("switcher picks the card", 5, || {
+            model().active() == Some(target) && !with_engine(|e| e.float_visible(window))
+        });
+        eprintln!("dsurf selftest: Ctrl+Tab switcher picks a card");
+    }
     //  g. Tab mute.
     cmd(serde_json::json!({"cmd": "media_mute", "tab": a.0}));
     pump_until("muted", 10, || with_engine(|e| e.is_audio_muted(a)));
@@ -2121,6 +2307,185 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         });
         eprintln!("dsurf selftest: developer tools opened");
     }
+    //  k2d. A shortcut that lands on the bare window frame (no view has
+    //  the focus) still works: F5 posted to the frame reloads the page.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN};
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        let _ = eval_str(a, "window.__dsurfMark = 'x'; 'x'");
+        pump_until("page marked", 5, || {
+            eval_str(a, "String(window.__dsurfMark)") == "x"
+        });
+        let hwnd = with_engine(|e| e.native_window_handle(window)).expect("frame");
+        // SAFETY: a plain message to dsurf's own test window.
+        unsafe {
+            PostMessageW(hwnd as _, WM_KEYDOWN, 0x74, 0);
+        }
+        pump_until("F5 on the frame reloads the page", 10, || {
+            eval_str(a, "String(window.__dsurfMark)") == "undefined"
+        });
+        eprintln!("dsurf selftest: shortcut on the window frame works");
+    }
+    //  k2e. With glass, dsurf draws the page's right-click menu (glass) and
+    //  Chromium's own items still work: "Reload" reloads.
+    #[cfg(windows)]
+    if dsurf_engine_tauri::glass_supported() {
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        let _ = eval_str(a, "window.__dsurfMark = 'y'; 'y'");
+        pump_until("page marked", 5, || {
+            eval_str(a, "String(window.__dsurfMark)") == "y"
+        });
+        with_engine(|e| e.set_glass(true));
+        cmd(serde_json::json!({"cmd": "debug_right_click"}));
+        pump_until("glass right-click menu opens", 10, || {
+            browser::open_menu().is_some()
+        });
+        let (id, items) = browser::open_menu().expect("menu");
+        let list: Vec<serde_json::Value> = serde_json::from_str(&items).expect("items");
+        let reload = list
+            .iter()
+            .find(|i| {
+                i["label"].as_str().is_some_and(|l| {
+                    l.eq_ignore_ascii_case("refresh") || l.eq_ignore_ascii_case("reload")
+                })
+            })
+            .unwrap_or_else(|| panic!("no Refresh in {items}"));
+        pump_for_ms(600);
+        cmd(serde_json::json!({"cmd": "menu_pick", "id": id, "item": reload["cmd"]}));
+        pump_until("menu closes", 5, || browser::open_menu().is_none());
+        pump_until("Reload from the glass menu reloads", 10, || {
+            eval_str(a, "String(window.__dsurfMark)") == "undefined"
+        });
+        with_engine(|e| e.set_glass(false));
+        eprintln!("dsurf selftest: glass right-click menu works");
+    }
+    //  k2f. "Move to new window" (or dragging a tab out of dsurf): the page
+    //  opens in a new window and the tab leaves this one.
+    {
+        let old = browser::window_ids();
+        let before = old.len();
+        cmd(serde_json::json!({"cmd": "new_tab", "text": "https://b.test/moved"}));
+        pump_until("tab to move loads", 10, || {
+            browser::active_tab(window).is_some_and(|t| url_of(t) == "https://b.test/moved")
+        });
+        let t = browser::active_tab(window).expect("tab to move");
+        cmd(serde_json::json!({"cmd": "tab_new_window", "tab": t.0}));
+        pump_until("page in a new window", 10, || {
+            browser::window_ids().len() == before + 1
+        });
+        let w2 = *browser::window_ids()
+            .iter()
+            .find(|w| !old.contains(w))
+            .expect("new window");
+        pump_until("moved page loads there", 15, || {
+            browser::window_tabs(w2)
+                .iter()
+                .any(|x| url_of(*x) == "https://b.test/moved")
+        });
+        assert!(
+            !browser::window_tabs(window).contains(&t),
+            "tab left the first window"
+        );
+        let _ = with_engine(|e| e.close_window(w2));
+        pump_until("new window closed", 10, || {
+            browser::window_ids().len() == before
+        });
+        eprintln!("dsurf selftest: tab moved to a new window");
+    }
+    //  k2g. Ctrl+K › Paste copied files: a focused upload box gets them.
+    #[cfg(windows)]
+    {
+        let _ = eval_str(
+            a,
+            "document.body.insertAdjacentHTML('beforeend', '<input type=file id=__dsurfUp multiple>'); document.getElementById('__dsurfUp').focus(); 'ok'",
+        );
+        let got = eval_str(a, &browser::paste_files_test_js());
+        assert_eq!(got, "input", "the upload box took the paste");
+        pump_until("upload box has the file", 5, || {
+            eval_str(
+                a,
+                "String(document.getElementById('__dsurfUp').files[0]?.name)",
+            ) == "note.txt"
+        });
+        eprintln!("dsurf selftest: copied files pasted into an upload box");
+    }
+    //  k2h. Media and sign-in the web expects: H.264 video and AAC audio
+    //  play (Teams, Netflix…), and passkeys (WebAuthn, Windows Hello) exist.
+    {
+        let codecs = eval_str(
+            a,
+            "[document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"'), \
+              String(MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.640028\"')), \
+              document.createElement('audio').canPlayType('audio/mp4; codecs=\"mp4a.40.2\"')].join(',')",
+        );
+        assert_eq!(codecs, "probably,true,probably", "H.264 / AAC playback");
+        let passkeys = devtools_eval(
+            a,
+            serde_json::json!({
+                "expression": "typeof PublicKeyCredential === 'function' && navigator.credentials && navigator.credentials.create ? PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(h => 'webauthn hello=' + h) : 'none'",
+                "awaitPromise": true,
+                "returnByValue": true,
+            }),
+        );
+        let passkeys = passkeys["result"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            passkeys.starts_with("webauthn"),
+            "passkeys (WebAuthn): {passkeys}"
+        );
+        eprintln!("dsurf selftest: H.264/AAC play; passkeys available ({passkeys})");
+    }
+    //  k2i. Mouse gesture: right button held and drawn left goes back (no
+    //  right-click menu afterwards).
+    {
+        cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
+        with_engine(|e| e.navigate(a, "https://b.test/g1")).expect("g1");
+        pump_until("g1", 10, || url_of(a) == "https://b.test/g1");
+        with_engine(|e| e.navigate(a, "https://b.test/g2")).expect("g2");
+        pump_until("g2", 10, || url_of(a) == "https://b.test/g2");
+        pump_for_ms(500);
+        let mouse = |kind: &str, x: i32, buttons: i32| {
+            let _ = with_engine(|e| {
+                e.devtools_call(
+                    a,
+                    "Input.dispatchMouseEvent",
+                    serde_json::json!({"type": kind, "x": x, "y": 200, "button": "right", "buttons": buttons, "clickCount": 1}),
+                )
+            });
+            pump_for_ms(60);
+        };
+        mouse("mousePressed", 400, 2);
+        for x in [370, 330, 290, 250, 200] {
+            mouse("mouseMoved", x, 2);
+        }
+        mouse("mouseReleased", 200, 0);
+        pump_until("gesture ← goes back", 10, || {
+            url_of(a) == "https://b.test/g1"
+        });
+        #[cfg(windows)]
+        assert!(
+            browser::open_menu().is_none(),
+            "no right-click menu after a gesture"
+        );
+        eprintln!("dsurf selftest: mouse gesture went back");
+    }
+    //  k2j. Developer preview at phone size (Ctrl+Shift+M), then back.
+    {
+        cmd(serde_json::json!({"cmd": "device_preview", "device": "phone", "tab": a.0}));
+        pump_until("page at phone size", 10, || {
+            eval_str(a, "String(screen.width)") == "390"
+        });
+        cmd(serde_json::json!({"cmd": "device_preview", "device": "off", "tab": a.0}));
+        pump_until("page back to normal size", 10, || {
+            eval_str(a, "String(screen.width)")
+                .parse::<u32>()
+                .is_ok_and(|w| w > 390)
+        });
+        eprintln!("dsurf selftest: device-size preview");
+    }
     //  k3. Page screenshot saved as PNG into the downloads folder.
     let shots = fake_home.with_file_name("shots");
     let _ = std::fs::remove_dir_all(&shots);
@@ -2328,7 +2693,7 @@ END:VCALENDAR\r\n",
         pump_until("calendar agenda drawn", 20, || {
             let s = eval_str(
                 ct,
-                "document.getElementById('cals').textContent + '|' + document.querySelector('.cal-day.today') ?.textContent + '|' + [...document.querySelectorAll('.ev button')].map(b => b.textContent).join()",
+                "document.getElementById('cals').textContent + '|' + document.getElementById('agenda').textContent + '|' + [...document.querySelectorAll('.ev button')].map(b => b.textContent).join()",
             );
             s.starts_with("Team")
                 && s.contains("Design review")
@@ -2618,6 +2983,15 @@ END:VCALENDAR\r\n",
 
     // 12. The session keeps workspaces and split view.
     cmd(serde_json::json!({"cmd": "toggle_split"}));
+    // The other side asks for a tab: pick one.
+    let other = model()
+        .workspace()
+        .tabs
+        .iter()
+        .copied()
+        .find(|t| !model().split.contains(t))
+        .expect("a tab to pick");
+    cmd(serde_json::json!({"cmd": "pick_tab", "tab": other.0}));
     pump_until("split again", 10, || model().split.len() == 2);
     let m = model();
     let session = with_engine(|e| dsurf_tabs::session::Session::capture_models(e, &[&m]));
@@ -3164,6 +3538,26 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     schedule_governor();
     control::start();
     default_browser::start_auto_update();
+    // Debug builds: `DSURF_TEST_CMD=palette` (or JSON commands) runs dsurf
+    // commands 7 s after start (one per second), for screenshots in tests.
+    #[cfg(debug_assertions)]
+    if let Some(cmds) = std::env::var("DSURF_TEST_CMD").ok().map(|v| {
+        // JSON commands, or plain names: "palette,debug_right_click".
+        serde_json::from_str::<Vec<serde_json::Value>>(&v).unwrap_or_else(|_| {
+            v.split(',')
+                .filter(|c| !c.trim().is_empty())
+                .map(|c| serde_json::json!({"cmd": c.trim()}))
+                .collect()
+        })
+    }) {
+        for (i, c) in cmds.into_iter().enumerate() {
+            dsurf_engine_tauri::post_ui_delayed(7000 + i as u64 * 1000, move || {
+                if let Some(w) = browser::window_ids().first().copied() {
+                    browser::on_command(w, c.to_string());
+                }
+            });
+        }
+    }
     // Subscribed calendars: fetched soon after start, then every 15 minutes.
     dsurf_engine_tauri::post_ui_delayed(8_000, || {
         browser::on_op(agent_host::Op::CalendarRefresh);

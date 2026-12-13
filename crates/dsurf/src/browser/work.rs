@@ -67,6 +67,13 @@ pub(crate) struct Work {
     /// planning | running | writing | done | failed | stopped
     pub status: String,
     pub nodes: Vec<Node>,
+    /// The chosen skill's method and the agent memory, added to the goal
+    /// for planning and the write-up.
+    #[serde(default)]
+    pub context: String,
+    /// The skill it was started with ("" = none).
+    #[serde(default)]
+    pub skill: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -311,6 +318,7 @@ impl Browser {
             "work": current.and_then(|c| list.iter().find(|w| w.id == c)),
             "model": ready.ready() && !ready.uses_dcode(),
             "dcode": ready.uses_dcode(),
+            "skills": crate::skills::skills(),
         });
         engine.dock_execute(window, &format!("window.dsurf && dsurf.works({data})"));
     }
@@ -336,6 +344,27 @@ impl Browser {
             "open_work" => {
                 self.open_page_tab(engine, window, "work.html");
                 self.dirty.insert(window);
+                false
+            }
+            "memory_set" => {
+                let facts: Vec<String> = v
+                    .get("facts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str().map(str::to_owned))
+                    .collect();
+                crate::skills::set_memory(facts);
+                false
+            }
+            "work_skills_save" => {
+                let list: Vec<crate::skills::Skill> = v
+                    .get("skills")
+                    .cloned()
+                    .and_then(|x| serde_json::from_value(x).ok())
+                    .unwrap_or_default();
+                crate::skills::set_skills(list);
+                self.push_works(engine, window);
                 false
             }
             "work_ready" => {
@@ -364,6 +393,12 @@ impl Browser {
                 if goal.is_empty() {
                     return Some(false);
                 }
+                let skill = v
+                    .get("skill")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let context = crate::skills::work_context(&skill);
                 let works = self.works_of(&profile);
                 let wid = (works.next + 1).max(now_secs());
                 works.next = wid;
@@ -380,6 +415,8 @@ impl Browser {
                         text: goal.clone(),
                         ..Node::default()
                     }],
+                    context: context.clone(),
+                    skill,
                 };
                 works.list.insert(0, work);
                 works.list.truncate(MAX_WORKS);
@@ -389,7 +426,7 @@ impl Browser {
                 let settings = dsurf_llm::Settings::load(&self.agent_settings);
                 let p = profile.clone();
                 std::thread::spawn(move || {
-                    let (title, parts) = plan(&goal, &settings);
+                    let (title, parts) = plan(&format!("{goal}{context}"), &settings);
                     post(
                         window,
                         p,
@@ -736,7 +773,7 @@ impl Browser {
                 w.status = "failed".into();
             } else {
                 w.status = "writing".into();
-                let goal = w.goal.clone();
+                let goal = format!("{}{}", w.goal, w.context);
                 let p = profile.clone();
                 std::thread::spawn(move || {
                     let text = write_up(&goal, &findings, &settings);
@@ -763,6 +800,11 @@ fn enc(s: &str) -> String {
 }
 
 /// Status of the newest Work of the default profile (selftest).
+/// The newest Work's added context (skill method + memory) (selftest).
+pub(crate) fn latest_context(b: &mut Browser) -> Option<String> {
+    b.works_of("").list.first().map(|w| w.context.clone())
+}
+
 pub(crate) fn latest(b: &mut Browser) -> Option<(String, Vec<Node>)> {
     let w = b.works_of("").list.first()?;
     Some((w.status.clone(), w.nodes.clone()))

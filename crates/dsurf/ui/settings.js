@@ -23,6 +23,21 @@ function el(tag, cls, text) {
   return e;
 }
 function set(patch) { api("pref_set", { patch }); }
+// Facts the agent keeps for every run ("remember that …" in the agent
+// panel adds one): one per line here.
+function agentMemory() {
+  const box = el("div", "group");
+  const ta = el("textarea", "input");
+  ta.rows = 5;
+  ta.style.width = "100%";
+  ta.placeholder = "One fact per line, e.g. I live in Bengaluru · Show prices in INR";
+  ta.value = (D.prefs.agent_memory || []).join("\n");
+  const save = el("button", "btn small", "Save");
+  save.onclick = () => { apiRefresh("memory_set", { facts: ta.value.split("\n").map((x) => x.trim()).filter(Boolean) }); toast("Saved"); };
+  const r = row("Facts", "The agent and Work use these when they matter. Tell the agent “remember that …” to add one.", [save]);
+  box.append(ta, r);
+  return box;
+}
 // Commands handled outside the settings store: ask for fresh data after.
 function apiRefresh(cmd, args = {}) {
   api(cmd, args);
@@ -345,7 +360,9 @@ const BUILD = {
         seg("new_tab_button", "New tab button", "", [["list", "After the tabs"], ["top", "Above the tabs"], ["hidden", "Hidden"]]),
         toggle("domain_only", "Show only the domain in the address pill", "Off shows the full address."),
         toggle("start_page", "New tab opens the Start page", "The sky, the time and the day's figures (or a dashboard of tasks, notes and recent sites: customize it on the page). Typing hands off to the command bar. Off: a new tab opens the command bar over the current page."),
-        toggle("glass", "Glass sidebar", "Windows 11: the desktop shows through the sidebar and window frame, blurred. Off gives a solid sidebar."),
+        toggle("glass", "Glass", "Windows 11: the desktop shows through the sidebar, the window frame and the command bar, blurred. Off gives a solid look."),
+        toggle("gestures", "Mouse gestures", "Hold the right mouse button and draw: ← back, → forward, ↑ new tab, ↓→ close tab, ↑↓ reload, ↓← reopen closed tab."),
+        range("glass_strength", "Glass strength", "Low keeps a strong tint for easy reading; high is clearer glass.", 0, 100, 5, "%"),
         toggle("bookmarks_bar", "Show the bookmarks bar", "A thin strip above the page that opens on hover: your bookmarks and the window buttons (Ctrl+Shift+B)."),
       ),
       h2("Compact mode"),
@@ -865,6 +882,8 @@ const BUILD = {
         a.backend === "dcode" ? row("dcode-ai command", "Set \"dcode_command\" in agent.json to change it.", el("span", "chip", a.dcode_command || "dcode-ai acp")) : null,
       ),
       ...(builtIn ? [h2("Model per agent type"), el("p", "muted", "Agent Center tasks can use a different model by type, for example a cheaper one for extraction."), types] : []),
+      h2("What the agent remembers"),
+      agentMemory(),
       h2("Where agents browse"),
       group(
         select("agent_profile", "Where agents browse", "Background tasks, Work helpers and connected tools such as dcode-ai work in their own window. With a separate profile they have their own logins; with one of yours they are signed in wherever you are.", [

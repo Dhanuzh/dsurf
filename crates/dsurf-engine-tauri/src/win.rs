@@ -18,11 +18,11 @@ use webview2_com::{
     DownloadStartingEventHandler, FaviconChangedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SaveFileSecurityCheckStartingEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -77,7 +77,10 @@ pub(crate) fn runtime_version() -> Option<String> {
 }
 
 fn key_press(vk: u32) -> KeyPress {
-    let down = |k: u16| unsafe { GetKeyState(i32::from(k)) } < 0;
+    // The queued state can miss a modifier when the key arrives from the
+    // page's process a moment late; the live state covers that.
+    let down =
+        |k: u16| unsafe { GetKeyState(i32::from(k)) < 0 || GetAsyncKeyState(i32::from(k)) < 0 };
     KeyPress {
         key_code: i32::try_from(vk).unwrap_or(0),
         ctrl: down(VK_CONTROL.0),
@@ -91,6 +94,54 @@ fn key_press(vk: u32) -> KeyPress {
 pub(crate) fn frame_has_focus(hwnd: HWND) -> bool {
     let focus = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
     focus == hwnd
+}
+
+/// Keys that land on dsurf's own window frame (no view has the focus, e.g.
+/// right after a pop-up closes) still run shortcuts, and the frame hands
+/// the focus straight back to the page.
+pub(crate) fn hook_frame(hwnd: HWND, shared: Arc<Shared>, window: WindowId) {
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_KEYDOWN, WM_NCDESTROY, WM_SETFOCUS, WM_SYSKEYDOWN,
+    };
+    unsafe extern "system" fn proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        id: usize,
+        data: usize,
+    ) -> LRESULT {
+        // SAFETY: `data` is the box made below, freed on WM_NCDESTROY.
+        let (shared, window) = unsafe { &*(data as *const (Arc<Shared>, WindowId)) };
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let vk = wp.0 as u32;
+                if !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
+                    && shared.accelerator(*window, key_press(vk))
+                {
+                    return LRESULT(0);
+                }
+            }
+            WM_SETFOCUS => {
+                let (shared, window) = (shared.clone(), *window);
+                super::post_ui_delayed(30, move || {
+                    super::WebEngine { shared }.focus_content(window, true);
+                });
+            }
+            WM_NCDESTROY => unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(proc), id);
+                drop(Box::from_raw(data as *mut (Arc<Shared>, WindowId)));
+            },
+            _ => {}
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    }
+    let data = Box::into_raw(Box::new((shared, window))) as usize;
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(proc), 0xD5F1, data);
+    }
 }
 
 /// Browser shortcuts pressed in a view of `window`.
@@ -127,12 +178,52 @@ fn hook_keys(controller: &ICoreWebView2Controller, shared: Arc<Shared>, window: 
 /// CSS `app-region: drag`.
 pub(crate) fn attach_ui(view: &tauri::Webview, shared: Arc<Shared>, window: WindowId) {
     let label = view.label().to_owned();
-    if UI_HOOKED.with(|h| !h.borrow_mut().insert(label)) {
+    if UI_HOOKED.with(|h| !h.borrow_mut().insert(label.clone())) {
         return;
     }
+    let sidebar = label.ends_with("-ui");
     let _ = view.with_webview(move |pw| {
         let controller = pw.controller();
-        hook_keys(&controller, shared, window);
+        hook_keys(&controller, shared.clone(), window);
+        // Files dropped on the sidebar: the page hands them over with
+        // `chrome.webview.postMessageWithAdditionalObjects("dsurf-files",
+        // files)`, which carries each file's real path.
+        if sidebar && let Ok(core) = unsafe { controller.CoreWebView2() } {
+            let s = shared.clone();
+            let h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                if string(|p| unsafe { args.TryGetWebMessageAsString(p) }) != "dsurf-files" {
+                    return Ok(());
+                }
+                let Ok(a2) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>() else {
+                    return Ok(());
+                };
+                let Ok(objs) = (unsafe { a2.AdditionalObjects() }) else {
+                    return Ok(());
+                };
+                let mut n = 0u32;
+                unsafe { objs.Count(&mut n)? };
+                let mut paths = Vec::new();
+                for i in 0..n.min(10) {
+                    if let Ok(f) = unsafe { objs.GetValueAtIndex(i) }
+                        .and_then(|o| o.cast::<ICoreWebView2File>())
+                    {
+                        let p = string(|x| unsafe { f.Path(x) });
+                        if !p.is_empty() {
+                            paths.push(p);
+                        }
+                    }
+                }
+                if !paths.is_empty() {
+                    s.emit(EngineEvent::FilesDropped { window, paths });
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            unsafe {
+                let _ = core.add_WebMessageReceived(&h, &mut token);
+            }
+        }
         unsafe {
             if let Ok(core) = controller.CoreWebView2()
                 && let Ok(settings) = core.Settings()
@@ -552,10 +643,10 @@ pub(crate) fn attach_tab(
                         items.push((label.to_owned(), cmd, page.clone()));
                     }
                 }
-                if items.is_empty() {
-                    return Ok(());
-                }
                 let list = unsafe { args.MenuItems()? };
+                if items.is_empty() {
+                    return own_menu(&s, tab, &args, &list);
+                }
                 let mut count = 0u32;
                 unsafe { list.Count(&mut count)? };
                 unsafe {
@@ -595,7 +686,7 @@ pub(crate) fn attach_tab(
                     }
                     count += 1;
                 }
-                Ok(())
+                own_menu(&s, tab, &args, &list)
             }));
             unsafe {
                 let _ = c11.add_ContextMenuRequested(&h, &mut token);
@@ -773,7 +864,133 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-/// Cancel the running download of `url`.
+type HeldMenu = (
+    u64,
+    ICoreWebView2ContextMenuRequestedEventArgs,
+    ICoreWebView2Deferral,
+);
+
+thread_local! {
+    /// Right-click menus drawn by dsurf, waiting for a pick.
+    static MENUS: RefCell<(u64, Vec<HeldMenu>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// The menu's items as JSON (labels without `&` mnemonics).
+fn menu_json(list: &ICoreWebView2ContextMenuItemCollection) -> Vec<Value> {
+    let mut n = 0u32;
+    if unsafe { list.Count(&mut n) }.is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let Ok(item) = (unsafe { list.GetValueAtIndex(i) }) else {
+            continue;
+        };
+        let flag = |f: &dyn Fn(*mut BOOL) -> windows_core::Result<()>| {
+            let mut b = BOOL::default();
+            f(&mut b).is_ok() && b.as_bool()
+        };
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+        let mut cmd = 0i32;
+        unsafe {
+            let _ = item.Kind(&mut kind);
+            let _ = item.CommandId(&mut cmd);
+        }
+        let label = string(|p| unsafe { item.Label(p) })
+            .replace("&&", "\u{1}")
+            .replace('&', "")
+            .replace('\u{1}', "&");
+        let kind = match kind {
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR => "separator",
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU => "submenu",
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_CHECK_BOX => "check",
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_RADIO => "radio",
+            _ => "command",
+        };
+        let children = if kind == "submenu" {
+            unsafe { item.Children() }
+                .map(|c| menu_json(&c))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        out.push(json!({
+            "label": label,
+            "cmd": cmd,
+            "kind": kind,
+            "enabled": flag(&|b| unsafe { item.IsEnabled(b) }),
+            "checked": flag(&|b| unsafe { item.IsChecked(b) }),
+            "keys": string(|p| unsafe { item.ShortcutKeyDescription(p) }),
+            "children": children,
+        }));
+    }
+    out
+}
+
+/// With glass on, dsurf draws the right-click menu itself (the built-in
+/// one cannot be glass): hold the request and hand the items over.
+fn own_menu(
+    s: &Arc<Shared>,
+    tab: TabId,
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+    list: &ICoreWebView2ContextMenuItemCollection,
+) -> windows_core::Result<()> {
+    if !s.glass.load(std::sync::atomic::Ordering::Relaxed) || !supports_acrylic() {
+        return Ok(());
+    }
+    let items = menu_json(list);
+    if items.is_empty() {
+        return Ok(());
+    }
+    let deferral = unsafe { args.GetDeferral()? };
+    unsafe { args.SetHandled(true)? };
+    let id = MENUS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.0 += 1;
+        let id = m.0;
+        m.1.push((id, args.clone(), deferral));
+        id
+    });
+    let mut at = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = args.Location(&mut at);
+    }
+    s.emit(EngineEvent::ContextMenu {
+        tab,
+        id,
+        items: Value::from(items).to_string(),
+        x: at.x,
+        y: at.y,
+    });
+    Ok(())
+}
+
+/// The pick for a menu dsurf drew (`None`: closed without one).
+pub(crate) fn answer_menu(id: u64, cmd: Option<i32>) {
+    let found = MENUS.with(|m| {
+        let mut m = m.borrow_mut();
+        let i = m.1.iter().position(|(i, _, _)| *i == id)?;
+        Some(m.1.remove(i))
+    });
+    if let Some((_, args, deferral)) = found {
+        unsafe {
+            if let Some(c) = cmd {
+                let _ = args.SetSelectedCommandId(c);
+            }
+            let _ = deferral.Complete();
+        }
+    }
+}
+
+/// The mouse pointer, in screen pixels.
+pub(crate) fn cursor_pos() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
 type SaveCheck = (
     u64,
     ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
@@ -837,6 +1054,7 @@ pub(crate) fn answer_save_check(id: u64, keep: bool) {
     }
 }
 
+/// Cancel the running download of `url`.
 pub(crate) fn cancel_download(url: &str) {
     let op = DOWNLOADS.with(|d| {
         let mut d = d.borrow_mut();
@@ -1037,6 +1255,68 @@ pub(crate) fn extensions(
 
 /// Mica needs Windows 11 (build 22000 or later).
 pub(crate) fn supports_mica() -> bool {
+    windows_build() >= 22000
+}
+
+/// See-through glass behind the window: Acrylic (the windows and desktop
+/// behind, blurred) from Windows 11 22H2, Mica (the wallpaper's tint) on
+/// earlier Windows 11. `dark` picks the tint. `false` = solid again.
+pub(crate) fn set_glass(hwnd: HWND, on: bool, dark: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    };
+    let set = |attr, v: i32| unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            attr,
+            std::ptr::from_ref(&v).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
+    set(
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        if on {
+            DWMSBT_TRANSIENTWINDOW.0
+        } else {
+            DWMSBT_NONE.0
+        },
+    );
+}
+
+/// Windows 11 rounded corners for a borderless window.
+pub(crate) fn round_corners(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+    let v = DWMWCP_ROUND.0;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&v).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Draw `hwnd` as active although one of its own popups has the focus
+/// (its glass would otherwise turn solid).
+pub(crate) fn keep_active_look(hwnd: HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+    unsafe {
+        let _ = SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+    }
+}
+
+/// Whether the system Acrylic backdrop exists (Windows 11 22H2, 22621+).
+pub(crate) fn supports_acrylic() -> bool {
+    windows_build() >= 22621
+}
+
+fn windows_build() -> u32 {
     #[repr(C)]
     struct OsVersionInfo {
         size: u32,
@@ -1060,5 +1340,5 @@ pub(crate) fn supports_mica() -> bool {
     };
     // SAFETY: `info` is a valid, correctly sized OSVERSIONINFOW.
     let ok = unsafe { RtlGetVersion(&mut info) } == 0;
-    ok && info.build >= 22000
+    if ok { info.build } else { 0 }
 }

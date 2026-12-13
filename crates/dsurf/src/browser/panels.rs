@@ -722,6 +722,7 @@ impl Browser {
                 let data = json!({
                     "engines": prefs::SEARCH_ENGINES.iter().map(|(id, name, _)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
                     "search": prefs::with(|p| p.search_engine.clone()),
+                    "glass_supported": dsurf_engine_tauri::glass_supported(),
                     "shields": self.shields.is_some(),
                 });
                 engine.dock_execute(window, &format!("window.dsurf && dsurf.welcome({data})"));

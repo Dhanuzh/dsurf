@@ -37,7 +37,8 @@ const APPS = [
 ];
 const COLORS = ["#7c6cf0", "#4aa3df", "#3fb68b", "#f2a541", "#ef6f6c", "#d66bd1", "#20c997", "#868e96"];
 
-const choice = { search: "duckduckgo", essentials: new Set(), shields: "standard", color: null, ai: "later", aiSaved: false };
+const choice = { search: "duckduckgo", essentials: new Set(), shields: "standard", color: null, ai: "later", aiSaved: false,
+  glass: true, gestures: true, calendar: "" };
 let data = null;
 const imp = { sources: null, scanning: false, done: {}, running: null };
 const BROWSER_ICON = { chrome: "google-chrome-logo", chromium: "google-chrome-logo", helium: "google-chrome-logo", brave: "shield-check",
@@ -169,9 +170,34 @@ const STEPS = [
     }
     return [el("h1", "", "Your space, your colours."), el("p", "lead", "Every space can have its own colour, gradient and texture (right-click a space → Theme…)."), g, nav(["Back", back], ["Continue", next])];
   },
+  // Make it yours: glass, gestures and a calendar in the sidebar.
+  () => {
+    const g = el("div", "choices");
+    const toggle = (key, icon, name, sub) => {
+      const b = el("button", "choice");
+      b.append(cic(icon));
+      b.setAttribute("aria-pressed", String(choice[key]));
+      const t = el("span");
+      t.append(el("span", "", name), el("span", "sub", sub));
+      b.append(t);
+      b.onclick = () => { choice[key] = !choice[key]; draw(); };
+      return b;
+    };
+    if (data && data.glass_supported) g.append(toggle("glass", "drop", "Glass", "The desktop shows through the sidebar and pop-ups, blurred."));
+    g.append(toggle("gestures", "cursor-click", "Mouse gestures", "Hold the right button and draw: ← back, → forward, ↑ new tab, ↓→ close tab."));
+    const cal = el("input", "input");
+    cal.placeholder = "Calendar link (ICS), optional";
+    cal.value = choice.calendar;
+    cal.spellcheck = false;
+    cal.oninput = () => { choice.calendar = cal.value.trim(); };
+    const calRow = el("div", "cal-row");
+    calRow.append(cic("calendar-blank"), cal);
+    const hint = el("p", "lead small-lead", "Outlook: Settings › Calendar › Shared calendars › Publish, copy the ICS link. Google: calendar settings › Secret address in iCal format. Today's meetings then show in the sidebar.");
+    return [el("h1", "", "Make it yours."), el("p", "lead", "A few things you can switch now or any time in Settings."), g, calRow, hint, nav(["Back", back], ["Continue", next])];
+  },
   () => {
     const k = el("div", "keys");
-    for (const [key, what] of [["Ctrl+K", "Commands, tabs and search; Ctrl+Enter asks the agent"], ["Ctrl+L", "Address bar (Ctrl+T for a new tab)"], ["Ctrl+Shift+E", "Agent panel"], ["Alt+click", "Preview a link (Glance)"], ["Ctrl+Shift+S", "Split view"], ["Ctrl+S", "Compact mode"], ["Ctrl+D", "Bookmark a page"], ["Ctrl+,", "Settings"]]) {
+    for (const [key, what] of [["Ctrl+K", "Commands, tabs and search; Ctrl+Enter asks the agent"], ["Ctrl+L", "Address bar (Ctrl+T for a new tab)"], ["Ctrl+Shift+E", "Agent panel"], ["Alt+click", "Preview a link (Glance)"], ["Ctrl+Shift+S", "Split view"], ["Ctrl+S", "Compact mode"], ["Ctrl+D", "Bookmark a page"], ["Ctrl+Tab", "Hold Ctrl: cards of your tabs, most recent first"], ["Ctrl+Shift+]", "Picture in picture"], ["Right-drag", "Mouse gestures (← back, → forward)"], ["Ctrl+,", "Settings"]]) {
       k.append(el("kbd", "", key), el("span", "", what));
     }
     const dock = el("div", "tour-dock");
@@ -180,7 +206,8 @@ const STEPS = [
       d.append(cic(ic), el("b", "", name), el("span", "", what));
       dock.append(d);
     }
-    return [el("h1", "", "All set."), el("p", "lead", "Agents, Tasks, Notes and the Library sit at the bottom of the sidebar:"), dock, el("p", "lead small-lead", "A few shortcuts worth knowing:"), k, nav(["Back", back], ["Start browsing", () => finish(false)])];
+    const tip = el("p", "lead small-lead", "Tell the agent “remember that …” and it keeps it in mind. Drop links on the sidebar to open or save them.");
+    return [el("h1", "", "All set."), el("p", "lead", "Agents, Tasks, Notes and the Library sit at the bottom of the sidebar:"), dock, tip, el("p", "lead small-lead", "A few shortcuts worth knowing:"), k, nav(["Back", back], ["Start browsing", () => finish(false)])];
   },
 ];
 
@@ -213,6 +240,10 @@ function preview(c) {
 function finish(skip) {
   if (skip) { api("welcome_dismiss"); api("dock_close"); return; }
   api("welcome_finish", { search: choice.search, shields: data && data.shields ? choice.shields : "", essentials: [...choice.essentials], color: choice.color || "" });
+  const patch = { gestures: choice.gestures };
+  if (data && data.glass_supported) patch.glass = choice.glass;
+  api("pref_set", { patch });
+  if (/^(https?|webcals?):\/\//i.test(choice.calendar)) api("calendar_add", { url: choice.calendar });
 }
 function draw() {
   if (!data) return;

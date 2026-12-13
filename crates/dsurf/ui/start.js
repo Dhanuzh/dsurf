@@ -103,11 +103,15 @@ function openTabs(q) {
   }
   return out.slice(0, 3);
 }
-let sugQ = "", sugHits = [], sugMarks = [];
+let sugQ = "", sugHits = [], sugMarks = [], sugWeb = [], sugWebFor = "";
 function sugBuild() {
   const q = sugQ;
   const ql = q.toLowerCase();
   const rows = sugBase(q);
+  // The search engine's own suggestions, right under "Search the web".
+  if (q && sugWebFor === q) {
+    for (const s of sugWeb.slice(0, 4)) rows.push({ icon: "magnifying-glass", text: s, sub: "Search", go: s });
+  }
   const seen = new Set();
   for (const t of openTabs(q)) {
     seen.add(t.url);
@@ -584,18 +588,78 @@ function render() {
   document.body.classList.toggle("calm", l.style === "sky");
   if (!$("sky-stage").hidden) drawSky();
   foot();
-  $("tiles").hidden = !l.tiles || !D.top.length;
-  $("tiles").replaceChildren(...D.top.map((s) => {
-    const a = el("button", "tile");
-    a.append(favicon(s.url), el("span", "tn", host(s.url)));
-    a.title = s.title || s.url;
-    a.onclick = () => openUrl(s.url);
-    return a;
-  }));
+  renderTiles(l);
   const shown = l.order.filter((k) => !l.hidden.includes(k));
   // As many columns as list widgets, so a hidden one leaves no gap.
   $("widgets").style.setProperty("--wcols", String(Math.max(1, shown.filter((k) => k !== "focus").length)));
   $("widgets").replaceChildren(...shown.map((k) => BUILD[k]()));
+}
+
+// ---------------------------------------------------------------- tiles
+// Your own tiles first (pinned with "+"), then the sites you visit most;
+// right-click renames or removes one. Kept in this browser's storage.
+function tileStore() {
+  let t = null;
+  try { t = JSON.parse(localStorage.getItem("dsurf.start.tiles") || "null"); } catch { t = null; }
+  return { pinned: [], hidden: [], ...(t || {}) };
+}
+function saveTiles(t) {
+  try { localStorage.setItem("dsurf.start.tiles", JSON.stringify(t)); } catch {}
+  renderTiles(layout());
+}
+function renderTiles(l) {
+  const t = tileStore();
+  const seen = new Set(t.pinned.map((p) => host(p.url)));
+  const auto = (D.top || []).filter((s) => !t.hidden.includes(host(s.url)) && !seen.has(host(s.url)));
+  const list = [...t.pinned.map((p) => ({ ...p, own: true })), ...auto.map((s) => ({ url: s.url, title: host(s.url) }))].slice(0, 10);
+  const box = $("tiles");
+  box.hidden = !l.tiles;
+  const tiles = list.map((s) => {
+    const a = el("button", "tile");
+    a.append(favicon(s.url), el("span", "tn", s.title || host(s.url)));
+    a.title = s.url;
+    a.onclick = () => openUrl(s.url);
+    a.oncontextmenu = (e) => { e.preventDefault(); tileMenu(s, e.clientX, e.clientY); };
+    return a;
+  });
+  const add = el("button", "tile add");
+  const plus = el("span", "fav");
+  plus.append(ic("plus", "sm"));
+  add.append(plus, el("span", "tn", "Add"));
+  add.title = "Add a site to the Start page";
+  add.onclick = () => {
+    const url = prompt("Address of the site", "https://");
+    if (!url || !/^https?:\/\/\S+\.\S+/i.test(url.trim())) return;
+    const name = prompt("Name on the tile", host(url.trim())) || host(url.trim());
+    const s = tileStore();
+    s.pinned = [...s.pinned.filter((p) => p.url !== url.trim()), { url: url.trim(), title: name.trim().slice(0, 30) }];
+    s.hidden = s.hidden.filter((h) => h !== host(url.trim()));
+    saveTiles(s);
+  };
+  box.replaceChildren(...tiles, add);
+}
+function tileMenu(s, x, y) {
+  document.querySelectorAll(".tile-menu").forEach((m) => m.remove());
+  const m = el("div", "tile-menu");
+  m.style.left = x + "px";
+  m.style.top = y + "px";
+  const item = (label, fn) => { const b = el("button", "", label); b.onclick = () => { m.remove(); fn(); }; m.append(b); };
+  item("Rename", () => {
+    const name = prompt("Name on the tile", s.title || host(s.url));
+    if (!name) return;
+    const t = tileStore();
+    const rest = t.pinned.filter((p) => p.url !== s.url);
+    t.pinned = [...rest, { url: s.url, title: name.trim().slice(0, 30) }];
+    saveTiles(t);
+  });
+  item("Remove", () => {
+    const t = tileStore();
+    t.pinned = t.pinned.filter((p) => p.url !== s.url);
+    if (!s.own || (D.top || []).some((x) => host(x.url) === host(s.url))) t.hidden = [...new Set([...t.hidden, host(s.url)])];
+    saveTiles(t);
+  });
+  document.body.append(m);
+  setTimeout(() => addEventListener("click", () => m.remove(), { once: true }), 0);
 }
 
 // In a tab the corner button closes the tab; over the page it closes the
@@ -611,6 +675,12 @@ window.dsurf = {
     if (D && document.body.classList.contains("calm")) foot();
   },
   start(d) { D = d; render(); },
+  webSuggest(q, list) {
+    if (q !== $("q").value.trim()) return; // typed on since
+    sugWebFor = q;
+    sugWeb = Array.isArray(list) ? list : [];
+    sugBuild();
+  },
   startSuggest(q, hits, marks) {
     if (q !== $("q").value.trim()) return; // typed on since
     if (!q && document.activeElement !== $("q")) return;

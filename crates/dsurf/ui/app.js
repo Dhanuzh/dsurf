@@ -608,9 +608,9 @@ function folderHead(f, count) {
   const chev = el("span", "chev");
   chev.append(icon("caret-right", "xs"));
   const fic = el("span", "fic");
-  fic.append(f.icon ? glyph(f.icon, "sm") : icon(f.feed ? "rss" : f.collapsed ? "folder-simple" : "folder-open", "sm"));
+  fic.append(f.icon ? glyph(f.icon, "sm") : icon(isShared(f) ? "share-network" : f.feed ? "rss" : f.collapsed ? "folder-simple" : "folder-open", "sm"));
   head.append(chev, fic, el("span", "", f.name), el("span", "grow"), el("span", "muted", String(count)));
-  if (f.feed) head.title = f.feed;
+  if (f.feed) head.title = isShared(f) ? "Shared folder: " + decodeURIComponent(f.feed.replace(/^file:\/+/, "")) : f.feed;
   head.onclick = () => {
     // Animate locally first; the browser's state push confirms it.
     head.classList.toggle("open");
@@ -622,8 +622,14 @@ function folderHead(f, count) {
   head.ondragover = (e) => e.preventDefault();
   head.ondrop = (e) => {
     e.preventDefault();
+    e.stopPropagation();
     const id = Number(e.dataTransfer.getData("text/dsurf-tab"));
-    if (id) api("move_to_folder", { tab: id, folder: f.id });
+    if (id) { api("move_to_folder", { tab: id, folder: f.id }); return; }
+    // A link dragged from a page: it opens in this folder (a shared folder
+    // keeps it as a link everyone sees).
+    const url = droppedUrl(e.dataTransfer);
+    if (url && isShared(f)) api("shared_add", { url, folder: f.id, title: droppedTitle(e.dataTransfer) });
+    else if (url) api("drop_link", { url, folder: f.id, title: droppedTitle(e.dataTransfer) });
   };
   return head;
 }
@@ -638,12 +644,16 @@ function folderBox(f) {
       row.setAttribute("role", "button");
       row.title = it.url;
       const fav = el("span", "fav");
-      fav.append(icon("rss", "xs"));
+      fav.append(icon(isShared(f) ? "link-simple" : "rss", "xs"));
       row.append(fav, el("span", "title", it.title));
       row.onclick = () => api("navigate", { text: it.url, new_tab: true });
+      if (isShared(f)) row.oncontextmenu = (e) => { e.preventDefault(); showMenu([
+        ["Open", () => api("navigate", { text: it.url, new_tab: true }), "arrow-square-out"],
+        ["Remove from the shared folder", () => api("shared_remove", { folder: f.id, url: it.url }), "trash", { danger: true }],
+      ], e.clientX, e.clientY); };
       box.append(row);
     }
-    if (f.feed && !(f.items || []).length) box.append(el("div", "muted", "Loading feed…"));
+    if (f.feed && !(f.items || []).length) box.append(el("div", "muted", isShared(f) ? "Empty: drop links here" : "Loading feed…"));
   }
   outer.append(box);
   return outer;
@@ -906,6 +916,7 @@ function spaceTabs() {
 function tabMenu(tab, section, x, y) {
   const { ws, list } = spaceTabs();
   const items = [];
+  if ((S.split || []).length > 1 && S.split.includes(tab.id)) items.push(["Swap split sides", () => api("swap_split"), "arrows-left-right"]);
   const others = S.workspaces.filter((w) => w.id !== S.current);
   const idx = ws.tabs.findIndex((t) => t.id === tab.id);
   const below = idx >= 0 ? ws.tabs.slice(idx + 1) : [];
@@ -952,6 +963,7 @@ function tabMenu(tab, section, x, y) {
   // Less common actions, one level down (keeps the menu scannable).
   const more = [];
   more.push(["Duplicate tab", () => api("open_url", { url: tab.url, new_tab: true }), "copy"]);
+  if (!S.private) more.push(["Move to new window", () => api("tab_new_window", { tab: tab.id }), "app-window"]);
   if (tab.id !== S.active && tab.lifecycle !== "discarded") more.push(["Unload tab", () => api("sleep_tab", { tab: tab.id }), "moon"]);
   if (/^https?:/.test(tab.url || "")) more.push(["Open in private window", () => api("new_private_window", { url: tab.url }), "eye-slash"]);
   if ((S.profiles || []).length && /^https?:/.test(tab.url || "") && !S.private) {
@@ -1043,8 +1055,11 @@ function profileItems(w) {
   return items;
 }
 
+const isShared = (f) => !!f.feed && f.feed.startsWith("file:") && f.feed.endsWith(".dsurf.json");
 function folderMenu(f, x, y) {
   showMenu([
+    ...(isShared(f) ? [["Add this page to the shared folder", () => api("shared_add_page", { folder: f.id }), "plus"],
+      ["Refresh", () => api("refresh_feeds"), "arrows-clockwise"]] : []),
     ["Rename folder…", () => ask("Folder name", f.name, "rename_folder", { folder: f.id }), "pencil-simple"],
     ["Change icon…", () => openIconPicker({ kind: "folder", id: f.id, icon: f.icon || "" }), "smiley"],
     ["Delete folder (keeps tabs)", () => api("delete_folder", { folder: f.id }), "trash", { danger: true }],
@@ -1056,6 +1071,11 @@ function wsMenu(w, x, y) {
     ["Rename…", () => ask("Space name", w.name, "rename_workspace", { workspace: w.id }), "pencil-simple"],
     ["Change icon…", () => openIconPicker({ kind: "space", id: w.id, icon: w.icon }), "smiley"],
     ["Theme…", () => { if (w.id !== S.current) api("switch_workspace", { workspace: w.id }); openThemePicker(w.id); }, "palette"],
+    ...(w.id === S.current ? [{ head: "Sort tabs" },
+      ["By name", () => api("sort_tabs", { by: "name" }), "list"],
+      ["By site", () => api("sort_tabs", { by: "site" }), "globe-simple"],
+      ["Most recently used first", () => api("sort_tabs", { by: "recent" }), "clock-counter-clockwise"],
+      ["In the order opened", () => api("sort_tabs", { by: "opened" }), "list-checks"]] : []),
     "-",
     ...profileItems(w),
     "-",
@@ -1467,6 +1487,52 @@ const tabPreview = (() => {
     hide,
   };
 })();
+
+// ------------------------------------------------------------ drops from outside
+
+// Things dragged onto the sidebar from a page or from Explorer: files open
+// as tabs, a link opens as a tab (offered as a bookmark), an image is saved.
+function droppedUrl(dt) {
+  const list = (dt.getData("text/uri-list") || "").split(/\r?\n/).find((l) => l && !l.startsWith("#"));
+  const u = (list || dt.getData("text/plain") || "").trim();
+  return /^https?:\/\/\S+$/i.test(u) ? u : "";
+}
+function droppedTitle(dt) {
+  const html = dt.getData("text/html") || "";
+  const m = /<a[^>]*>([\s\S]*?)<\/a>/i.exec(html);
+  return m ? m[1].replace(/<[^>]+>/g, "").trim().slice(0, 200) : "";
+}
+function droppedImage(dt, url) {
+  const html = dt.getData("text/html") || "";
+  const img = /<img[^>]+src="([^"]+)"/i.exec(html);
+  if (img && /^https?:/i.test(img[1]) && !/<a[\s>]/i.test(html)) return img[1];
+  return /\.(png|jpe?g|gif|webp|avif|svg|bmp)(\?|#|$)/i.test(url) ? url : "";
+}
+const outside = (dt) => !dt.types.includes("text/dsurf-tab") &&
+  (dt.types.includes("Files") || dt.types.includes("text/uri-list"));
+document.addEventListener("dragover", (e) => {
+  if (!outside(e.dataTransfer)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  document.body.classList.add("drop-in");
+});
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("drop-in"); });
+document.addEventListener("drop", (e) => {
+  document.body.classList.remove("drop-in");
+  const dt = e.dataTransfer;
+  if (!outside(dt)) return;
+  e.preventDefault();
+  const url = droppedUrl(dt);
+  if (url) {
+    const img = droppedImage(dt, url);
+    if (img) api("drop_image", { url: img });
+    else api("drop_link", { url, title: droppedTitle(dt) });
+    return;
+  }
+  if (dt.files && dt.files.length && window.chrome && chrome.webview && chrome.webview.postMessageWithAdditionalObjects) {
+    chrome.webview.postMessageWithAdditionalObjects("dsurf-files", dt.files);
+  }
+});
 
 // ------------------------------------------------------------ calendar card
 

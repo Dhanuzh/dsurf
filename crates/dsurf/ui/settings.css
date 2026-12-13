@@ -2,6 +2,8 @@
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text);
   font: var(--ui-font)/1.45 var(--font); letter-spacing: -.003em; }
 body { display: flex; background: var(--bg); position: relative; isolation: isolate; }
+html[data-glass] { background: transparent; }
+html[data-glass] body { background: color-mix(in srgb, var(--bg-solid) var(--glass-page, 70%), transparent); }
 body::before { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--space-gradient); opacity: .55; }
 .grain { z-index: -1; }
 button { font: inherit; color: inherit; }

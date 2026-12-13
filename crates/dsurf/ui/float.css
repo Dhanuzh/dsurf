@@ -2,6 +2,11 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg-solid); overflow: hidden;
   font: 14px/1.4 var(--font); color: var(--text); letter-spacing: -.003em; }
+/* In its own window (Windows 11): the window is the bar; its corners and
+   shadow come from Windows, and with glass the page blurs through it. */
+html[data-pop], html[data-pop] body { background: transparent; }
+html[data-pop] #bar { border-radius: 8px; box-shadow: none; animation: none; }
+html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(--glass-pop, 60%), transparent); }
 #bar { margin: 0; background: var(--pop); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
   box-shadow: inset 0 0 0 .5px var(--border-strong); animation: bar-in var(--d2) var(--ease) both; }
 @keyframes bar-in { from { opacity: 0; transform: scale(.985) translateY(-6px); } to { opacity: 1; transform: none; } }
@@ -59,3 +64,14 @@ html, body { margin: 0; background: var(--bg-solid); overflow: hidden;
 .item .text b.hit { font-weight: 650; color: var(--text); }
 .item .text { color: var(--text-2); }
 .item.sel .text { color: var(--text); }
+
+/* Ctrl+Tab switcher: a strip of tab cards. */
+#switcher { display: flex; gap: 8px; padding: 12px; overflow-x: auto; scrollbar-width: none; }
+#switcher[hidden] { display: none; }
+.sw-card { flex: none; width: 150px; height: 104px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 0; border-radius: 12px;
+  background: var(--hover); color: var(--text); font: inherit; text-align: left; cursor: default; box-shadow: inset 0 0 0 1px var(--border); }
+.sw-card.sel { background: var(--active); box-shadow: inset 0 0 0 2px var(--accent); }
+.sw-fav { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--active); }
+.sw-fav img { width: 18px; height: 18px; }
+.sw-title { font-weight: 600; font-size: 13px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sw-host { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; margin-top: auto; }

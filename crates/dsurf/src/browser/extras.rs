@@ -35,6 +35,20 @@ pub(super) fn pip_probe_params() -> Value {
     })
 }
 
+/// Runtime.evaluate params: the page's main video in or out of picture in
+/// picture (Ctrl+Shift+]).
+pub(super) fn pip_toggle_params() -> Value {
+    json!({
+        "expression": "(() => { if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(() => {}); return 'out'; } \
+            if (!document.pictureInPictureEnabled) return 'off'; \
+            const vs = [...document.querySelectorAll('video')].filter((v) => v.videoWidth > 0 && !v.disablePictureInPicture); \
+            const v = vs.find((v) => !v.paused) || vs.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]; \
+            if (!v) return 'none'; v.requestPictureInPicture().catch(() => {}); return 'in'; })()",
+        "userGesture": true,
+        "returnByValue": true,
+    })
+}
+
 /// Runtime.evaluate params: back in the tab, the video returns from PiP.
 pub(super) fn pip_exit_params() -> Value {
     json!({

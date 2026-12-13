@@ -38,7 +38,9 @@ mod import;
 mod notes;
 mod panels;
 mod passwords;
+mod shared;
 mod stores;
+mod suggest;
 mod sync;
 mod translate;
 mod work;
@@ -291,6 +293,20 @@ pub struct Browser {
     /// When each download of this run finished: the sidebar shows it for a
     /// minute after (the Library keeps them all).
     download_done: HashMap<u32, std::time::Instant>,
+    /// The glass right-click menu on screen: (window, menu id, items JSON).
+    open_menu: Option<(WindowId, u64, TabId)>,
+    /// Ctrl+Tab switcher open: the tabs by recent use and the selected one.
+    switching: HashMap<WindowId, (Vec<TabId>, usize)>,
+    /// The "pick a tab" page in a fresh split, per window.
+    split_picker: HashMap<WindowId, TabId>,
+    /// Tabs shown at a device size (developer preview): tab → DEVICES index.
+    device_mode: HashMap<TabId, usize>,
+    /// Ctrl+Shift+] picture-in-picture calls: call → window.
+    pip_toggle_calls: HashMap<dsurf_engine::CallId, WindowId>,
+    /// Debug builds: DevTools calls whose answers are only logged.
+    #[cfg(debug_assertions)]
+    debug_calls: std::collections::HashSet<dsurf_engine::CallId>,
+    menu_items: String,
     /// Program-file saves waiting for Keep / Delete: check id → file name.
     save_checks: HashMap<u64, String>,
     /// Windows whose UI needs a state push.
@@ -499,6 +515,10 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "tasks.js" => (include_bytes!("../ui/tasks.js"), "text/javascript"),
         "notes.html" => (include_bytes!("../ui/notes.html"), "text/html"),
         "calendar.html" => (include_bytes!("../ui/calendar.html"), "text/html"),
+        "menu.html" => (include_bytes!("../ui/menu.html"), "text/html"),
+        "pick.html" => (include_bytes!("../ui/pick.html"), "text/html"),
+        "pick.js" => (include_bytes!("../ui/pick.js"), "text/javascript"),
+        "menu.js" => (include_bytes!("../ui/menu.js"), "text/javascript"),
         "calendar.js" => (include_bytes!("../ui/calendar.js"), "text/javascript"),
         "cal.js" => (include_bytes!("../ui/cal.js"), "text/javascript"),
         "notes.js" => (include_bytes!("../ui/notes.js"), "text/javascript"),
@@ -689,6 +709,134 @@ pub fn maybe_assemble_ubo() {
 
 /// Path of the user's CSS mods for the dsurf UI.
 pub static MODS_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Files copied in File Explorer: (name, MIME type, bytes), at most 10
+/// and 30 MB in all.
+fn clipboard_files() -> Result<Vec<(String, String, Vec<u8>)>, String> {
+    let paths = arboard::Clipboard::new()
+        .and_then(|mut c| c.get().file_list())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for p in paths.into_iter().filter(|p| p.is_file()).take(10) {
+        let bytes =
+            std::fs::read(&p).map_err(|e| format!("Could not read {}: {e}", p.display()))?;
+        total += bytes.len();
+        if total > 30 * 1024 * 1024 {
+            return Err("Those files are too large to paste (30 MB at most)".into());
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "txt" | "md" | "log" | "csv" => "text/plain",
+            "json" => "application/json",
+            "zip" => "application/zip",
+            "mp4" => "video/mp4",
+            "mp3" => "audio/mpeg",
+            "doc" => "application/msword",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            _ => "application/octet-stream",
+        };
+        out.push((name, mime.to_owned(), bytes));
+    }
+    Ok(out)
+}
+
+/// The paste script for one small text file (selftest).
+#[cfg(windows)]
+pub fn paste_files_test_js() -> String {
+    paste_files_js(&[("note.txt".into(), "text/plain".into(), b"hi".to_vec())])
+}
+
+/// Script that pastes `files` into the page's focused field (a file input
+/// takes them directly).
+fn paste_files_js(files: &[(String, String, Vec<u8>)]) -> String {
+    use base64::Engine as _;
+    let list: Vec<Value> = files
+        .iter()
+        .map(|(n, m, b)| {
+            json!({"name": n, "type": m, "data": base64::engine::general_purpose::STANDARD.encode(b)})
+        })
+        .collect();
+    format!(
+        "(() => {{ const dt = new DataTransfer();
+  for (const f of {}) {{ const s = atob(f.data); const a = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+    dt.items.add(new File([a], f.name, {{ type: f.type }})); }}
+  const t = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+  if (t instanceof HTMLInputElement && t.type === 'file') {{
+    t.files = dt.files; t.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    t.dispatchEvent(new Event('change', {{ bubbles: true }})); return 'input'; }}
+  t.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }}));
+  return 'paste'; }})()",
+        Value::from(list)
+    )
+}
+
+/// Ctrl held down right now (the Ctrl+Tab switcher ends when it is let go).
+fn ctrl_down() -> bool {
+    #[cfg(windows)]
+    {
+        // SAFETY: plain key-state query.
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) < 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn schedule_switch_poll(window: WindowId) {
+    dsurf_engine_tauri::post_ui_delayed(80, move || {
+        on_command(window, json!({"cmd": "switch_poll"}).to_string());
+    });
+}
+
+/// Device sizes for the developer preview: name, width, height, pixel
+/// ratio, mobile (index 0 = off).
+const DEVICES: [(&str, u32, u32, f64, bool); 4] = [
+    ("normal", 0, 0, 0.0, false),
+    ("a phone", 390, 844, 3.0, true),
+    ("a tablet", 820, 1180, 2.0, true),
+    ("a laptop", 1280, 800, 1.0, false),
+];
+
+/// String field `k` of a command.
+fn vs(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+/// Size of the glass right-click menu for `items` (DIP).
+fn menu_size(items: &[Value]) -> (f64, f64) {
+    let rows = items.iter().filter(|i| i["kind"] != "separator").count() as f64;
+    let seps = items.len() as f64 - rows;
+    let long = items
+        .iter()
+        .map(|i| {
+            i["label"].as_str().map_or(0, |s| s.chars().count())
+                + i["keys"].as_str().map_or(0, |s| s.chars().count())
+        })
+        .max()
+        .unwrap_or(10) as f64;
+    (
+        (long * 7.2 + 90.0).clamp(220.0, 380.0),
+        rows * 30.0 + seps * 9.0 + 22.0,
+    )
+}
 
 /// How long a program-file download waits for Keep / Delete.
 const SAVE_CHECK_MS: u32 = 60_000;
@@ -899,6 +1047,11 @@ pub fn import_sources() -> Value {
 /// (kind, status, text) of a Work node (selftest).
 pub type WorkNode = (String, String, String);
 
+/// The newest Work's skill method + memory (selftest).
+pub fn work_latest_context() -> Option<String> {
+    BROWSER.with(|b| b.borrow_mut().as_mut().and_then(work::latest_context))
+}
+
 pub fn work_latest() -> Option<(String, Vec<WorkNode>)> {
     BROWSER.with(|b| {
         let mut b = b.borrow_mut();
@@ -943,6 +1096,16 @@ pub fn extension_list(window: WindowId) -> Vec<(String, bool)> {
                 .map(|e| (e.name, e.enabled))
                 .collect()
         })
+    })
+}
+
+/// The glass right-click menu on screen: (id, items JSON) (selftest).
+#[cfg(windows)]
+pub fn open_menu() -> Option<(u64, String)> {
+    BROWSER.with(|b| {
+        let b = b.borrow();
+        let b = b.as_ref()?;
+        b.open_menu.map(|(_, id, _)| (id, b.menu_items.clone()))
     })
 }
 
@@ -1281,6 +1444,14 @@ impl Browser {
             peeking: HashSet::new(),
             download_done: HashMap::new(),
             save_checks: HashMap::new(),
+            open_menu: None,
+            switching: HashMap::new(),
+            split_picker: HashMap::new(),
+            device_mode: HashMap::new(),
+            pip_toggle_calls: HashMap::new(),
+            #[cfg(debug_assertions)]
+            debug_calls: std::collections::HashSet::new(),
+            menu_items: String::new(),
             dirty: HashSet::new(),
             agent_has_key: dsurf_llm::Settings::load(&agent_settings).ready(),
             agent_label: model_label(&dsurf_llm::Settings::load(&agent_settings)),
@@ -1515,8 +1686,25 @@ impl Browser {
     fn refresh_feeds(&mut self, force: bool) {
         let now = now_secs();
         let mut due = Vec::new();
+        let mut shared_changed = false;
         for m in self.windows.values() {
             for (id, url) in m.live_folders() {
+                // Shared folders: a file in the cloud drive, read here
+                // every 30 seconds (the drive app syncs it).
+                if shared::is_shared_feed(&url) {
+                    let fresh = self
+                        .live_items
+                        .get(&id)
+                        .is_some_and(|(_, at)| now.saturating_sub(*at) < 30);
+                    if (force || !fresh)
+                        && let Some(p) = shared::path_of(&url)
+                    {
+                        let items = shared::items(&p);
+                        let old = self.live_items.insert(id, (items.clone(), now));
+                        shared_changed |= old.is_none_or(|(o, _)| o != items);
+                    }
+                    continue;
+                }
                 let stale = self
                     .live_items
                     .get(&id)
@@ -1525,6 +1713,10 @@ impl Browser {
                     due.push((id, url));
                 }
             }
+        }
+        if shared_changed {
+            let all: Vec<WindowId> = self.windows.keys().copied().collect();
+            self.dirty.extend(all);
         }
         for (id, _) in &due {
             // Mark as fetched now so the next tick doesn't start it again.
@@ -1675,6 +1867,107 @@ impl Browser {
         let t = Value::String(text.to_owned());
         let a = json!({"label": label, "cmd": cmd});
         engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t}, {a})"));
+    }
+
+    /// Split the active tab with a "pick a tab" page on the other side.
+    fn open_split_picker(&mut self, engine: &mut WebEngine, window: WindowId) {
+        let Some(a) = self.windows.get(&window).and_then(Model::active) else {
+            return;
+        };
+        self.drop_split_picker(engine, window);
+        self.open_page_tab(engine, window, "pick.html");
+        let Some(pick) = self.windows.get(&window).and_then(Model::active) else {
+            return;
+        };
+        if pick == a {
+            return;
+        }
+        if let Some(m) = self.windows.get_mut(&window) {
+            m.split(&[a, pick]);
+            m.activate(pick);
+        }
+        self.split_picker.insert(window, pick);
+        self.dirty.insert(window);
+    }
+
+    /// The split picker leaves without a trace (not a "recently closed" tab).
+    fn drop_split_picker(&mut self, engine: &mut WebEngine, window: WindowId) {
+        let Some(t) = self.split_picker.remove(&window) else {
+            return;
+        };
+        if let Some(m) = self.windows.get_mut(&window) {
+            m.remove_tab(t);
+        }
+        self.meta.remove(&t);
+        self.page_tabs.remove(&t);
+        let _ = engine.close_tab(t);
+    }
+
+    /// End the Ctrl+Tab switcher: go to the card picked (`index`, else the
+    /// selected one).
+    fn switch_commit(&mut self, engine: &mut WebEngine, window: WindowId, index: Option<usize>) {
+        let Some((list, i)) = self.switching.remove(&window) else {
+            return;
+        };
+        engine.float_hide(window);
+        if let Some(t) = list.get(index.unwrap_or(i)).copied()
+            && let Some(m) = self.windows.get_mut(&window)
+        {
+            m.activate(t);
+            self.apply(engine, window);
+            engine.focus_tab(t);
+            self.dirty.insert(window);
+        }
+    }
+
+    /// A mouse gesture drawn on a page (right button held): L back, R
+    /// forward, U new tab, DR close tab, UD reload, DL reopen closed tab.
+    fn on_gesture(&mut self, engine: &mut WebEngine, tab: TabId, payload: &str) {
+        let Some(window) = self.window_of(tab) else {
+            return;
+        };
+        if !crate::prefs::with(|p| p.gestures) {
+            return;
+        }
+        let path = payload.rsplit('#').next().unwrap_or("");
+        let cmd = match path {
+            "L" => "back",
+            "R" => "forward",
+            "U" => "new_tab",
+            "DR" => "close_tab",
+            "UD" => "reload",
+            "DL" => "reopen_closed_tab",
+            _ => return,
+        };
+        self.run(engine, window, cmd, &json!({"cmd": cmd, "tab": tab.0}));
+    }
+
+    /// Draw a page's right-click menu as glass (menu.html at the pointer).
+    fn show_page_menu(
+        &mut self,
+        engine: &mut WebEngine,
+        tab: TabId,
+        id: u64,
+        items: &str,
+        at: (i32, i32),
+    ) {
+        if let Some((w, old, _)) = self.open_menu.take() {
+            engine.context_menu_answer(old, None);
+            engine.menu_hide(w);
+        }
+        let Some(window) = self.window_of(tab) else {
+            engine.context_menu_answer(id, None);
+            return;
+        };
+        let list: Vec<Value> = serde_json::from_str(items).unwrap_or_default();
+        let (w, h) = menu_size(&list);
+        let js = format!("window.dsurf && dsurf.menu({id}, {items})");
+        if engine.menu_show(window, Some((tab, at.0, at.1)), w, h, &js) {
+            self.open_menu = Some((window, id, tab));
+            items.clone_into(&mut self.menu_items);
+        } else {
+            engine.context_menu_answer(id, None);
+        }
     }
 
     /// A toast with two choices; `stay` ms before it goes.
@@ -2192,6 +2485,12 @@ impl Browser {
             }
             Op::ExtCheck => self.ext_check_updates(),
             Op::CalendarRefresh => self.cal_refresh_all(),
+            Op::WebSuggest {
+                window,
+                q,
+                list,
+                float,
+            } => self.on_web_suggest(engine, window, &q, list, float),
             Op::CalendarFetched { key, id, result } => {
                 self.on_cal_fetched(engine, &key, &id, result);
             }
@@ -2368,6 +2667,39 @@ impl Browser {
     }
 
     /// Open a new window with one tab.
+    /// Move `tab`'s page into a new window (dragged out of the sidebar, or
+    /// "Move to new window"), placed at `at` if given.
+    fn tab_to_new_window(
+        &mut self,
+        engine: &mut WebEngine,
+        window: WindowId,
+        tab: TabId,
+        at: Option<(i32, i32)>,
+    ) {
+        if self.private_windows.contains(&window) || engine.ui_tab_page(tab).is_some() {
+            return;
+        }
+        let Some(url) = engine
+            .tab_state(tab)
+            .ok()
+            .map(|s| s.current().url.clone())
+            .filter(|u| u.starts_with("http") || u.starts_with("file:"))
+        else {
+            return;
+        };
+        if let Some(w) = self.new_window(engine, &url) {
+            if let Some((x, y)) = at {
+                engine.place_window(w, x, y);
+            }
+            self.run(
+                engine,
+                window,
+                "close_tab",
+                &json!({"cmd": "close_tab", "tab": tab.0}),
+            );
+        }
+    }
+
     pub fn new_window(&mut self, engine: &mut WebEngine, url: &str) -> Option<WindowId> {
         let window = engine.open_window(self.profile).ok()?;
         let model = self
@@ -2736,6 +3068,20 @@ impl Browser {
                 false
             }
             EngineEvent::DevToolsResult { call, result, .. } => {
+                #[cfg(debug_assertions)]
+                if self.debug_calls.remove(&call) {
+                    crate::log(&format!("dsurf debug: {result:?}"));
+                    return false;
+                }
+                if let Some(w) = self.pip_toggle_calls.remove(&call) {
+                    let got = result
+                        .ok()
+                        .and_then(|r| r["result"]["value"].as_str().map(str::to_owned));
+                    if got.as_deref() == Some("none") {
+                        self.toast(engine, w, "No video on this page");
+                    }
+                    return false;
+                }
                 if let Some(c) = self.ext_calls.remove(&call) {
                     self.on_ext_result(engine, c, result);
                 } else if let Some(tx) = self.cdp_waiters.remove(&call) {
@@ -2868,6 +3214,34 @@ impl Browser {
                 self.on_download_check(engine, tab, id, &path, &origin);
                 false
             }
+            EngineEvent::ContextMenu {
+                tab,
+                id,
+                items,
+                x,
+                y,
+            } => {
+                self.show_page_menu(engine, tab, id, &items, (x, y));
+                false
+            }
+            EngineEvent::FilesDropped { window, paths } => {
+                // Files from Explorer dropped on the sidebar: each opens
+                // in a tab (PDFs, images, text, HTML…), the last in front.
+                let urls: Vec<String> = paths
+                    .iter()
+                    .take(10)
+                    .filter_map(|p| url::Url::from_file_path(p).ok())
+                    .map(String::from)
+                    .collect();
+                let mut last = None;
+                for u in urls {
+                    last = self.open_tab(engine, window, &u, false).or(last);
+                }
+                if let Some(t) = last {
+                    engine.focus_tab(t);
+                }
+                true
+            }
             EngineEvent::ExtensionOffered { tab, url } => {
                 self.on_extension_offered(engine, tab, &url);
                 false
@@ -2959,7 +3333,9 @@ impl Browser {
                 channel,
                 payload,
             } => {
-                if channel == "zap" {
+                if channel == "gesture" {
+                    self.on_gesture(engine, tab, &payload);
+                } else if channel == "zap" {
                     self.on_zap(engine, tab, &payload);
                 } else if channel == "pw" {
                     self.on_password_sent(engine, tab, &payload);
@@ -2977,6 +3353,9 @@ impl Browser {
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 self.meta.entry(tab).or_default().loading = loading;
+                if !loading {
+                    crate::perf::page_loaded();
+                }
                 // A Chrome Web Store page learns what is installed.
                 if !loading
                     && engine.tab_state(tab).is_ok_and(|s| {
@@ -3182,6 +3561,7 @@ impl Browser {
         match cmd {
             "ready" => {
                 UI_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
+                crate::perf::sidebar_ready();
                 if Some(window) == self.mcp_window {
                     for (url, reply) in std::mem::take(&mut self.mcp_pending) {
                         self.mcp_open_now(engine, window, &url, reply);
@@ -3253,6 +3633,195 @@ impl Browser {
                     return false;
                 };
                 self.open_tab(engine, window, &url, false);
+                true
+            }
+            // A link dragged onto the sidebar from a page: a new tab (in a
+            // folder if dropped on one), offered as a bookmark.
+            "drop_link" => {
+                let url = vs(v, "url");
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return false;
+                }
+                let folder = v
+                    .get("folder")
+                    .and_then(Value::as_u64)
+                    .and_then(|f| u32::try_from(f).ok());
+                if let Some(t) = self.open_tab(engine, window, &url, true)
+                    && let Some(f) = folder
+                {
+                    model(self, window).move_to_folder(t, f);
+                }
+                let t = Value::String("Opened the link in a new tab".into());
+                let a = json!({"label": "Bookmark it", "cmd": "bookmark_url",
+                    "args": {"url": url, "title": vs(v, "title")}});
+                engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t}, {a})"));
+                true
+            }
+            // An image dragged onto the sidebar: saved to Downloads.
+            "drop_image" => {
+                let url = vs(v, "url");
+                let page = self.windows.get(&window).and_then(Model::active);
+                if (url.starts_with("https://") || url.starts_with("http://"))
+                    && let Some(t) = page
+                    && engine.start_download(t, &url).is_ok()
+                {
+                    self.toast(engine, window, "Saving the image to Downloads");
+                }
+                false
+            }
+            "bookmark_url" => {
+                let url = vs(v, "url");
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let key = self.win_profile(window);
+                    let store = self.stores.get(&key);
+                    if store.bookmarks.find_url(&url).is_none() {
+                        let title = if vs(v, "title").trim().is_empty() {
+                            url.clone()
+                        } else {
+                            vs(v, "title")
+                        };
+                        store.bookmarks.add(&title, &url, now_secs());
+                        store.bookmarks_dirty += 1;
+                        store.save();
+                    }
+                    self.toast(engine, window, "Bookmarked");
+                    self.dirty.insert(window);
+                    self.refresh_library(engine, window);
+                }
+                false
+            }
+            // Ctrl+K › Paste copied files: files copied in File Explorer go
+            // into the page as a paste (or into a focused upload box).
+            "paste_files" => {
+                let Some(t) = self.windows.get(&window).and_then(Model::active) else {
+                    return false;
+                };
+                match clipboard_files() {
+                    Ok(files) if !files.is_empty() => {
+                        let n = files.len();
+                        let js = paste_files_js(&files);
+                        let _ = engine.devtools_call(
+                            t,
+                            "Runtime.evaluate",
+                            json!({"expression": js, "userGesture": true}),
+                        );
+                        engine.focus_tab(t);
+                        self.toast(
+                            engine,
+                            window,
+                            &if n == 1 {
+                                "Pasted 1 file".to_owned()
+                            } else {
+                                format!("Pasted {n} files")
+                            },
+                        );
+                    }
+                    Ok(_) => self.toast(engine, window, "Copy files in File Explorer first"),
+                    Err(e) => self.toast(engine, window, &e),
+                }
+                false
+            }
+            "pip" => {
+                if let Some(t) = self.windows.get(&window).and_then(Model::active)
+                    && let Ok(call) =
+                        engine.devtools_call(t, "Runtime.evaluate", extras::pip_toggle_params())
+                {
+                    self.pip_toggle_calls.insert(call, window);
+                }
+                false
+            }
+            // Casting: WebView2 has no Cast (no Chromecast for tabs), so
+            // Windows casts the whole screen to a wireless display.
+            "cast_screen" => {
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer")
+                        .arg("ms-settings-connectabledevices:devicediscovery")
+                        .spawn();
+                    self.toast(
+                        engine,
+                        window,
+                        "Pick your TV or wireless display to cast the screen (Win+K also opens Cast). Casting single tabs to Chromecast is not possible in dsurf.",
+                    );
+                }
+                #[cfg(not(windows))]
+                self.toast(
+                    engine,
+                    window,
+                    "Casting is not available in dsurf on this system",
+                );
+                false
+            }
+            // Developers: see the page at phone, tablet or laptop size
+            // (Ctrl+Shift+M steps through them; "device": "off" etc. picks).
+            "device_preview" => {
+                let Some(t) = tab.or_else(|| self.windows.get(&window).and_then(Model::active))
+                else {
+                    return false;
+                };
+                let cur = self.device_mode.get(&t).copied().unwrap_or(0);
+                let next = match v.get("device").and_then(Value::as_str) {
+                    Some("phone") => 1,
+                    Some("tablet") => 2,
+                    Some("laptop") => 3,
+                    Some("off") => 0,
+                    _ => (cur + 1) % DEVICES.len(),
+                };
+                let (name, w, h, dpr, mobile) = DEVICES[next];
+                if next == 0 {
+                    self.device_mode.remove(&t);
+                    let _ =
+                        engine.devtools_call(t, "Emulation.clearDeviceMetricsOverride", json!({}));
+                    let _ = engine.devtools_call(
+                        t,
+                        "Emulation.setTouchEmulationEnabled",
+                        json!({"enabled": false}),
+                    );
+                    let _ = engine.devtools_call(
+                        t,
+                        "Emulation.setUserAgentOverride",
+                        json!({"userAgent": ""}),
+                    );
+                } else {
+                    self.device_mode.insert(t, next);
+                    let _ = engine.devtools_call(
+                        t,
+                        "Emulation.setDeviceMetricsOverride",
+                        json!({"width": w, "height": h, "deviceScaleFactor": dpr, "mobile": mobile}),
+                    );
+                    let _ = engine.devtools_call(
+                        t,
+                        "Emulation.setTouchEmulationEnabled",
+                        json!({"enabled": mobile, "maxTouchPoints": 5}),
+                    );
+                    let ua = if mobile {
+                        if w < 600 {
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        } else {
+                            "Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                        }
+                    } else {
+                        ""
+                    };
+                    let _ = engine.devtools_call(
+                        t,
+                        "Emulation.setUserAgentOverride",
+                        json!({"userAgent": ua}),
+                    );
+                }
+                let _ = engine.reload(t, false);
+                let msg = if next == 0 {
+                    "Back to the normal page size".to_owned()
+                } else {
+                    format!("Previewing as {name} ({w}×{h}) · Ctrl+Shift+M for the next size")
+                };
+                self.toast(engine, window, &msg);
+                false
+            }
+            "tab_new_window" => {
+                if let Some(t) = v.get("tab").and_then(Value::as_u64).map(TabId).or(tab) {
+                    self.tab_to_new_window(engine, window, t, None);
+                }
                 true
             }
             "new_window" => {
@@ -3352,6 +3921,77 @@ impl Browser {
                 self.reopen_closed(engine, window);
                 true
             }
+            // Ctrl+Tab (by recent use): a strip of tab cards; Tab moves,
+            // letting go of Ctrl switches (dsurf watches the key itself).
+            "next_tab" | "prev_tab" if crate::prefs::with(|p| p.ctrl_tab_mru) && ctrl_down() => {
+                let forward = cmd == "next_tab";
+                if let Some((list, i)) = self.switching.get_mut(&window) {
+                    let n = list.len();
+                    *i = if forward {
+                        (*i + 1) % n
+                    } else {
+                        (*i + n - 1) % n
+                    };
+                    let i = *i;
+                    engine.float_execute(
+                        window,
+                        &format!("window.dsurf && dsurf.switcherSel && dsurf.switcherSel({i})"),
+                    );
+                    return false;
+                }
+                let list = model(self, window).recent_order();
+                if list.len() < 2 {
+                    return false;
+                }
+                let i = if forward { 1 } else { list.len() - 1 };
+                let cards: Vec<Value> = list.iter().map(|t| self.tab_json(engine, *t)).collect();
+                self.switching.insert(window, (list, i));
+                engine.float_show(window);
+                engine.float_execute(
+                    window,
+                    &format!(
+                        "window.dsurf && dsurf.switcher && dsurf.switcher({}, {i})",
+                        Value::from(cards)
+                    ),
+                );
+                engine.float_focus(window);
+                schedule_switch_poll(window);
+                false
+            }
+            // Debug builds: the switcher without the Ctrl watch (screenshots).
+            #[cfg(debug_assertions)]
+            "debug_switcher" => {
+                let list = model(self, window).recent_order();
+                if list.len() >= 2 {
+                    let cards: Vec<Value> =
+                        list.iter().map(|t| self.tab_json(engine, *t)).collect();
+                    self.switching.insert(window, (list, 1));
+                    engine.float_show(window);
+                    engine.float_execute(
+                        window,
+                        &format!(
+                            "window.dsurf && dsurf.switcher && dsurf.switcher({}, 1)",
+                            Value::from(cards)
+                        ),
+                    );
+                }
+                false
+            }
+            "switch_poll" => {
+                if self.switching.contains_key(&window) {
+                    if ctrl_down() {
+                        schedule_switch_poll(window);
+                    } else {
+                        self.switch_commit(engine, window, None);
+                    }
+                }
+                false
+            }
+            "switch_commit" => {
+                let i = v.get("index").and_then(Value::as_u64).map(|x| x as usize);
+                self.switch_commit(engine, window, i);
+                false
+            }
             "next_tab" | "prev_tab" => {
                 let mru = crate::prefs::with(|p| p.ctrl_tab_mru);
                 let m = model(self, window);
@@ -3416,6 +4056,71 @@ impl Browser {
                 }
                 false
             }
+            "menu_pick" | "menu_close" => {
+                let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
+                if let Some((_, _, page)) = self.open_menu.filter(|(_, open, _)| *open == id) {
+                    self.open_menu = None;
+                    engine.menu_hide(window);
+                    let cmd = (cmd == "menu_pick")
+                        .then(|| v.get("item").and_then(Value::as_i64))
+                        .flatten()
+                        .and_then(|c| i32::try_from(c).ok());
+                    // The page takes the keyboard back first: Chromium
+                    // drops a menu pick for a page without the focus.
+                    engine.focus_tab(page);
+                    let e = engine.clone();
+                    dsurf_engine_tauri::post_ui_delayed(60, move || {
+                        e.context_menu_answer(id, cmd);
+                    });
+                }
+                false
+            }
+            // Debug builds: evaluate $DSURF_DEBUG_JS in the active page and
+            // log the answer.
+            #[cfg(debug_assertions)]
+            "debug_eval" => {
+                let js = std::env::var("DSURF_DEBUG_JS").unwrap_or_else(|_| "location.href".into());
+                if let Some(t) = self.windows.get(&window).and_then(Model::active)
+                    && let Ok(call) = engine.devtools_call(
+                        t,
+                        "Runtime.evaluate",
+                        json!({"expression": js, "awaitPromise": true, "returnByValue": true, "userGesture": true}),
+                    )
+                {
+                    self.debug_calls.insert(call);
+                }
+                false
+            }
+            // Debug builds: right-click the middle of the active page (tests).
+            #[cfg(debug_assertions)]
+            "debug_right_click" => {
+                if let Some(t) = self.windows.get(&window).and_then(Model::active) {
+                    for kind in ["mousePressed", "mouseReleased"] {
+                        let _ = engine.devtools_call(
+                            t,
+                            "Input.dispatchMouseEvent",
+                            json!({"type": kind, "x": 200, "y": 200, "button": "right", "clickCount": 1}),
+                        );
+                    }
+                }
+                false
+            }
+            "menu_ready" => {
+                self.push_state(engine, window);
+                engine.menu_ready(window);
+                false
+            }
+            "menu_resize" => {
+                let num = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                if self.open_menu.is_some() {
+                    engine.menu_resize(
+                        window,
+                        num("w").clamp(160.0, 420.0),
+                        num("h").clamp(40.0, 700.0),
+                    );
+                }
+                false
+            }
             "download_keep" | "download_drop" => {
                 let id = v.get("check").and_then(Value::as_u64).unwrap_or(0);
                 if let Some(name) = self.save_checks.remove(&id) {
@@ -3470,9 +4175,15 @@ impl Browser {
                 }
                 true
             }
+            "swap_split" => {
+                model(self, window).swap_split();
+                self.apply(engine, window);
+                true
+            }
             "move_tab" => {
                 if let (Some(tab), Some(i)) = (tab, v.get("index").and_then(Value::as_u64)) {
                     model(self, window).move_tab(tab, usize::try_from(i).unwrap_or(0));
+                    self.apply(engine, window);
                     self.dirty.insert(window);
                 }
                 true
@@ -3522,35 +4233,52 @@ impl Browser {
                 true
             }
             "toggle_split" => {
-                let m = model(self, window);
-                if m.split.is_empty() {
-                    // Split the active tab with the next one in the list.
-                    let order: Vec<TabId> = m.workspace().ordered().collect();
-                    if let Some(a) = m.active()
-                        && let Some(i) = order.iter().position(|t| *t == a)
-                    {
-                        let other = order
-                            .get(i + 1)
-                            .or_else(|| i.checked_sub(1).and_then(|j| order.get(j)));
-                        if let Some(&o) = other {
-                            // Panes follow sidebar order.
-                            let pair = if order.iter().position(|t| *t == o) < Some(i) {
-                                [o, a]
-                            } else {
-                                [a, o]
-                            };
-                            m.split(&pair);
-                        }
-                    }
+                if model(self, window).split.is_empty() {
+                    // The other side asks which tab to show ("pick a tab").
+                    self.open_split_picker(engine, window);
                 } else {
-                    m.unsplit();
+                    model(self, window).unsplit();
+                    self.drop_split_picker(engine, window);
                 }
                 self.apply(engine, window);
                 true
             }
             "unsplit" => {
                 model(self, window).unsplit();
+                self.drop_split_picker(engine, window);
                 self.apply(engine, window);
+                true
+            }
+            // The split picker: a tab, or an address / search, for its side.
+            "pick_tab" | "pick_url" => {
+                let chosen = if cmd == "pick_tab" {
+                    v.get("tab").and_then(Value::as_u64).map(TabId)
+                } else if !text.trim().is_empty() {
+                    omnibox::resolve_input(text, &search_template())
+                        .and_then(|url| self.open_tab(engine, window, &url, true))
+                } else {
+                    None
+                };
+                let Some(chosen) = chosen else { return false };
+                let Some(pick) = self.split_picker.get(&window).copied() else {
+                    return false;
+                };
+                let m = model(self, window);
+                let mut group: Vec<TabId> = m
+                    .split
+                    .iter()
+                    .copied()
+                    .filter(|t| *t != pick && *t != chosen)
+                    .collect();
+                group.push(chosen);
+                m.unsplit();
+                if group.len() >= 2 {
+                    m.split(&group);
+                }
+                m.activate(chosen);
+                self.drop_split_picker(engine, window);
+                self.apply(engine, window);
+                engine.focus_tab(chosen);
                 true
             }
             "new_workspace" => {
@@ -3669,10 +4397,15 @@ impl Browser {
                 // too, but not on every platform.)
                 let at = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f.round() as i32);
                 let dragged = v.get("tab").and_then(Value::as_u64).map(TabId);
-                if let (Some(dragged), Some(x), Some(y)) = (dragged, at("x"), at("y"))
-                    && let Some(onto) = engine.tab_at_screen(window, x, y)
-                {
-                    self.drop_tab_on(engine, onto, dragged);
+                if let (Some(dragged), Some(x), Some(y)) = (dragged, at("x"), at("y")) {
+                    if let Some(onto) = engine.tab_at_screen(window, x, y) {
+                        self.drop_tab_on(engine, onto, dragged);
+                    } else if engine.outside_window(window, x, y) {
+                        // Dragged out of dsurf: the page opens in a window of
+                        // its own there (not for private tabs: that window
+                        // would not be private).
+                        self.tab_to_new_window(engine, window, dragged, Some((x, y)));
+                    }
                 }
                 false
             }
@@ -3732,6 +4465,7 @@ impl Browser {
                     window,
                     &format!("window.dsurf && dsurf.startSuggest && dsurf.startSuggest({q}, {list}, {marks})"),
                 );
+                self.web_suggest(window, text, false);
                 false
             }
             "start_search" => {
@@ -3920,6 +4654,7 @@ impl Browser {
                 false
             }
             "float_close" => {
+                self.switching.remove(&window);
                 engine.float_hide(window);
                 if v.get("focus_content")
                     .and_then(Value::as_bool)
@@ -4253,6 +4988,43 @@ impl Browser {
                 }
                 true
             }
+            // Sort this space's tabs (not pinned ones, not folders): by
+            // name, by site, most recently used, or the order they opened.
+            "sort_tabs" => {
+                let by = v
+                    .get("by")
+                    .and_then(Value::as_str)
+                    .unwrap_or("name")
+                    .to_owned();
+                let tabs = model(self, window).loose_tabs();
+                let mut keyed: Vec<(String, u64, TabId)> = tabs
+                    .iter()
+                    .map(|t| {
+                        let (url, title) = engine
+                            .tab_state(*t)
+                            .map(|s| (s.current().url.clone(), s.current().title.clone()))
+                            .unwrap_or_default();
+                        let site = omnibox::host_of(&url)
+                            .unwrap_or("")
+                            .trim_start_matches("www.")
+                            .to_lowercase();
+                        let seen = self.meta.get(t).map_or(0, |m| m.last_seen);
+                        let key = match by.as_str() {
+                            "site" => format!("{site}\u{1}{}", title.to_lowercase()),
+                            _ => title.to_lowercase(),
+                        };
+                        (key, seen, *t)
+                    })
+                    .collect();
+                match by.as_str() {
+                    "recent" => keyed.sort_by_key(|k| std::cmp::Reverse(k.1)),
+                    "opened" => keyed.sort_by_key(|k| k.2.0),
+                    _ => keyed.sort_by(|a, b| a.0.cmp(&b.0)),
+                }
+                let order: Vec<TabId> = keyed.into_iter().map(|k| k.2).collect();
+                model(self, window).set_loose_order(&order);
+                true
+            }
             "tidy_up" => {
                 // Unpinned tabs in this space nobody looked at for half an
                 // hour go away (reopen them from History or Ctrl+Shift+T).
@@ -4500,6 +5272,9 @@ impl Browser {
                     window,
                     &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks})"),
                 );
+                if cmd == "history_search" {
+                    self.web_suggest(window, text, true);
+                }
                 false
             }
             "show_history" => {
@@ -4804,6 +5579,19 @@ impl Browser {
                 if self.agents.contains_key(&window) || text.trim().is_empty() {
                     return false;
                 }
+                // "Remember that …": kept for every later run, no page task.
+                if let Some(fact) = crate::skills::remember_request(text) {
+                    let answer = if crate::skills::remember(&fact) {
+                        format!(
+                            "I'll remember that: **{fact}**. You can see and remove what I remember in Settings › AI Agent."
+                        )
+                    } else {
+                        format!("I already remember that: **{fact}**.")
+                    };
+                    let e = json!({"kind": "done", "answer": answer});
+                    engine.dock_execute(window, &format!("window.dsurf && dsurf.agentEvent({e})"));
+                    return false;
+                }
                 let Some(tab) = tab else {
                     return false;
                 };
@@ -5077,6 +5865,9 @@ impl Browser {
                 if let Some(changed) = self.run_calendar(engine, window, c, v, tab) {
                     return changed;
                 }
+                if let Some(changed) = self.run_shared(engine, window, c, v) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_hub(engine, window, c, v, tab) {
                     return changed;
                 }
@@ -5304,6 +6095,7 @@ impl Browser {
         let script = format!("window.dsurf && dsurf.update({state})");
         engine.ui_execute(window, &script);
         engine.float_execute(window, &script);
+        engine.menu_execute(window, &script);
         engine.dock_execute(window, &script);
         if engine.topbar_visible(window) {
             engine.topbar_execute(window, &script);

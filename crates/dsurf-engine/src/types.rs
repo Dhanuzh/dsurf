@@ -251,6 +251,22 @@ pub enum EngineEvent {
         /// The page that started it.
         origin: String,
     },
+    /// A page's right-click menu, for the browser to draw (glass). `items`
+    /// is JSON: `[{label, cmd, kind, enabled, checked, keys, children}]`.
+    /// Answer with `context_menu_answer(id, picked command or None)`.
+    ContextMenu {
+        tab: TabId,
+        id: u64,
+        items: String,
+        /// Where it was asked for, in the page view's pixels.
+        x: i32,
+        y: i32,
+    },
+    /// Files from another app were dropped on the sidebar.
+    FilesDropped {
+        window: WindowId,
+        paths: Vec<String>,
+    },
     /// Download progress. `tab` is the tab that started it, if known.
     DownloadUpdated {
         tab: Option<TabId>,

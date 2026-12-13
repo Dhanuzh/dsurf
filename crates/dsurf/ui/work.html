@@ -45,8 +45,16 @@
   <form id="composer" autocomplete="off">
     <i data-ic="sparkle" class="accent-ic"></i>
     <textarea id="goal" rows="1" placeholder="Describe an outcome… e.g. compare three uptime monitors for a small team"></textarea>
+    <select id="skill" class="skill-pick" title="Method: a saved skill shapes the plan and the write-up" aria-label="Skill"></select>
     <button class="btn primary" id="go" type="submit"><i data-ic="paper-plane-right" class="sm"></i>Start</button>
   </form>
+  <div id="skills-dlg" class="skills-dlg" hidden role="dialog" aria-modal="true" aria-label="Skills">
+    <div class="card">
+      <div class="sk-head"><b>Skills</b><span class="muted">Your methods for a Work: how to research and what the result should look like.</span></div>
+      <div id="sk-list"></div>
+      <div class="sk-foot"><button class="btn small" id="sk-add" type="button">Add a skill</button><span class="grow"></span><button class="btn small" id="sk-cancel" type="button">Cancel</button><button class="btn primary small" id="sk-save" type="button">Save</button></div>
+    </div>
+  </div>
   <div id="note" class="model-note" hidden></div>
 </main>
 <div id="toast" hidden role="status"></div>

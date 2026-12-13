@@ -16,6 +16,9 @@ pub mod ui_host;
 #[cfg(windows)]
 mod win;
 
+#[cfg(windows)]
+use window_vibrancy::{apply_mica, clear_mica};
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +31,7 @@ use dsurf_engine::{
 };
 use serde_json::{Value, json};
 use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
-use tauri::window::{Color, Effect, EffectsBuilder, WindowBuilder};
+use tauri::window::{Color, WindowBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
 pub use ui_host::{UiCommand, UiConfig, UiFiles, query_param, ui_origin, ui_url};
@@ -261,6 +264,9 @@ fn trace(msg: &str) {
 // ---------------------------------------------------------------- state
 
 /// Shared engine state.
+/// A right-click menu waiting for its page: where, size, fill script.
+type PendingMenu = (Option<(TabId, i32, i32)>, f64, f64, String);
+
 struct Shared {
     app: AppHandle,
     config: EngineConfig,
@@ -272,6 +278,10 @@ struct Shared {
     hide_next_window: AtomicBool,
     /// Windows 11 Mica behind the sidebar and window frame.
     glass: AtomicBool,
+    /// Right-click menus asked for before their window's page had loaded.
+    menu_pending: Mutex<HashMap<WindowId, PendingMenu>>,
+    /// Windows whose right-click menu page has loaded.
+    menu_loaded: Mutex<HashSet<WindowId>>,
 }
 
 #[derive(Default)]
@@ -577,6 +587,8 @@ impl WebEngine {
             download_dir: Mutex::new(download_dir),
             hide_next_window: AtomicBool::new(false),
             glass: AtomicBool::new(false),
+            menu_pending: Mutex::new(HashMap::new()),
+            menu_loaded: Mutex::new(HashSet::new()),
         });
         let weak = Arc::downgrade(&shared);
         match SHARED.get() {
@@ -847,11 +859,7 @@ impl WebEngine {
                 w.background,
             )
         };
-        apply_window_fill(
-            &native,
-            bg,
-            self.shared.glass.load(Ordering::Relaxed),
-        );
+        apply_window_fill(&native, bg, self.shared.glass.load(Ordering::Relaxed));
         // Sidebar.
         if let Some(ui) = self.view(&format!("{label}-ui")) {
             if side_visible && side_w > 0.0 {
@@ -963,18 +971,36 @@ impl WebEngine {
             raise(&ui);
         }
         // Command bar.
+        let host = self.float_host(&label);
         if let Some(v) = self.view(&format!("{label}-float")) {
             if float {
                 let width = content.w.min(FLOAT_WIDTH) - 32.0;
-                Rect {
+                let r = Rect {
                     x: content.x + (content.w - width) / 2.0,
                     y: FLOAT_TOP,
                     w: width,
                     h: f64::from(float_h),
+                };
+                if let Some(h) = &host {
+                    // Its own window: placed in screen coordinates.
+                    if let (Ok(pos), Ok(scale)) = (native.inner_position(), native.scale_factor()) {
+                        let _ = h.set_position(tauri::PhysicalPosition::new(
+                            pos.x + (r.x * scale).round() as i32,
+                            pos.y + (r.y * scale).round() as i32,
+                        ));
+                        let _ = h.set_size(LogicalSize::new(r.w, r.h));
+                        let _ = v.set_position(LogicalPosition::new(0.0, 0.0));
+                        let _ = v.set_size(LogicalSize::new(r.w, r.h));
+                        let _ = v.show();
+                        let _ = h.show();
+                    }
+                } else {
+                    r.place(&v);
+                    let _ = v.show();
+                    raise(&v);
                 }
-                .place(&v);
-                let _ = v.show();
-                raise(&v);
+            } else if let Some(h) = &host {
+                let _ = h.hide();
             } else {
                 Rect {
                     x: 0.0,
@@ -1078,13 +1104,24 @@ impl WebEngine {
             .visible(!hidden)
             .build()
             .map_err(|e| EngineError::Backend(format!("window: {e}")))?;
-        apply_window_fill(&native, UI_BACKGROUND, self.shared.glass.load(Ordering::Relaxed));
+        apply_window_fill(
+            &native,
+            UI_BACKGROUND,
+            self.shared.glass.load(Ordering::Relaxed),
+        );
+        #[cfg(windows)]
+        if let Ok(hwnd) = native.hwnd() {
+            win::hook_frame(hwnd, self.shared.clone(), window);
+        }
         if let Some(ui) = &self.shared.config.ui {
             let url = Url::parse(&ui_url(window, "index.html"))
                 .map_err(|e| EngineError::Backend(e.to_string()))?;
             // Transparent so the glass behind it shows; the page paints its
             // own opaque background when glass is off.
-            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true);
+            // WebView2's own drop: links and images reach the page, files
+            // come back with their paths (see win::attach_ui).
+            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true)
+                .disable_drag_drop_handler();
             native
                 .add_child(
                     b,
@@ -1095,7 +1132,9 @@ impl WebEngine {
         }
         let shared = self.shared.clone();
         native.on_window_event(move |e| match e {
-            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::Moved(_)
+            | tauri::WindowEvent::ScaleFactorChanged { .. } => {
                 let engine = WebEngine {
                     shared: shared.clone(),
                 };
@@ -1215,8 +1254,13 @@ impl WebEngine {
             .zoom_hotkeys_enabled(false)
             .background_color(argb_color(0xFF_FF_FF_FF));
         if ui {
-            b = b.background_color(argb_color(UI_BACKGROUND));
+            // dsurf's own pages paint their background (glass: partly
+            // see-through over the window's glass).
+            b = b.transparent(true).background_color(Color(0, 0, 0, 0));
         } else {
+            // Files dragged in from Explorer go to the page itself (uploads,
+            // or the file opens in the tab), as in other browsers.
+            b = b.disable_drag_drop_handler();
             // Chrome extensions (WebView2). Every page view shares the
             // setting: views with different settings may not share a data
             // folder, and dsurf's own views keep theirs in "UI".
@@ -1342,6 +1386,15 @@ impl WebEngine {
             if let Some(n) = self.native(id) {
                 apply_window_fill(&n, bg, on);
             }
+            let label = self
+                .shared
+                .state()
+                .windows
+                .get(&id)
+                .map(|w| w.label.clone());
+            if let Some(h) = label.and_then(|l| self.float_host(&l)) {
+                self.float_host_glass(&h);
+            }
         }
     }
 
@@ -1399,6 +1452,46 @@ impl WebEngine {
         let Some(native) = self.native(window) else {
             return;
         };
+        // Windows 11: the bar is its own small window over dsurf, so the
+        // glass behind it blurs the page and desktop (a view inside the
+        // window cannot see the page under it).
+        if glass_supported() {
+            let Ok(url) = Url::parse(&ui_url(window, "float.html?pop=1")) else {
+                return;
+            };
+            let b = ui_builder(&format!("{label}-float"), url, &self.shared, window, true);
+            let host = WindowBuilder::new(self.app(), format!("{label}-floatwin"))
+                .title("dsurf")
+                .decorations(false)
+                .transparent(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .shadow(true)
+                .visible(false)
+                .inner_size(600.0, 120.0)
+                .parent(&native)
+                .and_then(WindowBuilder::build);
+            let Ok(host) = host else {
+                return;
+            };
+            self.float_host_glass(&host);
+            #[cfg(windows)]
+            if let Ok(hwnd) = host.hwnd() {
+                win::hook_frame(hwnd, self.shared.clone(), window);
+            }
+            if host
+                .add_child(
+                    b,
+                    LogicalPosition::new(0.0, 0.0),
+                    LogicalSize::new(600.0, 120.0),
+                )
+                .is_ok()
+                && let Some(w) = self.shared.state().windows.get_mut(&window)
+            {
+                w.float_created = true;
+            }
+            return;
+        }
         let Ok(url) = Url::parse(&ui_url(window, "float.html")) else {
             return;
         };
@@ -1415,9 +1508,215 @@ impl WebEngine {
         }
     }
 
+    /// The command bar's own window (Windows 11), if it has one.
+    fn float_host(&self, label: &str) -> Option<tauri::Window> {
+        self.app().get_window(&format!("{label}-floatwin"))
+    }
+
+    /// Glass (or clear) behind the command bar's window, rounded corners.
+    fn float_host_glass(&self, host: &tauri::Window) {
+        let _ = host.set_background_color(Some(Color(0, 0, 0, 0)));
+        #[cfg(windows)]
+        if let Ok(hwnd) = host.hwnd() {
+            win::round_corners(hwnd);
+            win::set_glass(
+                hwnd,
+                self.shared.glass.load(Ordering::Relaxed) && win::supports_acrylic(),
+                true,
+            );
+        }
+    }
+
     /// Create the command bar ahead of time, hidden (it opens instantly).
     pub fn float_prepare(&self, window: WindowId) {
         self.float_prepare_view(window);
+    }
+
+    /// The right-click menu's page loaded: show a menu asked for meanwhile.
+    pub fn menu_ready(&self, window: WindowId) {
+        lock(&self.shared.menu_loaded).insert(window);
+        let pending = lock(&self.shared.menu_pending).remove(&window);
+        if let Some((at, w, h, script)) = pending {
+            self.menu_show(window, at, w, h, &script);
+        }
+    }
+
+    /// The glass right-click menu's window (Windows 11), made on the first
+    /// right-click in `window` and kept, hidden, for the next ones.
+    fn menu_prepare(&self, window: WindowId) {
+        if !glass_supported() || self.shared.config.ui.is_none() {
+            return;
+        }
+        let Some(native) = self.native(window) else {
+            return;
+        };
+        let Some(label) = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| w.label.clone())
+        else {
+            return;
+        };
+        if self.app().get_window(&format!("{label}-menuwin")).is_some() {
+            return;
+        }
+        let Ok(url) = Url::parse(&ui_url(window, "menu.html")) else {
+            return;
+        };
+        let host = WindowBuilder::new(self.app(), format!("{label}-menuwin"))
+            .title("dsurf")
+            .decorations(false)
+            .transparent(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(true)
+            .visible(false)
+            .inner_size(240.0, 200.0)
+            .parent(&native)
+            .and_then(WindowBuilder::build);
+        let Ok(host) = host else {
+            return;
+        };
+        self.float_host_glass(&host);
+        let b = ui_builder(&format!("{label}-menu"), url, &self.shared, window, true);
+        let _ = host.add_child(
+            b,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(240.0, 200.0),
+        );
+    }
+
+    /// Show the glass right-click menu at the mouse pointer: `w`×`h` DIP,
+    /// filled by `script` (run in menu.html).
+    /// `at`: the page view and the point in it (pixels) it was asked for;
+    /// `None` = the mouse pointer.
+    pub fn menu_show(
+        &self,
+        window: WindowId,
+        at: Option<(TabId, i32, i32)>,
+        w: f64,
+        h: f64,
+        script: &str,
+    ) -> bool {
+        self.menu_prepare(window);
+        if !lock(&self.shared.menu_loaded).contains(&window) {
+            // First menu in this window: shown once its page has loaded.
+            lock(&self.shared.menu_pending).insert(window, (at, w, h, script.to_owned()));
+            return true;
+        }
+        let Some(label) = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|x| x.label.clone())
+        else {
+            return false;
+        };
+        let (Some(host), Some(view), Some(native)) = (
+            self.app().get_window(&format!("{label}-menuwin")),
+            self.view(&format!("{label}-menu")),
+            self.native(window),
+        ) else {
+            return false;
+        };
+        let scale = native.scale_factor().unwrap_or(1.0);
+        #[cfg(windows)]
+        let (mut x, mut y) = win::cursor_pos();
+        #[cfg(not(windows))]
+        let (mut x, mut y) = (0, 0);
+        if let Some((tab, px, py)) = at
+            && let Some(v) = self.tab_view(tab)
+            && let (Ok(vp), Ok(wp)) = (v.position(), native.inner_position())
+        {
+            x = wp.x + vp.x + px;
+            y = wp.y + vp.y + py;
+        }
+        // Keep it on the screen the pointer is on.
+        let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        if let Ok(Some(m)) = native.current_monitor() {
+            let (mx, my) = (m.position().x, m.position().y);
+            let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+            if x + pw > mx + mw {
+                x = (x - pw).max(mx);
+            }
+            if y + ph > my + mh {
+                y = (y - ph).max(my);
+            }
+        }
+        // Full size first, then the items (a view that grows after drawing
+        // can leave its new strip unpainted).
+        let _ = host.set_position(tauri::PhysicalPosition::new(x, y));
+        let _ = host.set_size(LogicalSize::new(w, h));
+        let _ = view.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = view.set_size(LogicalSize::new(w, h));
+        let _ = view.eval(script);
+        let _ = host.show();
+        let _ = host.set_focus();
+        let _ = view.set_focus();
+        #[cfg(windows)]
+        if let Ok(hwnd) = native.hwnd() {
+            win::keep_active_look(hwnd);
+        }
+        true
+    }
+
+    /// Resize the open menu (a submenu was opened).
+    pub fn menu_resize(&self, window: WindowId, w: f64, h: f64) {
+        let Some(label) = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|x| x.label.clone())
+        else {
+            return;
+        };
+        if let (Some(host), Some(view)) = (
+            self.app().get_window(&format!("{label}-menuwin")),
+            self.view(&format!("{label}-menu")),
+        ) {
+            let _ = host.set_size(LogicalSize::new(w, h));
+            let _ = view.set_size(LogicalSize::new(w, h));
+        }
+    }
+
+    /// Run JavaScript in the right-click menu's page.
+    pub fn menu_execute(&self, window: WindowId, script: &str) {
+        let label = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|x| format!("{}-menu", x.label));
+        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            let _ = v.eval(script);
+        }
+    }
+
+    pub fn menu_hide(&self, window: WindowId) {
+        let Some(label) = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|x| x.label.clone())
+        else {
+            return;
+        };
+        if let Some(host) = self.app().get_window(&format!("{label}-menuwin")) {
+            let _ = host.hide();
+        }
+    }
+
+    /// Answer a `ContextMenu` event: the picked command, or `None`.
+    pub fn context_menu_answer(&self, id: u64, cmd: Option<i32>) {
+        #[cfg(windows)]
+        win::answer_menu(id, cmd);
+        #[cfg(not(windows))]
+        let _ = (id, cmd);
     }
 
     pub fn float_resize(&self, window: WindowId, height: i32) {
@@ -1435,9 +1734,22 @@ impl WebEngine {
             .state()
             .windows
             .get(&window)
-            .map(|w| format!("{}-float", w.label));
-        if let Some(v) = label.and_then(|l| self.view(&l)) {
+            .map(|w| w.label.clone());
+        let Some(label) = label else { return };
+        if let Some(h) = self.float_host(&label) {
+            let _ = h.set_focus();
+        }
+        if let Some(v) = self.view(&format!("{label}-float")) {
             let _ = v.set_focus();
+        }
+        // The bar's window is active now; dsurf's window keeps its active
+        // look so the glass behind the sidebar does not turn solid.
+        #[cfg(windows)]
+        if self.float_host(&label).is_some()
+            && let Some(n) = self.native(window)
+            && let Ok(hwnd) = n.hwnd()
+        {
+            win::keep_active_look(hwnd);
         }
     }
 
@@ -1510,7 +1822,7 @@ impl WebEngine {
                     return;
                 };
                 let Ok(u) = Url::parse(&url) else { return };
-                let b = ui_builder(&dock_label, u, &self.shared, window, false);
+                let b = ui_builder(&dock_label, u, &self.shared, window, true);
                 if native
                     .add_child(
                         b,
@@ -1575,7 +1887,7 @@ impl WebEngine {
                     return;
                 };
                 let Ok(u) = Url::parse(&url) else { return };
-                let b = ui_builder(&label, u, &self.shared, window, false);
+                let b = ui_builder(&label, u, &self.shared, window, true);
                 if native
                     .add_child(
                         b,
@@ -1706,6 +2018,36 @@ impl WebEngine {
     }
 
     /// The page under screen point (`x`, `y`) in physical pixels.
+    /// Whether screen point (`x`, `y`) is outside `window`.
+    pub fn outside_window(&self, window: WindowId, x: i32, y: i32) -> bool {
+        let Some(native) = self.native(window) else {
+            return false;
+        };
+        let (Ok(pos), Ok(size)) = (native.outer_position(), native.outer_size()) else {
+            return false;
+        };
+        let scale = native.scale_factor().unwrap_or(1.0);
+        // Drag coordinates come in DIP; the window in pixels.
+        let (px, py) = ((f64::from(x) * scale) as i32, (f64::from(y) * scale) as i32);
+        let inside = |x: i32, y: i32| {
+            x >= pos.x
+                && y >= pos.y
+                && x < pos.x + size.width as i32
+                && y < pos.y + size.height as i32
+        };
+        !inside(x, y) && !inside(px, py)
+    }
+
+    /// Move `window` so its top-left corner is near screen point (`x`, `y`).
+    pub fn place_window(&self, window: WindowId, x: i32, y: i32) {
+        if let Some(n) = self.native(window) {
+            let _ = n.set_position(tauri::PhysicalPosition::new(
+                (x - 120).max(0),
+                (y - 20).max(0),
+            ));
+        }
+    }
+
     pub fn tab_at_screen(&self, window: WindowId, x: i32, y: i32) -> Option<TabId> {
         let native = self.native(window)?;
         let origin = native.inner_position().ok()?;
@@ -2295,17 +2637,28 @@ pub fn glass_supported() -> bool {
 
 /// Paint the window behind the views: solid, or clear with Mica on top.
 fn apply_window_fill(native: &tauri::Window, argb: u32, glass: bool) {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
+        // Dark glass unless the window colour is light.
+        let (r, g, b) = ((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+        let dark = r * 299 + g * 587 + b * 114 < 128_000;
+        let acrylic = win::supports_acrylic();
+        if let Ok(hwnd) = native.hwnd() {
+            win::set_glass(hwnd, glass && acrylic, dark);
+        }
         if glass {
             let _ = native.set_background_color(Some(Color(0, 0, 0, 0)));
-            let _ = native.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
+            if !acrylic {
+                let _ = apply_mica(native, Some(dark));
+            }
             return;
         }
-        let _ = native.set_effects(None::<tauri::utils::config::WindowEffectsConfig>);
+        if !acrylic {
+            let _ = clear_mica(native);
+        }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (glass, Effect::Mica, EffectsBuilder::new());
+    #[cfg(not(windows))]
+    let _ = glass;
     let _ = native.set_background_color(Some(argb_color(argb)));
 }
 

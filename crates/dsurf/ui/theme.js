@@ -132,6 +132,11 @@
       const opacity = t && typeof t.opacity === "number" ? t.opacity : 0.14;
       const glass = !!p.glass;
       setAttr(root, "data-glass", glass ? "1" : null);
+      // Glass strength 0…100 → how much of the solid colour stays on top.
+      const gs = typeof p.glass_strength === "number" ? clamp(p.glass_strength, 0, 100) : 50;
+      setVar(root, "--glass-tint", Math.round(72 - gs * 0.6) + "%");
+      setVar(root, "--glass-pop", Math.round(88 - gs * 0.55) + "%");
+      setVar(root, "--glass-page", Math.round(92 - gs * 0.45) + "%");
       if (glass || designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
       else { last.delete("--space-gradient"); root.style.removeProperty("--space-gradient"); }
       setVar(root, "--grain", String(t && typeof t.texture === "number" ? clamp(t.texture, 0, 1) * 0.6 : 0));

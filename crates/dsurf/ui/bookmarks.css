@@ -3,6 +3,9 @@
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text); font: 12.5px/1 var(--font); user-select: none; }
 /* Same colour as the frame around the page, so the closed strip disappears. */
 body { background: var(--frame, var(--bg-solid)); }
+/* Glass: the strip is see-through like the frame around it. */
+html[data-glass], html[data-glass] body { background: transparent; }
+html[data-glass] body.open, html[data-glass] body:hover { background: color-mix(in srgb, var(--bg) var(--glass-tint, 42%), transparent); }
 /* Closed: a thin strip; hovering it opens the bar. */
 #bar { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 4px 0 6px; -webkit-app-region: drag;
   opacity: 0; transform: translateY(-6px); transition: opacity var(--d2) var(--ease), transform var(--d2) var(--ease); }

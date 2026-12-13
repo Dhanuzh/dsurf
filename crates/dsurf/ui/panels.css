@@ -3,6 +3,10 @@
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text);
   font: var(--ui-font)/1.45 var(--font); letter-spacing: -.003em; }
 body { background: var(--bg-solid); position: relative; isolation: isolate; display: flex; flex-direction: column; }
+/* Glass: dsurf's pages (Settings, Library, Notes…) let the window's glass
+   through, with enough colour left for easy reading. */
+html[data-glass] { background: transparent; }
+html[data-glass] body { background: color-mix(in srgb, var(--bg-solid) var(--glass-page, 70%), transparent); }
 body::before { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--space-gradient); opacity: .5; }
 .grain { z-index: -1; }
 button { font: inherit; color: inherit; }
@@ -615,7 +619,7 @@ body.calm .start-custom { top: 50px; }
 .start-search { position: relative; z-index: 40; }
 .start-search.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .start-sugg { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; display: flex; flex-direction: column; padding: 6px; gap: 1px;
-  background: var(--pop); border-radius: 0 0 14px 14px; box-shadow: var(--shadow-lg); backdrop-filter: blur(18px); }
+  background: var(--bg-solid); border-radius: 0 0 14px 14px; box-shadow: var(--shadow-lg); backdrop-filter: blur(18px); }
 .start-sugg .sg { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 10px; border-radius: 10px; text-align: left; color: var(--text); background: none; border: 0; font: inherit; cursor: default; }
 .start-sugg .sg.sel { background: var(--row-active); }
 .start-sugg .sg .fav, .start-sugg .sg img, .start-sugg .sg .ic { width: 16px; height: 16px; flex: none; }
@@ -626,3 +630,13 @@ body.calm .start-custom { top: 50px; }
 body.calm .start-sugg { border-radius: 0 0 18px 18px; }
 .start-sugg .sg .tfav { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 600; flex: none; overflow: hidden; }
 .start-sugg .sg .tfav img { width: 16px; height: 16px; }
+
+/* Start page: the "+" tile and a tile's right-click menu. */
+.tile.add .fav { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--hover); }
+.tile-menu { position: fixed; z-index: 60; display: flex; flex-direction: column; padding: 5px; min-width: 140px; border-radius: 10px; background: var(--pop); box-shadow: var(--shadow-lg); }
+.tile-menu button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; padding: 7px 10px; border-radius: 7px; }
+.tile-menu button:hover { background: var(--hover); }
+
+/* Welcome: the calendar link row. */
+.cal-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.cal-row .input { flex: 1; }

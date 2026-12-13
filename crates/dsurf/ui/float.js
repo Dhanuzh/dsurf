@@ -2,6 +2,7 @@
 // palette in one (opened with Ctrl+L / Ctrl+T / Ctrl+K or by clicking the
 // sidebar address).
 "use strict";
+if (new URLSearchParams(location.search).get("pop")) document.documentElement.setAttribute("data-pop", "1");
 
 const W = new URLSearchParams(location.search).get("w");
 const $ = (id) => document.getElementById(id);
@@ -34,8 +35,8 @@ const CMD_ICON = {
   share_email: "envelope-simple", split_layout_vertical: "columns", split_layout_horizontal: "rows", split_layout_grid: "squares-four",
   unsplit: "square", toggle_compact: "sidebar-simple", toggle_sidebar_side: "arrows-left-right", toggle_pin: "push-pin",
   reset_pinned: "arrow-counter-clockwise", toggle_essential: "star", rename_tab: "pencil-simple", new_folder: "folder-simple",
-  new_live_folder: "rss", refresh_feeds: "arrows-clockwise", new_workspace: "plus", next_workspace: "caret-right",
-  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad", open_calendar: "calendar-blank",
+  new_live_folder: "rss", refresh_feeds: "arrows-clockwise", shared_folder_new: "share-network", shared_folder_join: "share-network", new_workspace: "plus", next_workspace: "caret-right",
+  prev_workspace: "caret-left", theme_picker: "palette", cycle_workspace_theme: "drop", open_settings: "gear-six", open_agents: "robot", open_tasks: "check-square", open_notes: "notepad", open_calendar: "calendar-blank", paste_files: "copy-simple", pip: "frame-corners", cast_screen: "monitor", swap_split: "arrows-left-right", device_preview: "monitor", sort_tabs_name: "list", sort_tabs_site: "globe-simple", sort_tabs_recent: "clock-counter-clockwise",
   open_library: "books", boost_site: "magic-wand", share: "export", profile_new: "user-circle", open_settings_shortcuts: "keyboard",
   open_settings_mods: "paint-brush", open_settings_extensions: "puzzle-piece", route_site: "arrow-square-out", unroute_site: "x-circle", close_unpinned: "broom", tidy_up: "broom", little_window: "app-window", little_expand: "corners-out", close_duplicates: "copy-simple",
   unload_workspace: "moon", unload_other_workspaces: "moon", zap: "cursor-click", show_history: "clock-counter-clockwise",
@@ -77,6 +78,8 @@ const COMMANDS = [
   ["Rename tab", "rename_tab", "F2"],
     ["New folder", "new_folder", ""],
   ["New live folder (RSS/Atom feed)", "new_live_folder", ""],
+  ["New shared folder (OneDrive, Google Drive, Dropbox)", "shared_folder_new", ""],
+  ["Add a shared folder someone shared with you", "shared_folder_join", ""],
   ["Refresh live folders", "refresh_feeds", ""],
   ["New workspace", "new_workspace", ""],
   ["Next workspace", "next_workspace", "Ctrl+Alt+→"],
@@ -90,6 +93,14 @@ const COMMANDS = [
   ["Agent Center (running, finished and scheduled agents)", "open_agents", ""],
   ["Tasks (lists, week view)", "open_tasks", ""],
   ["Notes (folders, tags, history)", "open_notes", ""],
+  ["Paste copied files into the page (from File Explorer)", "paste_files", ""],
+  ["Picture in picture (video)", "pip", "Ctrl+Shift+]"],
+  ["Cast the screen to a TV or wireless display", "cast_screen", ""],
+  ["Swap split sides", "swap_split", ""],
+  ["Preview the page at phone, tablet or laptop size (developers)", "device_preview", "Ctrl+Shift+M"],
+  ["Sort tabs by name", "sort_tabs_name", ""],
+  ["Sort tabs by site", "sort_tabs_site", ""],
+  ["Sort tabs: most recently used first", "sort_tabs_recent", ""],
   ["Boost this site (colours, font, dark mode)", "boost_site", "Ctrl+Alt+B"],
   ["Share page…", "share", ""],
   ["New profile (separate logins for a space)", "profile_new", ""],
@@ -252,6 +263,7 @@ function favicon(t) {
   return span;
 }
 
+let webHits = [], webFor = "";
 function requestHistory(q) {
   clearTimeout(historyTimer);
   // Settings › Search: no history suggestions while typing (Ctrl+H still works).
@@ -299,6 +311,9 @@ function build() {
   if (!commandMode && q) {
     if (looksLikeUrl(q)) out.push({ group: "Go", text: q, icon: "globe-simple", run: (alt) => go(q, alt) });
     out.push({ group: "Go", text: `Search for "${q}"`, icon: "magnifying-glass", run: (alt) => go(q, alt) });
+    if (webFor === q) {
+      for (const s of webHits.slice(0, 5)) out.push({ group: "Suggestions", text: s, icon: "magnifying-glass", run: (alt) => go(s, alt) });
+    }
     if (!looksLikeUrl(q) && q.length > 2) {
       out.push({ group: "Go", text: `Ask the agent: ${q}`, icon: "sparkle", sub: "about this page", kbd: "Ctrl+Enter",
         run: () => { api("agent_ask", { text: q }); close(false); } });
@@ -413,10 +428,13 @@ const ASK = {
   profile_new: ["Profile name", ""],
     new_folder: ["Folder name", "Folder"],
   new_live_folder: ["Feed URL (RSS or Atom)", "https://"],
+  shared_folder_new: ["Name for the shared folder", "Team links"],
+  shared_folder_join: ["Path of the shared .dsurf.json file (or its folder)", ""],
   rename_tab: ["Tab name (empty = page title)", ""],
 };
 
 function runCommand(cmd) {
+  if (cmd.startsWith("sort_tabs_")) { api("sort_tabs", { by: cmd.slice(10) }); close(false); return; }
   if (cmd === "import_browser") { close(false); api("open_settings", { pane: "import" }); return; }
   if (cmd === "show_history") {
     mode = "history";
@@ -482,6 +500,40 @@ window.dsurf = {
     build();
   },
       showHistory() { runCommand("show_history"); },
+  webSuggest(q, list) {
+    if (q !== $("q").value.trim()) return; // stale
+    webFor = q;
+    webHits = Array.isArray(list) ? list : [];
+    build();
+  },
+  // Ctrl+Tab: cards of the tabs by recent use; dsurf moves the selection
+  // and switches when Ctrl is let go.
+  switcher(cards, i) {
+    mode = "switch";
+    showShare(null);
+    $("field").hidden = $("list").hidden = $("hint").hidden = true;
+    let box = $("switcher");
+    if (!box) { box = el("div", ""); box.id = "switcher"; $("bar").append(box); }
+    box.hidden = false;
+    box.replaceChildren(...cards.map((t, k) => {
+      const c = el("button", "sw-card");
+      c.type = "button";
+      const fav = el("span", "sw-fav");
+      fav.append(favicon(t));
+      c.append(fav, el("span", "sw-title", t.title || t.url || "New tab"), el("span", "sw-host", (t.url || "").replace(/^https?:\/\/(www\.)?/, "").split("/")[0]));
+      c.onmousedown = (e) => { e.preventDefault(); api("switch_commit", { index: k }); };
+      return c;
+    }));
+    this.switcherSel(i);
+    reportSize();
+  },
+  switcherSel(i) {
+    const box = $("switcher");
+    if (!box) return;
+    [...box.children].forEach((c, k) => c.classList.toggle("sel", k === i));
+    const s = box.children[i];
+    if (s) s.scrollIntoView({ block: "nearest", inline: "nearest" });
+  },
   historyResults(q, list, marks) {
     if (mode !== "history" && q !== $("q").value.trim()) return; // stale
     historyFor = q;
@@ -502,6 +554,7 @@ window.dsurf = {
   },
   open(m, text) {
     mode = m;
+    if ($("switcher")) $("switcher").hidden = true;
     showShare(null);
     if (m === "share") { $("field").hidden = $("list").hidden = $("hint").hidden = true; $("share").hidden = false; $("share").replaceChildren(); return; }
         if (m === "ask") {
@@ -570,7 +623,9 @@ function showShare(d) {
   reportSize();
   copy.focus();
 }
-document.addEventListener("keydown", (e) => { if (mode === "share" && e.key === "Escape") { e.preventDefault(); close(); } });
+document.addEventListener("keydown", (e) => {
+  if ((mode === "share" || mode === "switch") && e.key === "Escape") { e.preventDefault(); close(); }
+});
 window.addEventListener("load", () => setMode("magnifying-glass"));
 
 api("float_ready");

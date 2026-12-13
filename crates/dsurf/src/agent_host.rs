@@ -77,6 +77,14 @@ pub enum Op {
     },
     /// Time to look for newer versions of Web Store extensions.
     ExtCheck,
+    /// Search-engine suggestions for what is being typed.
+    WebSuggest {
+        window: WindowId,
+        q: String,
+        list: Vec<String>,
+        /// For the command bar (else the Start page).
+        float: bool,
+    },
     /// Time to fetch subscribed calendars again.
     CalendarRefresh,
     /// A subscribed calendar fetched (ICS text) or failed.
@@ -177,6 +185,18 @@ fn run_task(
     mode: Mode,
     history: &[(String, String)],
 ) -> Result<String, String> {
+    // What the user asked the agent to remember comes first (the model
+    // sees at most four earlier turns).
+    let with_memory: Vec<(String, String)>;
+    let history = match crate::skills::memory_turn() {
+        Some(m) => {
+            with_memory = std::iter::once(m)
+                .chain(history.iter().rev().take(3).rev().cloned())
+                .collect();
+            &with_memory[..]
+        }
+        None => history,
+    };
     if mode == Mode::Ask {
         return dsurf_agent::run::run(llm, host, goal, mode, history);
     }

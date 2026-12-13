@@ -2,6 +2,8 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text); font: var(--ui-font)/1.45 var(--font); letter-spacing: -.003em; }
 body { display: flex; background: var(--bg); position: relative; isolation: isolate; user-select: none; }
+html[data-glass] { background: transparent; }
+html[data-glass] body { background: color-mix(in srgb, var(--bg-solid) var(--glass-page, 70%), transparent); }
 body::before { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--space-gradient); opacity: .5; }
 .grain { z-index: -1; }
 button { font: inherit; color: inherit; }
@@ -122,3 +124,17 @@ button { font: inherit; color: inherit; }
 #toast { position: fixed; bottom: 96px; left: 50%; transform: translateX(-50%); background: var(--pop); padding: 8px 14px; border-radius: 12px;
   box-shadow: var(--shadow-lg); z-index: 60; display: flex; gap: 8px; align-items: center; }
 #toast .ic { color: var(--ok); }
+
+/* Skills: a method picked next to Start, and their editor. */
+.skill-pick { flex: none; max-width: 170px; margin-bottom: 6px; padding: 6px 8px; border-radius: 9px; border: 0; background: var(--control); color: var(--text); font: inherit; font-size: .9em; }
+.skills-dlg { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0,0,0,.35); }
+.skills-dlg[hidden] { display: none; }
+.skills-dlg .card { width: min(620px, calc(100% - 40px)); max-height: calc(100% - 60px); overflow: auto; padding: 16px; border-radius: 14px; background: var(--pop); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 10px; }
+.sk-head { display: flex; flex-direction: column; gap: 4px; }
+.sk-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px; background: var(--panel); }
+.sk-row .top { display: flex; gap: 6px; }
+.sk-row input, .sk-row textarea { font: inherit; color: var(--text); background: var(--control); border: 0; border-radius: 8px; padding: 6px 8px; }
+.sk-row input { flex: 1; font-weight: 600; }
+.sk-row textarea { min-height: 54px; resize: vertical; }
+.sk-foot { display: flex; gap: 8px; align-items: center; }
+.sk-foot .grow { flex: 1; }

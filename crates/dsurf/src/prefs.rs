@@ -150,6 +150,10 @@ pub struct Prefs {
     pub bookmarks_bar: bool,
     /// Windows 11 glass: the desktop shows through the sidebar, blurred.
     pub glass: bool,
+    /// How see-through the glass is: 0 = a hint, 100 = clear.
+    pub glass_strength: u32,
+    /// Mouse gestures: hold the right button and draw (← back, → forward…).
+    pub gestures: bool,
     /// Check for, download and install updates in the background.
     pub auto_update: bool,
     // ---- Shortcuts: command → combo ("Ctrl+Shift+K"; "" = disabled).
@@ -194,6 +198,8 @@ impl Default for Prefs {
             download_animation: true,
             bookmarks_bar: true,
             glass: true,
+            glass_strength: 50,
+            gestures: true,
             auto_pip: true,
             auto_update: true,
             start_page: true,
@@ -328,6 +334,7 @@ impl Prefs {
             self.search_engine = "duckduckgo".into();
         }
         self.ui_font_size = self.ui_font_size.clamp(11, 18);
+        self.glass_strength = self.glass_strength.min(100);
         self.sidebar_width = self.sidebar_width.clamp(200, 420);
         if !matches!(self.agent_profile.as_str(), "agent" | "default" | "window")
             && !self.profiles.iter().any(|p| p.id == self.agent_profile)
@@ -430,6 +437,9 @@ impl Prefs {
             "download_animation": self.download_animation,
             "bookmarks_bar": self.bookmarks_bar,
             "glass": self.glass && dsurf_engine_tauri::glass_supported(),
+            "agent_memory": crate::skills::memory(),
+            "glass_strength": self.glass_strength,
+            "gestures": self.gestures,
             "auto_pip": self.auto_pip,
             "start_page": self.start_page,
             "global_launcher": self.global_launcher,
@@ -862,6 +872,18 @@ pub fn glance_script(trigger: &str) -> String {
 /// The store is a single-page app: the button follows the address.
 /// Clicking sends the page's address to dsurf (`_dsurf_ext`), which checks
 /// that the tab is on the store and installs the extension it names.
+/// Mouse gestures: hold the right button and draw; the path (L, R, U, D
+/// moves, at most 3) goes to dsurf, and the right-click menu that follows a
+/// gesture is held back. A plain right-click is untouched.
+const GESTURE_SCRIPT: &str = r#"(()=>{if(window.__dsurfGest)return;window.__dsurfGest=1;
+let on=false,path='',lx=0,ly=0,used=false;
+const dir=(dx,dy)=>Math.abs(dx)>Math.abs(dy)?(dx>0?'R':'L'):(dy>0?'D':'U');
+addEventListener('mousedown',e=>{if(e.button===2){on=true;path='';lx=e.screenX;ly=e.screenY;used=false;}},true);
+addEventListener('mousemove',e=>{if(!on||!(e.buttons&2))return;const dx=e.screenX-lx,dy=e.screenY-ly;if(dx*dx+dy*dy<900)return;
+const d=dir(dx,dy);if(path.slice(-1)!==d)path+=d;lx=e.screenX;ly=e.screenY;},true);
+addEventListener('mouseup',e=>{if(e.button!==2||!on)return;on=false;if(path&&path.length<=3){used=true;window.open('https://gesture.dsurf.invalid/#'+path,'_dsurf_gesture');}},true);
+addEventListener('contextmenu',e=>{if(used){used=false;e.preventDefault();e.stopImmediatePropagation();}},true);})();"#;
+
 const STORE_SCRIPT: &str = r#"(()=>{if(window.top!==window)return;
 const ID=/\/detail\/(?:[^/]+\/)?([a-p]{32})(?:[/?#]|$)/;
 let have=new Set(),busy=false;
@@ -896,6 +918,10 @@ pub fn page_hook(url: &str) -> String {
     let mut out = String::new();
     if p.glance {
         out.push_str(&glance_script(&p.glance_trigger));
+        out.push('\n');
+    }
+    if p.gestures {
+        out.push_str(GESTURE_SCRIPT);
         out.push('\n');
     }
     // Chrome Web Store: an "Add to dsurf" button on extension pages (the
@@ -961,6 +987,12 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
         "Ctrl+Alt+S",
     ),
     ("toggle_split", "Toggle split view", "Ctrl+Shift+S"),
+    ("pip", "Picture in picture (video)", "Ctrl+Shift+]"),
+    (
+        "device_preview",
+        "Preview the page as phone / tablet / laptop",
+        "Ctrl+Shift+M",
+    ),
     ("split_layout_grid", "Split view grid", "Ctrl+Alt+G"),
     ("split_layout_vertical", "Split view vertical", "Ctrl+Alt+V"),
     (

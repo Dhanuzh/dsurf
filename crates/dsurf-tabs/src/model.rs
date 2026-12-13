@@ -326,6 +326,25 @@ impl Model {
 
     /// Ctrl+Tab by recent use: forward = the previously used tab, backward
     /// = the least recently used one (essentials and this space only).
+    /// This space's tabs (and essentials), most recently used first: the
+    /// active tab, then the others by last use, then never-used ones.
+    pub fn recent_order(&self) -> Vec<TabId> {
+        let order: Vec<TabId> = self
+            .essentials
+            .iter()
+            .copied()
+            .chain(self.workspace().ordered())
+            .collect();
+        let active = self.active();
+        let mut out: Vec<TabId> = active.into_iter().filter(|t| order.contains(t)).collect();
+        for t in self.mru.iter().copied().chain(order.iter().copied()) {
+            if order.contains(&t) && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     pub fn cycle_recent(&mut self, forward: bool) -> Option<TabId> {
         let order: Vec<TabId> = self
             .essentials
@@ -397,6 +416,24 @@ impl Model {
         self.essentials.push(tab);
     }
 
+    /// The current space's loose tabs (not pinned, not in a folder).
+    pub fn loose_tabs(&self) -> Vec<TabId> {
+        self.workspace().tabs.clone()
+    }
+
+    /// Put the current space's loose tabs in `order` (tabs it leaves out
+    /// keep their place after the others).
+    pub fn set_loose_order(&mut self, order: &[TabId]) {
+        let ws = &mut self.workspaces[self.current];
+        let mut out: Vec<TabId> = order
+            .iter()
+            .copied()
+            .filter(|t| ws.tabs.contains(t))
+            .collect();
+        out.extend(ws.tabs.iter().copied().filter(|t| !order.contains(t)));
+        ws.tabs = out;
+    }
+
     /// Move a tab within its list (pinned or regular) to `index`.
     pub fn move_tab(&mut self, tab: TabId, index: usize) {
         for list in
@@ -409,8 +446,32 @@ impl Model {
             if let Some(i) = list.iter().position(|t| *t == tab) {
                 list.remove(i);
                 list.insert(index.min(list.len()), tab);
+                self.split_follow_sidebar();
                 return;
             }
+        }
+    }
+
+    /// Split panes in sidebar order (dragging a split tab above its partner
+    /// swaps the panes).
+    fn split_follow_sidebar(&mut self) {
+        if self.split.len() < 2 {
+            return;
+        }
+        let order: Vec<TabId> = self
+            .essentials
+            .iter()
+            .copied()
+            .chain(self.workspace().ordered())
+            .collect();
+        self.split
+            .sort_by_key(|t| order.iter().position(|o| o == t).unwrap_or(usize::MAX));
+    }
+
+    /// Swap the split panes (the last one comes first).
+    pub fn swap_split(&mut self) {
+        if self.split.len() >= 2 {
+            self.split.rotate_right(1);
         }
     }
 
@@ -947,6 +1008,20 @@ impl WorkspaceLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_tabs_reorder() {
+        let mut m = Model::default();
+        for t in [1, 2, 3] {
+            m.add_tab(TabId(t), false);
+        }
+        let before = m.loose_tabs();
+        m.set_loose_order(&[TabId(3), TabId(1)]);
+        let after = m.loose_tabs();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[0], TabId(3));
+        assert_eq!(after[1], TabId(1));
+    }
 
     fn t(n: u64) -> TabId {
         TabId(n)
