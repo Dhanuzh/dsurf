@@ -182,7 +182,6 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 /* glass: a soft top highlight on raised surfaces */
 .tab.active::after, .ess.active::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 55%); }
-.tab, .ess, .ws, .row { will-change: transform; }
 .tab { transition: background var(--d2) var(--ease), box-shadow var(--d3) var(--ease), opacity var(--d2) var(--ease), transform var(--d3) var(--ease), color var(--d2) var(--ease); }
 .tab.split::before { content: ""; position: absolute; left: 3px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
 .tab.asleep .title { color: var(--muted); }

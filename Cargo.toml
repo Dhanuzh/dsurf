@@ -31,7 +31,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.10"
+version = "0.0.11"
 edition = "2024"
 rust-version = "1.90"
 license = "MPL-2.0"
@@ -75,3 +75,12 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Optimized like a release, with the debug-only test hooks (profiling runs:
+# DSURF_TEST_CMD scenarios at release speed). `cargo build --profile prof`.
+[profile.prof]
+inherits = "release"
+debug-assertions = true
+lto = false
+codegen-units = 16
+strip = "none"

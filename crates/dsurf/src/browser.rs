@@ -1522,6 +1522,23 @@ fn pump() {
                     break;
                 }
                 for input in batch {
+                    let prof = crate::perf::prof_on().then(|| {
+                        let name = match &input {
+                            Input::Event(ev) => {
+                                let d = format!("{ev:?}");
+                                format!("ev:{}", d.split([' ', '{', '(']).next().unwrap_or(""))
+                            }
+                            Input::Command(_, c) => format!(
+                                "cmd:{}",
+                                serde_json::from_str::<Value>(c)
+                                    .ok()
+                                    .and_then(|v| v["cmd"].as_str().map(str::to_owned))
+                                    .unwrap_or_else(|| c.chars().take(24).collect())
+                            ),
+                            Input::Op(_) => "op".to_owned(),
+                        };
+                        (name, std::time::Instant::now())
+                    });
                     save |= match input {
                         Input::Event(ev) => browser.on_engine_event(engine, ev),
                         Input::Command(w, c) => browser.on_ui_command(engine, w, &c),
@@ -1530,11 +1547,22 @@ fn pump() {
                             false
                         }
                     };
+                    if let Some((name, t)) = prof {
+                        crate::perf::prof(name, t.elapsed());
+                    }
                 }
             }
             for w in std::mem::take(&mut browser.dirty) {
+                let t = std::time::Instant::now();
                 browser.push_state(engine, w);
+                if crate::perf::prof_on() {
+                    crate::perf::prof("push_state".into(), t.elapsed());
+                }
+                let t = std::time::Instant::now();
                 browser.sync_topbar(engine, w);
+                if crate::perf::prof_on() {
+                    crate::perf::prof("sync_topbar".into(), t.elapsed());
+                }
             }
             if save {
                 crate::schedule_session_save();
@@ -3061,6 +3089,12 @@ impl Browser {
     /// order), everything else hidden. Hidden tabs are then frozen and put
     /// to sleep by the RAM governor.
     fn apply(&mut self, engine: &mut WebEngine, window: WindowId) {
+        // One layout pass for the whole change (each step below would lay
+        // the window out again).
+        engine.batch_layout(|engine| self.apply_now(engine, window));
+    }
+
+    fn apply_now(&mut self, engine: &mut WebEngine, window: WindowId) {
         let Some(model) = self.windows.get(&window) else {
             return;
         };
@@ -3079,7 +3113,10 @@ impl Browser {
                     let _ =
                         engine.devtools_call(tab, "Runtime.evaluate", extras::pip_exit_params());
                 }
-                let _ = engine.set_lifecycle(tab, Lifecycle::Active);
+                crate::perf::time("apply:show", || {
+                    engine.set_lifecycle(tab, Lifecycle::Active)
+                })
+                .ok();
             } else if !want_visible && state.lifecycle == Lifecycle::Active {
                 // A playing video follows the user out of the tab (PiP):
                 // look first (no user gesture), act only if one plays.
@@ -3090,11 +3127,14 @@ impl Browser {
                 {
                     self.pip_calls.insert(call, tab);
                 }
-                let _ = engine.set_lifecycle(tab, Lifecycle::Hidden);
+                crate::perf::time("apply:hide", || {
+                    engine.set_lifecycle(tab, Lifecycle::Hidden)
+                })
+                .ok();
                 // Is the tab we just left playing something? (media card)
-                if let Ok(call) =
+                if let Ok(call) = crate::perf::time("apply:probe", || {
                     engine.devtools_call(tab, "Runtime.evaluate", dsurf_tabs::probe::params())
-                {
+                }) {
                     self.media_calls.insert(call, tab);
                 }
             } else if want_visible {
@@ -3115,19 +3155,23 @@ impl Browser {
             if self.grid_tabs.remove(&window).is_some() {
                 engine.clear_split_grid(window, model.sidebar_right);
             }
-            engine.set_split_stacked(
-                window,
-                model.split_layout == dsurf_tabs::model::SplitLayout::Horizontal,
-                model.sidebar_right,
-            );
+            crate::perf::time("apply:split_stacked", || {
+                engine.set_split_stacked(
+                    window,
+                    model.split_layout == dsurf_tabs::model::SplitLayout::Horizontal,
+                    model.sidebar_right,
+                );
+            });
         }
-        engine.set_sidebar_right(window, model.sidebar_right);
-        // Compact: the sidebar floats over the page (a thin edge strip that
-        // slides open on hover) instead of pushing it.
-        engine.set_sidebar_overlay(window, model.compact);
-        let full = !model.compact || self.peeking.contains(&window);
-        engine.set_sidebar_width(window, if full { sidebar_width() } else { EDGE_WIDTH });
-        self.time_mark(engine, Some(window));
+        crate::perf::time("apply:sidebar", || {
+            engine.set_sidebar_right(window, model.sidebar_right);
+            // Compact: the sidebar floats over the page (a thin edge strip
+            // that slides open on hover) instead of pushing it.
+            engine.set_sidebar_overlay(window, model.compact);
+            let full = !model.compact || self.peeking.contains(&window);
+            engine.set_sidebar_width(window, if full { sidebar_width() } else { EDGE_WIDTH });
+        });
+        crate::perf::time("apply:time_mark", || self.time_mark(engine, Some(window)));
         let Some(model) = self.windows.get(&window) else {
             return;
         };
@@ -3141,7 +3185,7 @@ impl Browser {
             } else {
                 format!("{title} - {}", dsurf_branding::PRODUCT_NAME)
             };
-            engine.set_window_title(window, &label);
+            crate::perf::time("apply:title", || engine.set_window_title(window, &label));
         }
         self.dirty.insert(window);
     }
@@ -4404,8 +4448,8 @@ impl Browser {
                     m.cycle(cmd == "next_tab")
                 };
                 if let Some(t) = next {
-                    self.apply(engine, window);
-                    engine.focus_tab(t);
+                    crate::perf::time("switch:apply", || self.apply(engine, window));
+                    engine.focus_tab_next(t);
                 }
                 false
             }
@@ -4475,6 +4519,22 @@ impl Browser {
                     dsurf_engine_tauri::post_ui_delayed(60, move || {
                         e.context_menu_answer(id, cmd);
                     });
+                }
+                false
+            }
+            // Profiling (DSURF_PROF): timings reported by dsurf's pages.
+            "prof" => {
+                if crate::perf::prof_on() {
+                    let what = v
+                        .get("what")
+                        .and_then(Value::as_str)
+                        .unwrap_or("js")
+                        .to_owned();
+                    let ms = v.get("ms").and_then(Value::as_f64).unwrap_or(0.0);
+                    crate::perf::prof(
+                        what,
+                        std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0),
+                    );
                 }
                 false
             }
@@ -6569,10 +6629,10 @@ impl Browser {
                 "model": self.agent_label,
                 "backend": if self.agent_dcode { "dcode" } else { "claude" },
                 "running": self.agents.contains_key(&window),
-                "paused": crate::agent_host::is_paused(window, None),
                 "paused": self.agents.contains_key(&window) && crate::agent_host::is_paused(window, None),
                 "awaiting_approval": self.approvals.contains_key(&window),
             },
+            "prof": crate::perf::prof_on(),
         });
         let script = format!("window.dsurf && dsurf.update({state})");
         engine.ui_execute(window, &script);

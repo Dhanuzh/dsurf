@@ -171,6 +171,80 @@ pub(crate) mod perf {
     static PAGE: OnceLock<u128> = OnceLock::new();
     static MARKS: std::sync::Mutex<Vec<(&'static str, u128)>> = std::sync::Mutex::new(Vec::new());
 
+    /// `DSURF_PROF=1`: time spent on the UI thread per kind of work,
+    /// logged every 5 s (count, total ms, worst ms), slowest first.
+    pub fn prof_on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("DSURF_PROF").is_some())
+    }
+
+    /// Run `f`, timed as `what` when profiling.
+    pub fn time<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
+        if !prof_on() {
+            return f();
+        }
+        let t = Instant::now();
+        let r = f();
+        prof(what.to_owned(), t.elapsed());
+        r
+    }
+
+    pub fn prof(what: String, took: std::time::Duration) {
+        use std::collections::HashMap;
+        type Stats = (Instant, HashMap<String, (u32, f64, f64)>);
+        static STATS: std::sync::Mutex<Option<Stats>> = std::sync::Mutex::new(None);
+        let ms = took.as_secs_f64() * 1000.0;
+        let Ok(mut g) = STATS.lock() else { return };
+        let (since, map) = g.get_or_insert_with(|| (Instant::now(), HashMap::new()));
+        let e = map.entry(what).or_insert((0, 0.0, 0.0));
+        e.0 += 1;
+        e.1 += ms;
+        e.2 = e.2.max(ms);
+        if since.elapsed().as_secs() >= 5 {
+            let (n, total, worst) = dsurf_engine_tauri::take_filter_stats();
+            if n > 0 {
+                map.insert(
+                    "request_filter".into(),
+                    (
+                        u32::try_from(n).unwrap_or(u32::MAX),
+                        total as f64 / 1000.0,
+                        worst as f64 / 1000.0,
+                    ),
+                );
+            }
+            let mut rows: Vec<_> = map.drain().collect();
+            rows.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+            let text: Vec<String> = rows
+                .iter()
+                .take(25)
+                .map(|(k, (n, t, m))| format!("{k} n={n} total={t:.1} max={m:.1}"))
+                .collect();
+            crate::log(&format!("dsurf prof: {}", text.join(" | ")));
+            *since = Instant::now();
+        }
+    }
+
+    /// Heartbeat: a UI-thread tick every 16 ms; lateness = the thread was
+    /// busy (stutter). Logged as "stall>Nms" buckets.
+    pub fn heartbeat() {
+        let due = Instant::now() + std::time::Duration::from_millis(16);
+        dsurf_engine_tauri::post_ui_delayed(16, move || {
+            let late = Instant::now().saturating_duration_since(due);
+            let ms = late.as_millis();
+            let bucket = match ms {
+                0..=16 => None,
+                17..=50 => Some("stall>16ms"),
+                51..=100 => Some("stall>50ms"),
+                101..=250 => Some("stall>100ms"),
+                _ => Some("stall>250ms"),
+            };
+            if let Some(b) = bucket {
+                prof(b.to_owned(), late);
+            }
+            heartbeat();
+        });
+    }
+
     /// A named point in startup (reported with --perf-report).
     pub fn mark(what: &'static str) {
         if FILE.get().is_some()
@@ -3887,6 +3961,10 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
                 }
             });
         }
+    }
+    if perf::prof_on() {
+        perf::heartbeat();
+        let _ = dsurf_engine_tauri::PROF.set(|what, took| perf::prof(what.to_owned(), took));
     }
     // Subscribed calendars: fetched soon after start, then every 15 minutes.
     dsurf_engine_tauri::post_ui_delayed(8_000, || {

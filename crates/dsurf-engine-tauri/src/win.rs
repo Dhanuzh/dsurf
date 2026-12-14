@@ -428,6 +428,7 @@ pub(crate) fn attach_tab(
             let s = shared.clone();
             let env2 = env.clone();
             let h = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let _timer = FilterTimer(std::time::Instant::now());
                 let Some(args) = args else { return Ok(()) };
                 let request = unsafe { args.Request()? };
                 let url = string(|p| unsafe { request.Uri(p) });
@@ -1488,4 +1489,33 @@ fn windows_build() -> u32 {
     // SAFETY: `info` is a valid, correctly sized OSVERSIONINFOW.
     let ok = unsafe { RtlGetVersion(&mut info) } == 0;
     if ok { info.build } else { 0 }
+}
+
+/// Adds the request filter's time to `FILTER_STATS` when dropped.
+struct FilterTimer(std::time::Instant);
+
+impl Drop for FilterTimer {
+    fn drop(&mut self) {
+        let us = u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX);
+        if let Ok(mut s) = super::FILTER_STATS.lock() {
+            s.0 += 1;
+            s.1 += us;
+            s.2 = s.2.max(us);
+        }
+    }
+}
+
+/// Milliseconds since the user last pressed a key or moved the mouse.
+pub(crate) fn idle_ms() -> u32 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        unsafe { GetTickCount() }.wrapping_sub(info.dwTime)
+    } else {
+        u32::MAX
+    }
 }

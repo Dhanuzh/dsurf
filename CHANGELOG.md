@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.11 (2026-12-14)
+
+### Changed
+- **Smoother everywhere.** Measured on dsurf's main thread (anything over 16 ms drops a frame):
+  - **Tab switching: 40–270 ms → 6–8 ms.** Every layout pass re-applied the window's glass backdrop (restarting the blur and repainting the window) and re-sent every view's size and visibility, several times per switch. Now one pass, and only what changed is sent. The tab you leave is hidden a moment later, under the new one, and trims its memory a few seconds after that.
+  - **New tabs open about 4× faster (150 ms → 35 ms)**: a page view is made ahead of time when you are not using the mouse or keyboard, and the next new tab takes it.
+  - **Sidebar redraws 2–5 ms** (was 10–18 ms): unchanged lists are left alone, and a tab row is no longer rebuilt each time an ad is blocked (its icon flickered while pages loaded). Tab rows no longer each take their own GPU layer.
+  - Page title and address updates 3 ms (was up to 16 ms).
+
 ## 0.0.10 (2026-12-14)
 
 ### New

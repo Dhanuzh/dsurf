@@ -110,6 +110,17 @@ let animateEnter = false; // false during the first render and space switches
 /// Make `box`'s children the nodes of `specs` ([{key, sig, make, leave}])
 /// in order, reusing cached nodes; removed rows with `leave` animate out.
 function sync(box, specs) {
+  // Nothing changed (same rows, same order, same content): only the
+  // in-place updates. Most redraws are this, and the FLIP pass below
+  // makes the page lay itself out twice.
+  const live = [...box.children].filter((c) => !c.classList.contains("leave"));
+  if (live.length === specs.length && specs.every((s, i) => {
+    const c = rowCache.get(s.key);
+    return c && c.sig === s.sig && live[i] === c.node;
+  })) {
+    for (const s of specs) if (s.update) s.update(rowCache.get(s.key).node);
+    return;
+  }
   // FLIP: remember where rows were, so moved rows glide to their new place.
   const before = new Map();
   if (animateEnter) for (const c of box.children) if (c._key !== undefined && !c.classList.contains("leave")) before.set(c, c.getBoundingClientRect().top);
@@ -163,7 +174,7 @@ function tabSig(tab, section) {
   // `loading` is left out: it flips often and is toggled in place (no
   // rebuild, so the favicon does not reload or flicker).
   return [section, tab.title, tab.url, tab.favicon, tab.id === S.active, S.split.includes(tab.id),
-    tab.lifecycle, tab.playing, tab.muted, tab.renamed, tab.blocked, tab.pinned_url].join("\u0001");
+    tab.lifecycle, tab.playing, tab.muted, tab.renamed, tab.pinned_url].join("\u0001");
 }
 
 // ---------------------------------------------------------------- rendering
@@ -174,8 +185,14 @@ function tabRow(tab, section) {
   b.tabIndex = 0;
   b.dataset.id = tab.id;
   b.dataset.section = section;
-  b.title = `${label(tab)}\n${tab.url}` + (tab.blocked ? `\n${tab.blocked} requests blocked` : "") +
-    (tab.lifecycle !== "active" ? `\n(${tab.lifecycle === "discarded" ? "asleep" : tab.lifecycle})` : "");
+  // Tooltip filled on hover: the blocked count changes many times a load,
+  // and the row is not rebuilt for it.
+  b.onmouseenter = () => {
+    const t = (S.essentials || []).concat(...S.workspaces.map((w) => (w.tabs || []).concat(w.pinned || [], ...(w.folders || []).map((f) => f.tabs || []))))
+      .find((x) => x && x.id === tab.id) || tab;
+    b.title = `${label(t)}\n${t.url}` + (t.blocked ? `\n${t.blocked} requests blocked` : "") +
+      (t.lifecycle !== "active" ? `\n(${t.lifecycle === "discarded" ? "asleep" : t.lifecycle})` : "");
+  };
   if (tab.id === S.active) b.classList.add("active");
   if (S.split.includes(tab.id)) b.classList.add("split");
   if (tab.lifecycle === "discarded") b.classList.add("asleep");
@@ -1601,7 +1618,10 @@ window.dsurf = {
   preview(id, src) { tabPreview.show(id, src); },
   update(state) {
     S = state;
+    const t0 = performance.now();
     render();
+    // Profiling (DSURF_PROF): how long the sidebar takes to redraw.
+    if (S.prof) requestAnimationFrame(() => api("prof", { what: "js:render", ms: performance.now() - t0 }));
   },
   toast(msg, action) {
     const t = $("toast");

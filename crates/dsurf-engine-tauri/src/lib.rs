@@ -113,6 +113,9 @@ const PAGE_MENU: [(&str, &str); 1] = [("Translate page", "translate_page")];
 const MIN_PANE: f64 = 160.0;
 /// Command bar size.
 const FLOAT_WIDTH: f64 = 720.0;
+/// How long a tab stays hidden before WebView2 trims its memory.
+#[cfg(windows)]
+const MEMORY_LOW_AFTER_MS: u64 = 3000;
 const FLOAT_TOP: f64 = 72.0;
 const FLOAT_HEIGHT: i32 = 460;
 const SIDEBAR_GLIDE_MS: f64 = 220.0;
@@ -202,6 +205,19 @@ pub fn post_ui(f: impl FnOnce() + Send + 'static) {
 }
 
 /// Run `f` on the UI thread after `ms` milliseconds.
+/// Time spent in the network request filter (count, total µs, worst µs);
+/// read and reset by [`take_filter_stats`] (profiling).
+pub(crate) static FILTER_STATS: std::sync::Mutex<(u64, u64, u64)> =
+    std::sync::Mutex::new((0, 0, 0));
+
+/// Request-filter time since the last call: (requests, total µs, worst µs).
+pub fn take_filter_stats() -> (u64, u64, u64) {
+    FILTER_STATS
+        .lock()
+        .map(|mut s| std::mem::take(&mut *s))
+        .unwrap_or_default()
+}
+
 pub fn post_ui_delayed(ms: u64, f: impl FnOnce() + Send + 'static) {
     if let Some(tx) = POSTER.get() {
         let _ = tx.lock().expect("poster").send(Posted {
@@ -296,7 +312,23 @@ struct State {
     next_download: u32,
     /// Sidebar glides in progress: window → (generation, target width).
     glides: HashMap<WindowId, (u64, i32)>,
+    /// A ready page view per window and profile: (label, its binding).
+    spares: HashMap<(WindowId, ProfileId), (String, ViewBind)>,
 }
+
+/// The tab (and its generation) a page view's events belong to; `None`
+/// for a spare view no tab took yet.
+type ViewBind = Arc<Mutex<Option<(TabId, u64)>>>;
+
+fn bound_to(bind: &ViewBind) -> Option<(TabId, u64)> {
+    *bind.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How long after a tab gets its view the next spare is made.
+const SPARE_DELAY_MS: u64 = 1500;
+/// No input for this long (ms) counts as idle for making a spare.
+#[cfg(windows)]
+const SPARE_IDLE_MS: u32 = 900;
 
 struct ProfileRec {
     spec: ProfileSpec,
@@ -353,6 +385,11 @@ struct TabRec {
     lifecycle: Lifecycle,
     /// The view is shown (lifecycle aside: opening a tab hides its siblings).
     visible: bool,
+    /// Label of the tab's current view (a taken spare has its own).
+    view_label: Option<String>,
+    /// WebView2 was asked to keep this view's memory low.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    memory_low: bool,
     /// Bumped whenever the web view is replaced.
     generation: u64,
     live: bool,
@@ -374,7 +411,9 @@ struct TabRec {
 
 impl TabRec {
     fn label(&self, tab: TabId) -> String {
-        format!("t{}-{}", tab.0, self.generation)
+        self.view_label
+            .clone()
+            .unwrap_or_else(|| format!("t{}-{}", tab.0, self.generation))
     }
 }
 
@@ -566,9 +605,127 @@ struct Rect {
 }
 
 impl Rect {
+    /// Move `view` here, unless it is already here.
     fn place(self, view: &tauri::Webview) {
-        let _ = view.set_position(LogicalPosition::new(self.x, self.y));
-        let _ = view.set_size(LogicalSize::new(self.w.max(1.0), self.h.max(1.0)));
+        let label = view.label();
+        let same = PLACED.with(|p| p.borrow().get(label).is_some_and(|(r, _)| *r == Some(self)));
+        if same {
+            return;
+        }
+        timed("eng:place", || {
+            let _ = view.set_position(LogicalPosition::new(self.x, self.y));
+            let _ = view.set_size(LogicalSize::new(self.w.max(1.0), self.h.max(1.0)));
+        });
+        PLACED.with(|p| {
+            p.borrow_mut()
+                .entry(label.to_owned())
+                .or_insert((None, None))
+                .0 = Some(self)
+        });
+    }
+}
+
+thread_local! {
+    /// Where each view was last placed and whether it was last shown, so a
+    /// layout pass only sends what changed. Every placement, show and hide
+    /// goes to WebView2, and a layout pass touches every view of the window
+    /// (hidden tabs too): repeating them made tab switches stutter.
+    static PLACED: std::cell::RefCell<HashMap<String, Placed>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Last rectangle and shown state sent for a view (`None` = not known).
+type Placed = (Option<Rect>, Option<bool>);
+
+/// Profiling hook: dsurf times engine steps through it (`DSURF_PROF`).
+pub static PROF: OnceLock<fn(&'static str, std::time::Duration)> = OnceLock::new();
+
+fn timed<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
+    let Some(sink) = PROF.get() else { return f() };
+    let t = std::time::Instant::now();
+    let r = f();
+    sink(what, t.elapsed());
+    r
+}
+
+/// Whether `view` was last shown (as far as [`PLACED`] knows).
+fn is_shown(view: &tauri::Webview) -> bool {
+    PLACED.with(|p| {
+        p.borrow()
+            .get(view.label())
+            .is_some_and(|(_, v)| *v == Some(true))
+    })
+}
+
+/// How long the tab we left stays (covered) before it is hidden.
+const DEFERRED_HIDE_MS: u64 = 80;
+
+thread_local! {
+    /// Set while a layout pass must hide at once (the deferred pass).
+    static NO_DEFERRED_HIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Windows waiting for a layout pass inside `batch_layout`.
+    static LAYOUT_BATCH: std::cell::RefCell<Option<Vec<WindowId>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Forget what [`PLACED`] knows (a view was made, or the scale changed).
+fn forget_placed() {
+    PLACED.with(|p| p.borrow_mut().clear());
+}
+
+/// Show `view` unless it is shown already.
+fn show_view(view: &tauri::Webview) {
+    set_shown(view, true);
+}
+
+/// Hide `view` unless it is hidden already.
+fn hide_view(view: &tauri::Webview) {
+    set_shown(view, false);
+}
+
+fn set_shown(view: &tauri::Webview, shown: bool) {
+    let label = view.label();
+    let same = PLACED.with(|p| {
+        p.borrow()
+            .get(label)
+            .is_some_and(|(_, v)| *v == Some(shown))
+    });
+    if same {
+        return;
+    }
+    let _ = if shown {
+        timed("eng:show", || view.show())
+    } else {
+        timed("eng:hide", || view.hide())
+    };
+    PLACED.with(|p| {
+        p.borrow_mut()
+            .entry(label.to_owned())
+            .or_insert((None, None))
+            .1 = Some(shown)
+    });
+}
+
+/// `add_child` that forgets cached placements first (a new view starts at
+/// 1×1, maybe under a label used before).
+trait AddChildFresh {
+    fn add_child_fresh<P: Into<tauri::Position>, S: Into<tauri::Size>>(
+        &self,
+        builder: tauri::webview::WebviewBuilder<tauri::Wry>,
+        position: P,
+        size: S,
+    ) -> tauri::Result<tauri::Webview>;
+}
+
+impl AddChildFresh for tauri::Window {
+    fn add_child_fresh<P: Into<tauri::Position>, S: Into<tauri::Size>>(
+        &self,
+        builder: tauri::webview::WebviewBuilder<tauri::Wry>,
+        position: P,
+        size: S,
+    ) -> tauri::Result<tauri::Webview> {
+        forget_placed();
+        timed("eng:add_child", || self.add_child(builder, position, size))
     }
 }
 
@@ -822,10 +979,50 @@ impl WebEngine {
 
     /// Place every view of `window`.
     pub fn relayout(&self, window: WindowId) {
+        // Inside `batch_layout`: once, at the end.
+        let deferred = LAYOUT_BATCH.with(|b| {
+            b.borrow_mut().as_mut().map(|w| {
+                if !w.contains(&window) {
+                    w.push(window);
+                }
+            })
+        });
+        if deferred.is_none() {
+            timed("eng:relayout", || self.relayout_now(window));
+        }
+    }
+
+    /// Run `f` with layout passes held back, then lay out each window it
+    /// touched once (a tab switch changed several things, each of which
+    /// laid the whole window out again).
+    pub fn batch_layout<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = LAYOUT_BATCH.with(|b| b.borrow().is_some());
+        if outer {
+            return f(self);
+        }
+        LAYOUT_BATCH.with(|b| *b.borrow_mut() = Some(Vec::new()));
+        let r = f(self);
+        let windows = LAYOUT_BATCH
+            .with(|b| b.borrow_mut().take())
+            .unwrap_or_default();
+        for w in windows {
+            timed("eng:relayout", || self.relayout_now(w));
+        }
+        r
+    }
+
+    fn relayout_now(&self, window: WindowId) {
         let Some(native) = self.native(window) else {
             return;
         };
         let (ww, wh) = self.window_size(window);
+        // Placements are in logical pixels: a new scale moves everything.
+        if let Ok(scale) = native.scale_factor() {
+            thread_local!(static SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
+            if SCALE.with(|s| s.replace(scale)) != scale {
+                forget_placed();
+            }
+        }
         let (
             label,
             side_w,
@@ -870,9 +1067,9 @@ impl WebEngine {
                     h: wh,
                 }
                 .place(&ui);
-                let _ = ui.show();
+                show_view(&ui);
             } else {
-                let _ = ui.hide();
+                hide_view(&ui);
             }
         }
         let content = self.content_rect(window);
@@ -887,10 +1084,10 @@ impl WebEngine {
                         h: f64::from(*h),
                     }
                     .place(&v);
-                    let _ = v.show();
+                    show_view(&v);
                 }
                 _ => {
-                    let _ = v.hide();
+                    hide_view(&v);
                 }
             }
         }
@@ -910,10 +1107,10 @@ impl WebEngine {
                         }
                     };
                     r.place(&v);
-                    let _ = v.show();
+                    show_view(&v);
                 }
                 _ => {
-                    let _ = v.hide();
+                    hide_view(&v);
                 }
             }
         }
@@ -931,6 +1128,12 @@ impl WebEngine {
             })
         };
         let mut glance_open = false;
+        // One page fills the content area: the tab we leave can be hidden a
+        // moment later, under the new one (hiding a web view waits on
+        // WebView2; done at once it held up every tab switch).
+        let can_defer = panes.len() == 1 && !NO_DEFERRED_HIDE.with(std::cell::Cell::get);
+        let mut shown_now: Vec<tauri::Webview> = Vec::new();
+        let mut late_hide = false;
         for (tab, is_overlay) in tabs {
             let Some(v) = self.tab_view(tab) else {
                 continue;
@@ -944,18 +1147,42 @@ impl WebEngine {
                     .is_some_and(|t| t.visible && t.lifecycle == Lifecycle::Active);
                 if visible {
                     glance.place(&v);
-                    let _ = v.show();
+                    show_view(&v);
                     raise(&v);
                     glance_open = true;
                 } else {
-                    let _ = v.hide();
+                    hide_view(&v);
                 }
             } else if let Some(i) = panes.iter().position(|t| *t == tab) {
                 rects[i].place(&v);
-                let _ = v.show();
+                if !is_shown(&v) {
+                    shown_now.push(v.clone());
+                }
+                show_view(&v);
+            } else if can_defer && is_shown(&v) {
+                late_hide = true;
             } else {
-                let _ = v.hide();
+                hide_view(&v);
             }
+        }
+        if late_hide {
+            if shown_now.is_empty() {
+                // Nothing new covers it: hide now.
+                NO_DEFERRED_HIDE.with(|f| f.set(true));
+                self.relayout_now(window);
+                NO_DEFERRED_HIDE.with(|f| f.set(false));
+                return;
+            }
+            for v in &shown_now {
+                raise(v);
+            }
+            let shared = self.shared.clone();
+            post_ui_delayed(DEFERRED_HIDE_MS, move || {
+                let engine = WebEngine { shared };
+                NO_DEFERRED_HIDE.with(|f| f.set(true));
+                timed("eng:late_hide", || engine.relayout_now(window));
+                NO_DEFERRED_HIDE.with(|f| f.set(false));
+            });
         }
         // Split handles over the gaps (not under the command bar or Glance).
         let gaps = if float || glance_open || rects.len() < 2 {
@@ -991,12 +1218,12 @@ impl WebEngine {
                         let _ = h.set_size(LogicalSize::new(r.w, r.h));
                         let _ = v.set_position(LogicalPosition::new(0.0, 0.0));
                         let _ = v.set_size(LogicalSize::new(r.w, r.h));
-                        let _ = v.show();
+                        show_view(&v);
                         let _ = h.show();
                     }
                 } else {
                     r.place(&v);
-                    let _ = v.show();
+                    show_view(&v);
                     raise(&v);
                 }
             } else if let Some(h) = &host {
@@ -1009,7 +1236,7 @@ impl WebEngine {
                     h: 1.0,
                 }
                 .place(&v);
-                let _ = v.hide();
+                hide_view(&v);
             }
         }
     }
@@ -1034,7 +1261,7 @@ impl WebEngine {
                 let Ok(url) = Url::parse(&url) else { return };
                 let b = ui_builder(&format!("{label}-sp{i}"), url, &self.shared, window, true);
                 if native
-                    .add_child(
+                    .add_child_fresh(
                         b,
                         LogicalPosition::new(0.0, 0.0),
                         LogicalSize::new(1.0, 1.0),
@@ -1054,7 +1281,7 @@ impl WebEngine {
                 continue;
             };
             if i >= gaps {
-                let _ = v.hide();
+                hide_view(&v);
                 continue;
             }
             let (a, b) = (rects[i], rects[i + 1]);
@@ -1074,7 +1301,7 @@ impl WebEngine {
                 }
             };
             r.place(&v);
-            let _ = v.show();
+            show_view(&v);
             raise(&v);
             let _ = v.eval(format!(
                 "window.dsurfSplit && dsurfSplit({}, '#{:06x}')",
@@ -1123,7 +1350,7 @@ impl WebEngine {
             let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true)
                 .disable_drag_drop_handler();
             native
-                .add_child(
+                .add_child_fresh(
                     b,
                     LogicalPosition::new(0.0, 0.0),
                     LogicalSize::new(f64::from(ui.width), 800.0),
@@ -1239,16 +1466,120 @@ impl WebEngine {
             let dir = prof.and_then(|p| p.data_dir.clone());
             (w, p, ui, g, dir, prof.is_some_and(|p| p.data_dir.is_none()))
         };
-        let _ = profile;
+        let parsed = Url::parse(url).map_err(|_| EngineError::InvalidUrl(url.to_owned()))?;
+        // A page view made ahead of time for this window and profile:
+        // making one takes WebView2 a good part of a second's frame budget
+        // (~150 ms), so a new tab takes the spare and a new spare is made
+        // when the browser is idle.
+        let spares = !ui && !ephemeral && !cfg!(test);
+        let spare = spares.then(|| self.take_spare(window, profile)).flatten();
+        let view = if let Some((view, bind)) = spare {
+            *bind.lock().unwrap_or_else(|e| e.into_inner()) = Some((tab, generation));
+            view
+        } else {
+            let label = format!("t{}-{generation}", tab.0);
+            let bind: ViewBind = Arc::new(Mutex::new(Some((tab, generation))));
+            let view =
+                self.make_page_view(window, &label, ui, data_dir.as_ref(), ephemeral, &bind)?;
+            let _ = view.hide();
+            view
+        };
+        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+            t.view_label = Some(view.label().to_owned());
+        }
+        #[cfg(windows)]
+        win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
+        let _ = view.navigate(parsed);
+        if spares {
+            self.spare_soon(window, profile);
+        }
+        Ok(())
+    }
+
+    /// Take the spare page view of `window` for `profile`, if one is ready.
+    fn take_spare(
+        &self,
+        window: WindowId,
+        profile: ProfileId,
+    ) -> Option<(tauri::Webview, ViewBind)> {
+        let (label, bind) = self.shared.state().spares.remove(&(window, profile))?;
+        Some((self.view(&label)?, bind))
+    }
+
+    /// Make a spare page view for `window` and `profile` shortly (when the
+    /// UI thread is likely idle), unless there is one.
+    fn spare_soon(&self, window: WindowId, profile: ProfileId) {
+        spare_when_idle(self.shared.clone(), window, profile, SPARE_DELAY_MS, 0);
+    }
+}
+
+/// Make the spare once the user has not touched mouse or keyboard for a
+/// moment (making a view holds the UI thread ~100 ms); gives up after a
+/// minute of steady use (the next new tab then makes its view itself).
+fn spare_when_idle(
+    shared: Arc<Shared>,
+    window: WindowId,
+    profile: ProfileId,
+    after: u64,
+    tries: u32,
+) {
+    #[cfg(not(windows))]
+    let _ = tries;
+    post_ui_delayed(after, move || {
+        #[cfg(windows)]
+        if win::idle_ms() < SPARE_IDLE_MS {
+            if tries < 80 {
+                spare_when_idle(shared, window, profile, 750, tries + 1);
+            }
+            return;
+        }
+        let engine = WebEngine { shared };
+        let data_dir = {
+            let st = engine.shared.state();
+            if st.spares.contains_key(&(window, profile)) || !st.windows.contains_key(&window) {
+                return;
+            }
+            match st.profiles.get(&profile) {
+                Some(p) if p.data_dir.is_some() => p.data_dir.clone(),
+                _ => return,
+            }
+        };
+        let n = engine.next_id();
+        let label = format!("spare{n}");
+        let bind: ViewBind = Arc::new(Mutex::new(None));
+        if let Ok(view) = timed("eng:make_spare", || {
+            engine.make_page_view(window, &label, false, data_dir.as_ref(), false, &bind)
+        }) {
+            let _ = view.hide();
+            engine
+                .shared
+                .state()
+                .spares
+                .insert((window, profile), (label, bind));
+        }
+    });
+}
+
+impl WebEngine {
+    /// A new (blank, hidden-to-be) page view in `window`. Its events go to
+    /// the tab `bind` names (none yet for a spare).
+    fn make_page_view(
+        &self,
+        window: WindowId,
+        label: &str,
+        ui: bool,
+        data_dir: Option<&PathBuf>,
+        ephemeral: bool,
+        bind: &ViewBind,
+    ) -> Result<tauri::Webview> {
         let native = self
             .native(window)
             .ok_or(EngineError::UnknownWindow(window))?;
-        let label = format!("t{}-{generation}", tab.0);
-        let parsed = Url::parse(url).map_err(|_| EngineError::InvalidUrl(url.to_owned()))?;
+        let data_dir = data_dir.cloned();
         // Start blank: the real page loads once the WebView2 hooks are on,
         // or its first requests and commit would be missed.
         let blank = Url::parse("about:blank").expect("about:blank parses");
-        let mut b = WebviewBuilder::new(&label, WebviewUrl::External(blank))
+        let mut b = WebviewBuilder::new(label, WebviewUrl::External(blank))
             .use_https_scheme(true)
             .devtools(true)
             .zoom_hotkeys_enabled(false)
@@ -1273,14 +1604,19 @@ impl WebEngine {
         } else if ui {
             b = b.data_directory(self.shared.config.root_cache_path.join("UI"));
         }
-        let s = self.shared.clone();
+        let (s, bound) = (self.shared.clone(), bind.clone());
         b = b.on_document_title_changed(move |_, title| {
-            if s.is_current(tab, generation) {
+            if let Some((tab, generation)) = bound_to(&bound)
+                && s.is_current(tab, generation)
+            {
                 s.on_title(tab, generation, title);
             }
         });
-        let s = self.shared.clone();
+        let (s, bound) = (self.shared.clone(), bind.clone());
         b = b.on_page_load(move |_, p| {
+            let Some((tab, generation)) = bound_to(&bound) else {
+                return;
+            };
             if !s.is_current(tab, generation) {
                 return;
             }
@@ -1309,13 +1645,18 @@ impl WebEngine {
                 }
             }
         });
-        let s = self.shared.clone();
-        b = b.on_download(move |_, event| on_download(&s, tab, event));
+        let (s, bound) = (self.shared.clone(), bind.clone());
+        b = b.on_download(move |_, event| match bound_to(&bound) {
+            Some((tab, _)) => on_download(&s, tab, event),
+            None => false,
+        });
         #[cfg(not(windows))]
         {
-            let s = self.shared.clone();
+            let (s, bound) = (self.shared.clone(), bind.clone());
             b = b.on_new_window(move |url, _| {
-                if s.is_current(tab, generation) {
+                if let Some((tab, generation)) = bound_to(&bound)
+                    && s.is_current(tab, generation)
+                {
                     s.emit(EngineEvent::PopupRequested {
                         tab,
                         url: url.to_string(),
@@ -1326,20 +1667,13 @@ impl WebEngine {
                 tauri::webview::NewWindowResponse::Deny
             });
         }
-        let view = native
-            .add_child(
+        native
+            .add_child_fresh(
                 b,
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(1.0, 1.0),
             )
-            .map_err(|e| EngineError::Backend(format!("tab view: {e}")))?;
-        let _ = view.hide();
-        #[cfg(windows)]
-        win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
-        let _ = view.navigate(parsed);
-        #[cfg(not(windows))]
-        let _ = window;
-        Ok(())
+            .map_err(|e| EngineError::Backend(format!("tab view: {e}")))
     }
 
     fn drop_view(&self, tab: TabId) {
@@ -1480,7 +1814,7 @@ impl WebEngine {
                 win::hook_frame(hwnd, self.shared.clone(), window);
             }
             if host
-                .add_child(
+                .add_child_fresh(
                     b,
                     LogicalPosition::new(0.0, 0.0),
                     LogicalSize::new(600.0, 120.0),
@@ -1496,7 +1830,7 @@ impl WebEngine {
             return;
         };
         let b = ui_builder(&format!("{label}-float"), url, &self.shared, window, true);
-        if let Ok(v) = native.add_child(
+        if let Ok(v) = native.add_child_fresh(
             b,
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(1.0, 1.0),
@@ -1581,7 +1915,7 @@ impl WebEngine {
         };
         self.float_host_glass(&host);
         let b = ui_builder(&format!("{label}-menu"), url, &self.shared, window, true);
-        let _ = host.add_child(
+        let _ = host.add_child_fresh(
             b,
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(240.0, 200.0),
@@ -1824,7 +2158,7 @@ impl WebEngine {
                 let Ok(u) = Url::parse(&url) else { return };
                 let b = ui_builder(&dock_label, u, &self.shared, window, true);
                 if native
-                    .add_child(
+                    .add_child_fresh(
                         b,
                         LogicalPosition::new(0.0, 0.0),
                         LogicalSize::new(1.0, 1.0),
@@ -1889,7 +2223,7 @@ impl WebEngine {
                 let Ok(u) = Url::parse(&url) else { return };
                 let b = ui_builder(&label, u, &self.shared, window, true);
                 if native
-                    .add_child(
+                    .add_child_fresh(
                         b,
                         LogicalPosition::new(0.0, 0.0),
                         LogicalSize::new(1.0, 1.0),
@@ -2334,6 +2668,16 @@ impl WebEngine {
         }
     }
 
+    /// Focus `tab` on the next turn of the UI thread (after this switch is
+    /// drawn: focusing a web view waits on WebView2).
+    pub fn focus_tab_next(&self, tab: TabId) {
+        if let Some(v) = self.tab_view(tab) {
+            post_ui(move || {
+                let _ = v.set_focus();
+            });
+        }
+    }
+
     pub fn focus_tab(&self, tab: TabId) {
         if let Some(v) = self.tab_view(tab) {
             let _ = v.set_focus();
@@ -2659,6 +3003,20 @@ pub fn glass_supported() -> bool {
 
 /// Paint the window behind the views: solid, or clear with Mica on top.
 fn apply_window_fill(native: &tauri::Window, argb: u32, glass: bool) {
+    // Only when it changed: setting the backdrop restarts DWM's glass and
+    // repaints the window, and every layout pass came through here.
+    thread_local!(static FILLED: std::cell::RefCell<HashMap<String, (u32, bool)>> =
+        std::cell::RefCell::new(HashMap::new()));
+    let key = native.label().to_owned();
+    if FILLED.with(|f| f.borrow_mut().insert(key, (argb, glass)) == Some((argb, glass))) {
+        return;
+    }
+    timed("eng:window_fill", || {
+        apply_window_fill_now(native, argb, glass)
+    });
+}
+
+fn apply_window_fill_now(native: &tauri::Window, argb: u32, glass: bool) {
     #[cfg(windows)]
     {
         // Dark glass unless the window colour is light.
@@ -2989,7 +3347,11 @@ impl Engine for WebEngine {
                 events.push(EngineEvent::TabClosed { tab });
             }
         }
-        self.shared.state().windows.remove(&window);
+        {
+            let mut st = self.shared.state();
+            st.windows.remove(&window);
+            st.spares.retain(|(w, _), _| *w != window);
+        }
         if let Some(n) = self.app().get_window(&label) {
             let _ = n.destroy();
         }
@@ -3021,6 +3383,8 @@ impl Engine for WebEngine {
                     overlay: opts.overlay,
                     lifecycle,
                     visible: !opts.background,
+                    memory_low: false,
+                    view_label: None,
                     generation: 0,
                     live: false,
                     history: vec![HistoryEntry {
@@ -3080,6 +3444,8 @@ impl Engine for WebEngine {
                     overlay: opts.overlay,
                     lifecycle: Lifecycle::Discarded,
                     visible: true,
+                    memory_low: false,
+                    view_label: None,
                     generation: 0,
                     live: false,
                     history,
@@ -3213,7 +3579,20 @@ impl Engine for WebEngine {
                 }
                 #[cfg(windows)]
                 if let Some(v) = &view {
-                    win::set_memory_low(v, true);
+                    // Memory goes low a little later, still hidden: asking
+                    // right away made every tab switch wait for WebView2.
+                    let (s, v2) = (self.shared.clone(), v.clone());
+                    post_ui_delayed(MEMORY_LOW_AFTER_MS, move || {
+                        let hidden = s.state().tabs.get_mut(&tab).is_some_and(|t| {
+                            let go =
+                                !t.visible && t.lifecycle != Lifecycle::Active && !t.memory_low;
+                            t.memory_low |= go;
+                            go
+                        });
+                        if hidden {
+                            win::set_memory_low(&v2, true);
+                        }
+                    });
                     let state = if target == Lifecycle::Frozen {
                         "frozen"
                     } else {
@@ -3231,7 +3610,14 @@ impl Engine for WebEngine {
             }
             Lifecycle::Active => {
                 #[cfg(windows)]
-                if let Some(v) = &view {
+                if let Some(v) = &view
+                    && self
+                        .shared
+                        .state()
+                        .tabs
+                        .get_mut(&tab)
+                        .is_some_and(|t| std::mem::take(&mut t.memory_low))
+                {
                     win::set_memory_low(v, false);
                 }
                 #[cfg(windows)]
