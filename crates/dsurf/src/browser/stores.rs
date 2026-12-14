@@ -41,22 +41,22 @@ impl ProfileStore {
         if self.dir.as_os_str().is_empty() {
             return;
         }
+        // Serialized here, written by the background saver (the UI never
+        // waits on the disk).
+        let queue = |file: &str, json: serde_json::Result<Vec<u8>>, gzip: bool| match json {
+            Ok(bytes) => crate::bgwrite::write(self.dir.join(file), bytes, gzip),
+            Err(e) => log(&format!("dsurf: cannot save {file}: {e}")),
+        };
         if self.history_dirty > 0 {
-            if let Err(e) = self.history.save(&self.dir.join(HISTORY_FILE)) {
-                log(&format!("dsurf: cannot save history: {e}"));
-            }
+            queue(HISTORY_FILE, serde_json::to_vec(&self.history), false);
             self.history_dirty = 0;
         }
         if self.page_text_dirty > 0 {
-            if let Err(e) = self.page_text.save(&self.dir.join(PAGE_TEXT_FILE)) {
-                log(&format!("dsurf: cannot save page text: {e}"));
-            }
+            queue(PAGE_TEXT_FILE, serde_json::to_vec(&self.page_text), true);
             self.page_text_dirty = 0;
         }
         if self.bookmarks_dirty > 0 {
-            if let Err(e) = self.bookmarks.save(&self.dir.join(BOOKMARKS_FILE)) {
-                log(&format!("dsurf: cannot save bookmarks: {e}"));
-            }
+            queue(BOOKMARKS_FILE, serde_json::to_vec(&self.bookmarks), false);
             self.bookmarks_dirty = 0;
         }
     }

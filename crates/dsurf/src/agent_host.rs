@@ -153,6 +153,34 @@ pub enum Op {
     },
 }
 
+/// Runs whose last approval was "Always allow": (window, background task
+/// id or `None`); read once by the run.
+/// A task is known by its id alone (it runs in the agent window).
+static ALWAYS: std::sync::Mutex<Vec<(Option<WindowId>, Option<u64>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn always_key(window: WindowId, task: Option<u64>) -> (Option<WindowId>, Option<u64>) {
+    (task.is_none().then_some(window), task)
+}
+
+/// The user picked "Always allow" on a run's approval card.
+pub(crate) fn always_set(window: WindowId, task: Option<u64>) {
+    let key = always_key(window, task);
+    let mut a = ALWAYS.lock().unwrap_or_else(|e| e.into_inner());
+    if !a.contains(&key) {
+        a.push(key);
+    }
+}
+
+/// Whether the run's last approval was "Always allow" (and forget it).
+fn always_take(window: WindowId, task: Option<u64>) -> bool {
+    let key = always_key(window, task);
+    let mut a = ALWAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let had = a.contains(&key);
+    a.retain(|k| *k != key);
+    had
+}
+
 pub(crate) fn post(op: Op) {
     dsurf_engine_tauri::post_ui(move || crate::browser::on_op(op));
 }
@@ -457,6 +485,13 @@ impl Host for WorkerHost {
             APPROVAL_TIMEOUT,
         )
         .unwrap_or(false)
+    }
+
+    fn approve_or_always(&mut self, why: &str) -> Option<bool> {
+        always_take(self.window, self.task);
+        let allowed = self.approve(why);
+        let always = always_take(self.window, self.task);
+        allowed.then_some(always)
     }
 
     fn question(&mut self, question: &Value) -> Option<Value> {

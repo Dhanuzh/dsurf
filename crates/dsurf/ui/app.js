@@ -562,6 +562,8 @@ function render() {
       text($("approve-n"), waiting.length > 1 ? `1 of ${waiting.length}` : "");
       $("approve-yes").onclick = () => { ap.hidden = true; ap.dataset.k = ""; api("task_approve", { task: t.id, allow: true }); };
       $("approve-no").onclick = () => { ap.hidden = true; ap.dataset.k = ""; api("task_approve", { task: t.id, allow: false }); };
+      $("approve-always").hidden = !t.approval_always;
+      $("approve-always").onclick = () => { ap.hidden = true; ap.dataset.k = ""; api("task_approve", { task: t.id, allow: true, always: true }); };
       $("approve-watch").onclick = () => api("task_open", { task: t.id });
       ap.hidden = false;
       if (S.compact && !S.peeking) api("peek");

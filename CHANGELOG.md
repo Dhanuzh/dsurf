@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.10 (2026-12-14)
+
+### New
+- **Always allow** on dcode-ai's approval cards (agent panel, Inbox, Agent Center and the approval pop-up): dcode-ai remembers the answer and stops asking for that kind of browser action.
+- **Copy button on code blocks** in agent answers and Work results, with the language shown in a header.
+
+### Changed
+- **Ctrl+Tab switcher** is now a list, one row per tab (icon, title, site), sorted by recent use. It fits the window at any size; long titles end in "…", and a tab with no title yet shows its site and page instead of a raw URL.
+- **Smoother browsing**: history, page text, bookmarks and the session are saved on a background thread, so the browser no longer stutters after page loads (a large history took noticeable time to write). dsurf waits for pending saves before it quits.
+
+### Fixed
+- Tabs on sites that change their own address (YouTube, DuckDuckGo) kept the URL as their title; they now show the page title.
+- Code blocks in the agent panel ran off the right edge, and the language label covered the code.
+
 ## 0.0.9 (2026-12-13)
 
 ### New

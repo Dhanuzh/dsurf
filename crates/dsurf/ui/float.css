@@ -65,13 +65,18 @@ html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(
 .item .text { color: var(--text-2); }
 .item.sel .text { color: var(--text); }
 
-/* Ctrl+Tab switcher: a strip of tab cards. */
-#switcher { display: flex; gap: 8px; padding: 12px; overflow-x: auto; scrollbar-width: none; }
+/* Ctrl+Tab switcher: the tabs by recent use, one row each (fits the bar
+   at any width; long titles end in "…"). */
+#switcher { display: flex; flex-direction: column; gap: 2px; padding: 8px; max-height: 420px; overflow-y: auto; scrollbar-width: none; }
 #switcher[hidden] { display: none; }
-.sw-card { flex: none; width: 150px; height: 104px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 0; border-radius: 12px;
-  background: var(--hover); color: var(--text); font: inherit; text-align: left; cursor: default; box-shadow: inset 0 0 0 1px var(--border); }
-.sw-card.sel { background: var(--active); box-shadow: inset 0 0 0 2px var(--accent); }
-.sw-fav { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--active); }
-.sw-fav img { width: 18px; height: 18px; }
-.sw-title { font-weight: 600; font-size: 13px; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.sw-host { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; margin-top: auto; }
+.sw-head { padding: 4px 10px 8px; color: var(--muted); font-size: 11.5px; letter-spacing: .02em; }
+.sw-card { flex: none; display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 12px; height: 44px; padding: 0 12px; border: 0; border-radius: 10px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: default; transition: background .08s; }
+.sw-card:hover { background: var(--hover); }
+.sw-card.sel { background: var(--active); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.sw-fav { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--hover); }
+.sw-card.sel .sw-fav { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.sw-fav img { width: 16px; height: 16px; }
+.sw-title { font-weight: 550; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sw-host { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.sw-card.sel .sw-host { color: var(--text-2); }

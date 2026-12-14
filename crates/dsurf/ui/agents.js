@@ -246,6 +246,7 @@ function taskCard(t, liveTask) {
     const ap = el("div", "ag-approval");
     ap.append(ic("hand-palm"), el("span", "", t.approval),
       btn("Allow", () => api("task_approve", { task: t.id, allow: true }), "btn primary small"),
+      ...(t.approval_always ? [btn("Always allow", () => api("task_approve", { task: t.id, allow: true, always: true }), "btn small")] : []),
       btn("Deny", () => api("task_approve", { task: t.id, allow: false }), "btn small"));
     card.append(ap);
   }

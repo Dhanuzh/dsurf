@@ -4,7 +4,7 @@
 //! windows; cleared with the history.
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -44,16 +44,6 @@ impl PageText {
             return Self::default();
         }
         serde_json::from_slice(&json).unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_vec(self).unwrap_or_default();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(&json)?;
-        let bytes = gz.finish()?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(tmp, path)
     }
 
     pub fn set(&mut self, url: &str, text: &str, now: u64) {
@@ -131,7 +121,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dsurf-pagetext-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("t.gz");
-        p.save(&f).unwrap();
+        crate::bgwrite::write_now(&f, &serde_json::to_vec(&p).unwrap(), true).unwrap();
         assert_eq!(PageText::load(&f).search("refraction", 5), ["https://a/"]);
         p.clear();
         assert!(p.search("optical", 5).is_empty());

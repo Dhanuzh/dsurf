@@ -33,7 +33,9 @@ $scenes = @(
   @('settings', 'https://example.com/', 'open_settings', 11),
   @('library', 'https://example.com/', 'open_library', 11),
   @('calendar', 'https://example.com/', 'open_calendar', 11),
-  @('start-page', 'https://example.com/', 'new_tab', 11)
+  @('start-page', 'https://example.com/', 'new_tab', 11),
+  @('agent-code', 'https://example.com/', 'toggle_agent,noop,debug_dock_eval', 13),
+  @('tab-switcher', 'https://en.wikipedia.org/wiki/Rainbow', '[{"cmd":"navigate","text":"https://github.com/","new_tab":true},{"cmd":"navigate","text":"https://www.youtube.com/","new_tab":true},{"cmd":"navigate","text":"https://duckduckgo.com/?q=a+very+long+search+query+that+goes+on+and+on","new_tab":true},{"cmd":"debug_switcher"}]', 24)
 )
 if (-not (Test-Path $Dsurf)) { throw "No debug dsurf at $Dsurf" }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -48,6 +50,7 @@ foreach ($s in $scenes) {
   if ($Only.Count -and $Only -notcontains $name) { continue }
   $prof = Join-Path $env:TEMP "dsurf-ui-shots-$name"
   Remove-Item -Recurse -Force $prof -ErrorAction SilentlyContinue; New-Item -ItemType Directory $prof | Out-Null; Set-Content "$prof\welcome-done" 1
+  if ($name -eq 'agent-code') { $env:DSURF_DEBUG_DOCK_JS = 'const r=document.createElement(''div'');document.getElementById(''empty'')?.remove();r.className=''msg agent'';r.append(markdown(''Paste these into your page:\n\n```html\n<script src="https://example.com/resources/addon-chat/assets/js/agents-chatkit.js" type="module"></script>\n\n<agents-chatkit config=\''{\n  "id":"x1Y2z3ExampleExampleExampleExampleIdThatIsLongEnoughToWrapAcrossLines00"\n}\''></agents-chatkit>\n```\n\nThis renders a **chat bubble**.''));document.getElementById(''thread'').append(r);' }
   if ($cmds) { $env:DSURF_TEST_CMD = $cmds } else { Remove-Item Env:DSURF_TEST_CMD -ErrorAction SilentlyContinue }
   $p = Start-Process $Dsurf -ArgumentList "--user-data-dir=$prof", '--no-single-instance', $url -PassThru
   $h = [IntPtr]::Zero; $t = 0

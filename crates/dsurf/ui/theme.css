@@ -256,10 +256,19 @@ kbd, .kbd-chip { font: 500 11px var(--font); background: var(--hover); color: va
 .md li.task .box { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--border-strong); flex: none; margin-top: 4px; }
 .md li.task .box.done { background: var(--accent); border-color: var(--accent); }
 .md code { background: var(--hover); border-radius: 5px; padding: 1px 5px; font: 12px var(--mono); }
-.md pre { position: relative; background: color-mix(in srgb, var(--bg-solid) 70%, #000 30%); border: 1px solid var(--border); border-radius: 10px;
-  padding: 10px 12px; overflow-x: auto; margin: 0 0 10px; }
-.md pre[data-lang]::before { content: attr(data-lang); position: absolute; top: 4px; right: 8px; font: 10px var(--font); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.md pre code { background: none; padding: 0; font-size: 12px; line-height: 1.5; }
+.md { min-width: 0; max-width: 100%; }
+.md pre { background: color-mix(in srgb, var(--bg-solid) 70%, #000 30%); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; margin: 0 0 10px; max-width: 100%; box-sizing: border-box; overflow-x: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; }
+.md pre code { background: none; padding: 0; font-size: 12px; line-height: 1.5; white-space: inherit; }
+.md .codeblock { margin: 0 0 10px; max-width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  background: color-mix(in srgb, var(--bg-solid) 70%, #000 30%); }
+.md .codeblock pre { margin: 0; border: 0; border-radius: 0; background: none; }
+.md .code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--hover) 60%, transparent); }
+.md .code-lang { font: 10.5px var(--font); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.md .code-copy { border: 0; background: none; color: var(--text-2); font: 11.5px var(--font); padding: 3px 8px; border-radius: 6px; cursor: default; }
+.md .code-copy:hover { background: var(--hover); color: var(--text); }
 .md .table-wrap { overflow-x: auto; margin: 2px 0 12px; border: 1px solid var(--border); border-radius: 10px; }
 .md table { border-collapse: collapse; width: 100%; font-size: 12.5px; word-break: normal; overflow-wrap: normal; }
 .md td:first-child { min-width: 90px; }

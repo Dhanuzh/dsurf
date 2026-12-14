@@ -531,12 +531,24 @@ window.dsurf = {
     let box = $("switcher");
     if (!box) { box = el("div", ""); box.id = "switcher"; $("bar").append(box); }
     box.hidden = false;
-    box.replaceChildren(...cards.map((t, k) => {
+    // A tab with no title yet reads as its site and page, not a raw URL.
+    const host = (u) => (u || "").replace(/^https?:\/\/(www\.)?/, "").split(/[/?#]/)[0];
+    const label = (t) => {
+      const title = (t.title || "").trim();
+      if (title && title !== t.url && !/^https?:\/\//.test(title)) return title;
+      if (!t.url || /^dsurf:|localhost\/newtab|^about:blank/.test(t.url)) return "New tab";
+      const rest = t.url.replace(/^https?:\/\/[^/]+/, "").replace(/^\/$/, "");
+      let tail = rest;
+      try { tail = decodeURIComponent(rest.replace(/\+/g, " ")); } catch (_) { /* keep as is */ }
+      return host(t.url) + (tail ? " " + tail.slice(0, 80) : "");
+    };
+    const head = el("div", "sw-head", "Switch tab · Tab next · Shift+Tab back · let go of Ctrl to open");
+    box.replaceChildren(head, ...cards.map((t, k) => {
       const c = el("button", "sw-card");
       c.type = "button";
       const fav = el("span", "sw-fav");
       fav.append(favicon(t));
-      c.append(fav, el("span", "sw-title", t.title || t.url || "New tab"), el("span", "sw-host", (t.url || "").replace(/^https?:\/\/(www\.)?/, "").split("/")[0]));
+      c.append(fav, el("span", "sw-title", label(t)), el("span", "sw-host", host(t.url)));
       c.onmousedown = (e) => { e.preventDefault(); api("switch_commit", { index: k }); };
       return c;
     }));
@@ -546,9 +558,10 @@ window.dsurf = {
   switcherSel(i) {
     const box = $("switcher");
     if (!box) return;
-    [...box.children].forEach((c, k) => c.classList.toggle("sel", k === i));
-    const s = box.children[i];
-    if (s) s.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const rows = [...box.querySelectorAll(".sw-card")];
+    rows.forEach((c, k) => c.classList.toggle("sel", k === i));
+    const s = rows[i];
+    if (s) s.scrollIntoView({ block: "nearest" });
   },
   keySheet(list) {
     keyList = Array.isArray(list) ? list : [];

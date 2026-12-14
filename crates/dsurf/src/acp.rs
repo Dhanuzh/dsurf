@@ -57,6 +57,9 @@ pub fn forget(window: WindowId) {
 /// passing `DSURF_TOKEN` on to the commands it runs.
 const MIN_DCODE: (u64, u64, u64) = (1, 1, 3);
 
+/// Ends an approval text when the card may offer "Always allow".
+pub(crate) const ALWAYS_MARK: &str = "\u{1}always";
+
 /// `"1.2.3"` (any suffix after a `-` or `+` ignored) as numbers.
 fn version_of(v: &str) -> Option<(u64, u64, u64)> {
     let core = v.trim().split(['-', '+']).next()?;
@@ -441,8 +444,28 @@ fn turn(
                     p["title"].as_str().unwrap_or("use a tool"),
                     input
                 );
-                let allow = !cancel.load(Ordering::SeqCst) && host.approve(&why);
-                let option = if allow { "allow" } else { "reject" };
+                // "Always allow" only when dcode-ai offers it (it then
+                // remembers the answer for that kind of call).
+                let options = v["params"]["options"].as_array();
+                let option_of = |kind: &str| {
+                    options.and_then(|o| {
+                        o.iter()
+                            .find(|x| x["kind"] == kind)
+                            .and_then(|x| x["optionId"].as_str())
+                    })
+                };
+                let answer = if cancel.load(Ordering::SeqCst) {
+                    None
+                } else if option_of("allow_always").is_some() {
+                    host.approve_or_always(&format!("{why}\n{ALWAYS_MARK}"))
+                } else {
+                    host.approve(&why).then_some(false)
+                };
+                let option = match answer {
+                    Some(true) => option_of("allow_always").unwrap_or("allow"),
+                    Some(false) => option_of("allow_once").unwrap_or("allow"),
+                    None => option_of("reject_once").unwrap_or("reject"),
+                };
                 conn.send(&json!({"jsonrpc": "2.0", "id": v["id"],
                     "result": {"outcome": {"outcome": "selected", "optionId": option}}}))?;
             }
@@ -575,7 +598,10 @@ pub fn fake_agent() -> i32 {
                 ));
                 send(
                     json!({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
-                    "params": {"sessionId": "fake", "toolCall": {"toolCallId": "t2", "title": "Browser click", "rawInput": {"ref": 3}}}}),
+                    "params": {"sessionId": "fake", "toolCall": {"toolCallId": "t2", "title": "Browser click", "rawInput": {"ref": 3}},
+                        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}}),
                 );
                 let mut option = String::from("none");
                 for l in lines.by_ref() {

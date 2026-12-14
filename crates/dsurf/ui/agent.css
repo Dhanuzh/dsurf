@@ -39,7 +39,8 @@ header .title { font-weight: 600; letter-spacing: .02em; }
 #thread { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; user-select: text; }
 #empty { margin: auto 8px; text-align: center; color: var(--text); }
 #empty .big { font-size: 34px; color: var(--accent); }
-.msg { display: flex; flex-direction: column; gap: 6px; }
+.msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.msg > * { min-width: 0; max-width: 100%; }
 .msg.user .bubble { align-self: flex-end; background: var(--active); border-radius: 12px 12px 2px 12px; padding: 8px 11px; max-width: 92%; white-space: pre-wrap; word-break: break-word; }
 .msg.user .meta { align-self: flex-end; font-size: 11px; color: var(--muted); }
 .msg.agent .answer { word-break: break-word; }

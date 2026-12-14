@@ -53,7 +53,24 @@
         code.textContent = body.join("\n");
         if (lang) pre.dataset.lang = lang;
         pre.append(code);
-        root.append(pre);
+        // Header: language and a Copy button (long lines wrap, so the
+        // block never runs off the panel).
+        const box = el("div", "codeblock");
+        const head = el("div", "code-head");
+        const copy = el("button", "code-copy", "Copy");
+        copy.type = "button";
+        copy.onclick = () => {
+          const done = () => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1400); };
+          navigator.clipboard.writeText(code.textContent).then(done, () => {
+            const r = document.createRange(); r.selectNodeContents(code);
+            const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            if (document.execCommand("copy")) done();
+            s.removeAllRanges();
+          });
+        };
+        head.append(el("span", "code-lang", lang || "code"), copy);
+        box.append(head, pre);
+        root.append(box);
         continue;
       }
       // table: header row followed by a separator row

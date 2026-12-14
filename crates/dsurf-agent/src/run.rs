@@ -35,6 +35,12 @@ pub trait Host {
     fn wait_settled(&mut self);
     /// Ask the user; `false` = denied (or no answer).
     fn approve(&mut self, why: &str) -> bool;
+    /// Like [`Host::approve`] where the asker can remember the answer
+    /// (dcode-ai): `Some(true)` = always allow, `Some(false)` = allow this
+    /// once, `None` = denied. Default: no "always" choice.
+    fn approve_or_always(&mut self, why: &str) -> Option<bool> {
+        self.approve(why).then_some(false)
+    }
     /// A question from the agent with choices (dcode-ai's `ask_question`):
     /// the answer as the ACP result, or `None` (no one answered: the agent
     /// takes its own suggestion). Default: no one to ask.

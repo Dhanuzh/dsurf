@@ -290,11 +290,24 @@ pub(crate) fn attach_tab(
 
         // Committed URL → history and NavigationCommitted.
         let s = shared.clone();
-        let h = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+        let h = SourceChangedEventHandler::create(Box::new(move |sender, args| {
             if let Some(core) = sender {
                 let url = string(|p| unsafe { core.Source(p) });
                 if s.is_current(tab, generation) {
                     s.on_commit(tab, generation, &url);
+                    // A page that changes its own address (pushState: YouTube,
+                    // DuckDuckGo) keeps its title, and no title event follows:
+                    // give the new history entry the page's title now.
+                    let mut new_doc = BOOL(1);
+                    if let Some(a) = args {
+                        let _ = unsafe { a.IsNewDocument(&mut new_doc) };
+                    }
+                    if !new_doc.as_bool() {
+                        let title = string(|p| unsafe { core.DocumentTitle(p) });
+                        if !title.is_empty() {
+                            s.on_title(tab, generation, title);
+                        }
+                    }
                 }
             }
             Ok(())

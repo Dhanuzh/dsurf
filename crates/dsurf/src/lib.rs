@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod acp;
 mod agent_host;
 mod agent_log;
+mod bgwrite;
 mod browser;
 mod control;
 mod default_browser;
@@ -80,13 +81,18 @@ fn save_session() {
             .map(|engine| dsurf_tabs::session::Session::capture_models(engine, &refs))
     });
     match session {
-        Some(session) if session.tab_count() > 0 => match session.save(&path) {
-            Ok(()) => log(&format!(
-                "dsurf: session saved ({} tabs)",
-                session.tab_count()
-            )),
-            Err(e) => log(&format!("dsurf: session save failed: {e}")),
-        },
+        // Written (and synced to disk) by the background saver.
+        Some(session) if session.tab_count() > 0 => {
+            let at = path.clone();
+            bgwrite::save_with(path, move || {
+                session.save(&at)?;
+                log(&format!(
+                    "dsurf: session saved ({} tabs)",
+                    session.tab_count()
+                ));
+                Ok(())
+            });
+        }
         _ => log("dsurf: session not saved (nothing to save)"),
     }
 }
@@ -299,6 +305,8 @@ pub fn run() -> i32 {
                 open_zen_window(first.as_deref(), root, shields_on)
             });
             let _ = app.run_return(|_, _| {});
+            // Files still being saved in the background land first.
+            bgwrite::flush(10);
             // A background update not installed yet goes in now (no relaunch).
             if let Some(setup) = browser::pending_update() {
                 let _ = default_browser::run_installer(&setup, false);
@@ -1476,13 +1484,18 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         !browser::doorbell_pending(),
         "the panel's dcode-ai needs no doorbell"
     );
-    cmd(serde_json::json!({"cmd": "task_approve", "task": 4, "allow": true}));
+    assert_eq!(
+        browser::task_approval_always(4),
+        Some(true),
+        "dcode-ai's approval offers Always allow"
+    );
+    cmd(serde_json::json!({"cmd": "task_approve", "task": 4, "allow": true, "always": true}));
     pump_until("dcode-ai answered", 20, || {
         browser::task_status(4).as_deref() == Some("done")
     });
     let answer = browser::task_answer(4).unwrap_or_default();
     assert!(
-        answer.contains("fake answer: allow")
+        answer.contains("fake answer: always")
             && answer.contains(&user_title)
             && answer.contains("question: cancelled")
             && answer.contains("usage: true"),

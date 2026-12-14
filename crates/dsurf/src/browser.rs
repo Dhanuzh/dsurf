@@ -210,6 +210,8 @@ struct BgTask {
     unread: bool,
     cancel: Arc<AtomicBool>,
     approval: Option<(String, Sender<bool>)>,
+    /// The approval may be answered "Always allow" (dcode-ai remembers it).
+    approval_always: bool,
     /// "task" (from the panel or Agent Center), "schedule" or "work".
     kind: &'static str,
     /// Where it started.
@@ -1316,6 +1318,15 @@ pub fn doorbell_identity() -> Option<String> {
 type CdpSink = Sender<(TabId, String, Value)>;
 
 /// The approval question a background task is waiting on.
+/// Whether task `id`'s pending approval offers "Always allow" (tests).
+pub fn task_approval_always(id: u64) -> Option<bool> {
+    BROWSER.with(|b| {
+        let b = b.borrow();
+        let t = b.as_ref()?.tasks.iter().find(|t| t.id == id)?;
+        t.approval.as_ref().map(|_| t.approval_always)
+    })
+}
+
 pub fn task_approval(id: u64) -> Option<String> {
     BROWSER.with(|b| {
         b.borrow()
@@ -1682,6 +1693,7 @@ impl Browser {
                 unread: false,
                 cancel: Arc::clone(&cancel),
                 approval: None,
+                approval_always: false,
                 kind,
                 url: start.to_owned(),
                 model: model_label(&settings),
@@ -2465,11 +2477,15 @@ impl Browser {
                 reply,
             } => {
                 self.approvals.insert(window, reply);
+                let (why, always) = match why.strip_suffix(crate::acp::ALWAYS_MARK) {
+                    Some(w) => (w.trim_end().to_owned(), true),
+                    None => (why, false),
+                };
                 let why = Value::String(why);
                 engine.dock_show(window, "agent.html", agent_width());
                 engine.dock_execute(
                     window,
-                    &format!("window.dsurf && dsurf.agentApproval({why})"),
+                    &format!("window.dsurf && dsurf.agentApproval({why}, {always})"),
                 );
             }
             Op::Question {
@@ -2638,6 +2654,11 @@ impl Browser {
                 ..
             } => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    let (why, always) = match why.strip_suffix(crate::acp::ALWAYS_MARK) {
+                        Some(w) => (w.trim_end().to_owned(), true),
+                        None => (why, false),
+                    };
+                    t.approval_always = always;
                     t.approval = Some((why, reply));
                     t.unread = true;
                     let origin = t.origin;
@@ -4473,6 +4494,15 @@ impl Browser {
                 }
                 false
             }
+            // Debug builds: run `DSURF_DEBUG_DOCK_JS` in the side panel
+            // (screenshots of panel content).
+            #[cfg(debug_assertions)]
+            "debug_dock_eval" => {
+                if let Ok(js) = std::env::var("DSURF_DEBUG_DOCK_JS") {
+                    engine.dock_execute(window, &js);
+                }
+                false
+            }
             // Debug builds: right-click the middle of the active page (tests).
             #[cfg(debug_assertions)]
             "debug_right_click" => {
@@ -5942,6 +5972,9 @@ impl Browser {
                             "task_approve" => {
                                 let allow =
                                     v.get("allow").and_then(Value::as_bool).unwrap_or(false);
+                                if allow && v.get("always").and_then(Value::as_bool) == Some(true) {
+                                    crate::agent_host::always_set(window, Some(t.id));
+                                }
                                 if let Some((_, tx)) = t.approval.take() {
                                     let _ = tx.send(allow);
                                 }
@@ -6071,6 +6104,9 @@ impl Browser {
             }
             "agent_approve" => {
                 let allow = v.get("allow").and_then(Value::as_bool).unwrap_or(false);
+                if allow && v.get("always").and_then(Value::as_bool) == Some(true) {
+                    crate::agent_host::always_set(window, None);
+                }
                 if let Some(tx) = self.approvals.remove(&window) {
                     let _ = tx.send(allow);
                 }
@@ -6511,6 +6547,7 @@ impl Browser {
                 "steps": t.steps,
                 "unread": t.unread,
                 "approval": t.approval.as_ref().map(|(why, _)| why.clone()),
+                "approval_always": t.approval.is_some() && t.approval_always,
                 "kind": if self.work_helpers.contains_key(&t.id) { "work" } else { t.kind },
                 "url": t.url,
                 "model": t.model,

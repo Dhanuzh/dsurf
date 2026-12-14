@@ -102,7 +102,14 @@ function renderInbox() {
       const deny = el("button", "", "Deny");
       allow.onclick = () => api("task_approve", { task: t.id, allow: true });
       deny.onclick = () => api("task_approve", { task: t.id, allow: false });
-      btns.append(allow, deny);
+      btns.append(allow);
+      if (t.approval_always) {
+        const always = el("button", "allow", "Always allow");
+        always.title = "Don't ask again for this kind of action";
+        always.onclick = () => api("task_approve", { task: t.id, allow: true, always: true });
+        btns.append(always);
+      }
+      btns.append(deny);
       a.append(btns);
       c.append(a);
     }
@@ -445,16 +452,28 @@ window.dsurf = {
     }
     scrollDown();
   },
-  agentApproval(why) {
+  // `canAlways`: the agent can remember the answer (dcode-ai), so offer
+  // "Always allow" too.
+  agentApproval(why, canAlways) {
     const card = el("div", "approval");
     card.append(el("div", "q", "The agent wants to:"), el("div", "", why));
     const btns = el("div", "btns");
     const allow = el("button", "allow", "Allow");
     const deny = el("button", "", "Deny");
-    const answer = (ok) => { api("agent_approve", { allow: ok }); card.replaceWith(el("div", "step", ok ? "Allowed" : "Denied")); };
+    const answer = (ok, always) => {
+      api("agent_approve", { allow: ok, always: !!always });
+      card.replaceWith(el("div", "step", always ? "Always allowed" : ok ? "Allowed" : "Denied"));
+    };
     allow.onclick = () => answer(true);
     deny.onclick = () => answer(false);
-    btns.append(allow, deny);
+    btns.append(allow);
+    if (canAlways) {
+      const always = el("button", "allow", "Always allow");
+      always.title = "Don't ask again for this kind of action";
+      always.onclick = () => answer(true, true);
+      btns.append(always);
+    }
+    btns.append(deny);
     card.append(btns);
     (current ? current.reply : $("thread")).append(card);
     deny.focus();
