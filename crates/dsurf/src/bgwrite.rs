@@ -108,9 +108,11 @@ pub fn save_with(path: PathBuf, job: impl FnOnce() -> std::io::Result<()> + Send
 pub fn flush(secs: u64) {
     let w = writer();
     let q = w.queue.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = w.idle.wait_timeout_while(q, std::time::Duration::from_secs(secs), |q| {
-        !q.pending.is_empty() || q.busy > 0
-    });
+    let _ = w
+        .idle
+        .wait_timeout_while(q, std::time::Duration::from_secs(secs), |q| {
+            !q.pending.is_empty() || q.busy > 0
+        });
 }
 
 #[cfg(test)]
@@ -130,7 +132,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&plain).unwrap(), "{\"n\":49}");
         let gz = std::fs::read(&packed).unwrap();
         let mut out = String::new();
-        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&gz[..]), &mut out).unwrap();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&gz[..]), &mut out)
+            .unwrap();
         assert_eq!(out, "hello hello hello");
         let _ = std::fs::remove_dir_all(dir);
     }
