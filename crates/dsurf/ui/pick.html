@@ -22,14 +22,8 @@
 </style>
 </head>
 <body>
-<div class="grain"></div>
-<div class="pick">
-  <h1>Pick a tab for this side</h1>
-  <p>Or type an address or a search and press Enter.</p>
-  <input id="q" class="input" placeholder="Filter tabs, or enter an address" spellcheck="false" autofocus aria-label="Filter tabs or enter an address">
-  <div id="tabs" role="listbox" aria-label="Open tabs"></div>
-</div>
 <script src="theme.js"></script>
-<script src="pick.js"></script>
+<!-- The screen itself is Svelte: web/src/pick, built into gen/. -->
+<script type="module" src="gen/pick.js"></script>
 </body>
 </html>

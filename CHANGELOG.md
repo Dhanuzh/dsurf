@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.13 (2026-12-15)
+
+### Changed
+- **Every screen is now Svelte + TypeScript**: the sidebar, the command bar (Ctrl+L), Start page, Tasks, Notes, Library, Agent Center, the agent panel, Work, Calendar, Focus, Boost, the bookmarks bar, the welcome tour and the small pickers. They look and work the same; only the small shared helpers (icons, theme, Markdown, dates) and the split divider stay plain.
+
+### Fixed
+- **Start page tiles show the site's real icon** for sites whose icon is not at `/favicon.ico` (SharePoint, Atlassian and similar): dsurf remembers the icon each site reports.
+- Closed tabs no longer stay half-faded in the sidebar when the window was hidden as they closed.
+
 ## 0.0.12 (2026-12-15)
 
 ### New

@@ -1,0 +1,23 @@
+// dsurf Library (Svelte). dsurf sends the data through
+// window.dsurf.library(data) and live downloads through dsurf.downloads(list).
+import { mount } from "svelte";
+import App from "./App.svelte";
+import { lib, type Json } from "./state.svelte";
+import { api } from "../lib/bridge";
+
+let toastTimer = 0;
+window.dsurf = {
+  update(state: unknown) { dsurfTheme.apply(state); },
+  library(data: Json) { lib.L = data; },
+  // Live download progress while the page is open.
+  downloads(list: Json[]) { if (lib.L) lib.L = { ...lib.L, downloads: list }; },
+  // Ctrl+J: open at a section (history, bookmarks, downloads…).
+  section(id: string) { if (lib.tab === id) return; lib.tab = id; if (lib.L) lib.switched++; },
+  toast(t: string) {
+    lib.toast = t;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => (lib.toast = ""), 2200);
+  },
+};
+mount(App, { target: document.body });
+api("library_ready");

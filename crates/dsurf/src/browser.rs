@@ -520,14 +520,11 @@ thread_local! {
 pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
     let (bytes, mime): (&[u8], &str) = match path {
         "index.html" => (include_bytes!("../ui/index.html"), "text/html"),
-        "app.js" => (include_bytes!("../ui/app.js"), "text/javascript"),
         "app.css" => (include_bytes!("../ui/app.css"), "text/css"),
         "float.html" => (include_bytes!("../ui/float.html"), "text/html"),
-        "float.js" => (include_bytes!("../ui/float.js"), "text/javascript"),
         "float.css" => (include_bytes!("../ui/float.css"), "text/css"),
         "search.js" => (include_bytes!("../ui/search.js"), "text/javascript"),
         "agent.html" => (include_bytes!("../ui/agent.html"), "text/html"),
-        "agent.js" => (include_bytes!("../ui/agent.js"), "text/javascript"),
         "agent.css" => (include_bytes!("../ui/agent.css"), "text/css"),
         "theme.css" => (include_bytes!("../ui/theme.css"), "text/css"),
         "theme.js" => (include_bytes!("../ui/theme.js"), "text/javascript"),
@@ -544,37 +541,41 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         // Svelte screens, built from web/ into ui/gen (npm run build).
         "gen/settings.js" => (include_bytes!("../ui/gen/settings.js"), "text/javascript"),
         "gen/settings.css" => (include_bytes!("../ui/gen/settings.css"), "text/css"),
+        "gen/shared.js" => (include_bytes!("../ui/gen/shared.js"), "text/javascript"),
+        "gen/app.js" => (include_bytes!("../ui/gen/app.js"), "text/javascript"),
+        "gen/float.js" => (include_bytes!("../ui/gen/float.js"), "text/javascript"),
+        "gen/tasks.js" => (include_bytes!("../ui/gen/tasks.js"), "text/javascript"),
+        "gen/agent.js" => (include_bytes!("../ui/gen/agent.js"), "text/javascript"),
+        "gen/notes.js" => (include_bytes!("../ui/gen/notes.js"), "text/javascript"),
+        "gen/agents.js" => (include_bytes!("../ui/gen/agents.js"), "text/javascript"),
+        "gen/work.js" => (include_bytes!("../ui/gen/work.js"), "text/javascript"),
+        "gen/library.js" => (include_bytes!("../ui/gen/library.js"), "text/javascript"),
+        "gen/hub.js" => (include_bytes!("../ui/gen/hub.js"), "text/javascript"),
+        "gen/welcome.js" => (include_bytes!("../ui/gen/welcome.js"), "text/javascript"),
+        "gen/calendar.js" => (include_bytes!("../ui/gen/calendar.js"), "text/javascript"),
+        "gen/boost.js" => (include_bytes!("../ui/gen/boost.js"), "text/javascript"),
+        "gen/bookmarks.js" => (include_bytes!("../ui/gen/bookmarks.js"), "text/javascript"),
+        "gen/start.js" => (include_bytes!("../ui/gen/start.js"), "text/javascript"),
+        "gen/pick.js" => (include_bytes!("../ui/gen/pick.js"), "text/javascript"),
+        "gen/menu.js" => (include_bytes!("../ui/gen/menu.js"), "text/javascript"),
         "panels.css" => (include_bytes!("../ui/panels.css"), "text/css"),
         "library.html" => (include_bytes!("../ui/library.html"), "text/html"),
         "agents.html" => (include_bytes!("../ui/agents.html"), "text/html"),
-        "agents.js" => (include_bytes!("../ui/agents.js"), "text/javascript"),
         "tasks.html" => (include_bytes!("../ui/tasks.html"), "text/html"),
-        "tasks.js" => (include_bytes!("../ui/tasks.js"), "text/javascript"),
         "notes.html" => (include_bytes!("../ui/notes.html"), "text/html"),
         "calendar.html" => (include_bytes!("../ui/calendar.html"), "text/html"),
         "menu.html" => (include_bytes!("../ui/menu.html"), "text/html"),
         "pick.html" => (include_bytes!("../ui/pick.html"), "text/html"),
-        "pick.js" => (include_bytes!("../ui/pick.js"), "text/javascript"),
-        "menu.js" => (include_bytes!("../ui/menu.js"), "text/javascript"),
-        "calendar.js" => (include_bytes!("../ui/calendar.js"), "text/javascript"),
         "cal.js" => (include_bytes!("../ui/cal.js"), "text/javascript"),
-        "notes.js" => (include_bytes!("../ui/notes.js"), "text/javascript"),
-        "library.js" => (include_bytes!("../ui/library.js"), "text/javascript"),
         "boost.html" => (include_bytes!("../ui/boost.html"), "text/html"),
-        "boost.js" => (include_bytes!("../ui/boost.js"), "text/javascript"),
         "welcome.html" => (include_bytes!("../ui/welcome.html"), "text/html"),
-        "welcome.js" => (include_bytes!("../ui/welcome.js"), "text/javascript"),
         "work.html" => (include_bytes!("../ui/work.html"), "text/html"),
         "hub.html" => (include_bytes!("../ui/hub.html"), "text/html"),
-        "hub.js" => (include_bytes!("../ui/hub.js"), "text/javascript"),
         "start.html" => (include_bytes!("../ui/start.html"), "text/html"),
-        "start.js" => (include_bytes!("../ui/start.js"), "text/javascript"),
         "splitter.html" => (include_bytes!("../ui/splitter.html"), "text/html"),
         "splitter.js" => (include_bytes!("../ui/splitter.js"), "text/javascript"),
         "bookmarks.html" => (include_bytes!("../ui/bookmarks.html"), "text/html"),
-        "bookmarks.js" => (include_bytes!("../ui/bookmarks.js"), "text/javascript"),
         "bookmarks.css" => (include_bytes!("../ui/bookmarks.css"), "text/css"),
-        "work.js" => (include_bytes!("../ui/work.js"), "text/javascript"),
         "work.css" => (include_bytes!("../ui/work.css"), "text/css"),
         "ubo-assemble.js" => (include_bytes!("../ui/ubo-assemble.js"), "text/javascript"),
         // uBO scriptlet modules downloaded into the profile (see updater).
@@ -3762,6 +3763,17 @@ impl Browser {
                 false
             }
             EngineEvent::FaviconChanged { tab, url } => {
+                // Remember the site's own icon for the Start page (not in
+                // private windows or the agent's).
+                if let Some(w) = self.window_of(tab)
+                    && Some(w) != self.mcp_window
+                    && !self.private_windows.contains(&w)
+                    && let Ok(st) = engine.tab_state(tab)
+                    && let Some(h) = omnibox::host_of(&st.current().url)
+                {
+                    let key = self.windows[&w].profile_of(tab).to_owned();
+                    self.stores.get(&key).note_favicon(h, &url);
+                }
                 self.meta.entry(tab).or_default().favicon = url;
                 self.mark(tab);
                 false

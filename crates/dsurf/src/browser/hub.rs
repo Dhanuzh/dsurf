@@ -768,9 +768,23 @@ impl Browser {
             .get(&window)
             .map(|m| m.workspace().name.clone())
             .unwrap_or_default();
+        // Each site's own icon where dsurf has seen it (many sites keep it
+        // somewhere other than /favicon.ico).
+        let icons = {
+            let hosts: Vec<String> = top
+                .iter()
+                .map(|t| t.url.as_str())
+                .chain(recent.iter().filter_map(|r| r["url"].as_str()))
+                .filter_map(host_of)
+                .collect();
+            self.stores
+                .get(&key)
+                .favicons_for(hosts.iter().map(String::as_str))
+        };
         let data = json!({
             "top": top,
             "recent": recent,
+            "icons": icons,
             "notes": notes,
             "space": space,
             "tasks": self.load_tasks(&key).into_iter().filter(|t| !t.done).collect::<Vec<_>>(),

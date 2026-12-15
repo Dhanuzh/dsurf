@@ -3098,7 +3098,7 @@ END:VCALENDAR\r\n",
                 ct,
                 "document.getElementById('cals').textContent + '|' + document.getElementById('agenda').textContent + '|' + [...document.querySelectorAll('.ev button')].map(b => b.textContent).join()",
             );
-            s.starts_with("Team")
+            s.trim_start().starts_with("Team")
                 && s.contains("Design review")
                 && s.contains("Standup")
                 && s.contains("Join")

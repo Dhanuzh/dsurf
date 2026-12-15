@@ -40,29 +40,9 @@
 </style>
 </head>
 <body>
-<div class="grain"></div>
-<header class="bar">
-  <span class="logo"><i data-ic="calendar-blank"></i></span><span class="title">Calendar</span>
-  <span class="grow"></span>
-  <button class="btn small" id="refresh" title="Fetch the calendars again"><i data-ic="arrows-clockwise" class="sm"></i> Refresh</button>
-  <button class="icon-btn" id="close" title="Close (Esc)" aria-label="Close"><i data-ic="x"></i></button>
-</header>
-<div class="cal">
-  <aside class="cal-side" aria-label="Calendars">
-    <h2>Calendars</h2>
-    <div id="cals"></div>
-    <div class="cal-add">
-      <b>Add a calendar</b>
-      <p>Paste its ICS link. Outlook: Settings › Calendar › Shared calendars › Publish, copy the ICS link. Google: calendar settings › Secret address in iCal format. iCloud: share as public calendar.</p>
-      <input id="url" class="input" placeholder="https://… or webcal://…" spellcheck="false" aria-label="Calendar link">
-      <div class="row"><input id="name" class="input" placeholder="Name (optional)" spellcheck="false" aria-label="Calendar name"><button class="btn primary small" id="add">Add</button></div>
-    </div>
-  </aside>
-  <main class="cal-main" id="agenda" aria-label="Agenda"></main>
-</div>
-<div id="toast" hidden role="status"></div>
 <script src="theme.js"></script>
 <script src="cal.js"></script>
-<script src="calendar.js"></script>
+<!-- The screen itself is Svelte: web/src/calendar, built into gen/. -->
+<script type="module" src="gen/calendar.js"></script>
 </body>
 </html>
