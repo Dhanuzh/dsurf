@@ -27,7 +27,9 @@
   </header>
   <form id="search" class="start-search" autocomplete="off" role="search">
     <i data-ic="magnifying-glass" class="lg"></i>
+    <span id="site-chip" class="site-chip" hidden></span>
     <input id="q" spellcheck="false" placeholder="Search or enter an address" aria-label="Search or enter address">
+    <span id="site-hint" class="site-hint" hidden><span></span><kbd>Tab</kbd></span>
     <kbd>Enter</kbd>
     <div id="sugg" class="start-sugg" role="listbox" aria-label="Suggestions" hidden></div>
   </form>
@@ -39,6 +41,7 @@
 <script src="theme.js"></script>
 <script src="when.js"></script>
 <script src="sky.js"></script>
+<script src="search.js"></script>
 <script src="start.js"></script>
 </body>
 </html>

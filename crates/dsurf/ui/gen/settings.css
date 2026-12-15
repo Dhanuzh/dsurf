@@ -1,0 +1,1 @@
+.searching .pane-sec{display:contents}.searching .pane-sec:not(:has(.hit)),.searching .pane-sec>:not(.sec-title):not(.hit):not(:has(.hit)),.searching .group>:not(.hit):not(:has(.hit)),.searching datalist{display:none}

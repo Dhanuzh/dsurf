@@ -2144,6 +2144,14 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         );
         v["result"]["value"].as_u64().unwrap_or(0) > 3
     });
+    // The Svelte screen drew the first pane from the data dsurf sent.
+    pump_until("settings rows drawn", 10, || {
+        let v = devtools_eval(
+            st,
+            serde_json::json!({"expression": "document.querySelectorAll('#content .row').length", "returnByValue": true}),
+        );
+        v["result"]["value"].as_u64().unwrap_or(0) > 5
+    });
     //  b. Settings change behaviour: a custom search engine.
     cmd(
         serde_json::json!({"cmd": "pref_set", "patch": {"custom_search": "https://d.test/s?q={q}"}}),
@@ -3365,7 +3373,9 @@ END:VCALENDAR\r\n",
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     //  l. Share sheet, icons and font.
     assert!(
-        browser::ui_file("icons.js").is_some() && browser::ui_file("inter.woff2").is_some(),
+        browser::ui_file("icons.js").is_some()
+            && browser::ui_file("search.js").is_some()
+            && browser::ui_file("inter.woff2").is_some(),
         "icons + font served"
     );
     assert!(

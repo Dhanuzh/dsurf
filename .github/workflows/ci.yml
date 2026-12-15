@@ -42,6 +42,30 @@ jobs:
       - name: demo smoke test
         run: cargo run --locked -p dsurf-app -- demo
 
+  # Svelte screens (crates/dsurf/web): type-check, and the built files in
+  # ui/gen (which the Rust build embeds) must match the sources.
+  web:
+    name: web ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/dsurf/web/package-lock.json
+      - name: install
+        working-directory: crates/dsurf/web
+        run: npm ci
+      - name: check
+        working-directory: crates/dsurf/web
+        run: npm run check
+      - name: build
+        working-directory: crates/dsurf/web
+        run: npm run build
+      - name: ui/gen is up to date
+        run: git diff --exit-code -- crates/dsurf/ui/gen || (echo "::error::Run 'npm run build' in crates/dsurf/web and commit crates/dsurf/ui/gen" && exit 1)
+
   # The browser on WebView2: conformance, Shields and the full UI selftest.
   selftest:
     name: selftest (windows)

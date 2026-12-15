@@ -11,12 +11,12 @@ html, body {
 /* Glass: the window behind shows Mica through a see-through sidebar. */
 html[data-glass] { background: transparent; }
 /* Dark glass by default: a neutral smoky tint, the space colour only a hint. */
-html[data-glass] body { background: color-mix(in srgb, #101014 var(--glass-tint, 42%), transparent); }
+html[data-glass] body { background: color-mix(in srgb, var(--glass-base, #101014) var(--glass-tint, 42%), transparent); }
 html[data-glass] #side { background: var(--space-gradient, transparent); }
 html[data-glass] #side::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: linear-gradient(180deg, rgba(12, 12, 16, .30), rgba(12, 12, 16, .45)); }
 /* Over the page (compact mode) nothing blurs what is behind: near-solid. */
-html[data-glass] body.floating { background: #141418; }
+html[data-glass] body.floating { background: var(--bg-solid, #141418); }
 html[data-glass] body.floating #side { background: transparent; }
 /* While the window glides the sidebar open or shut, its content keeps its
    width and is uncovered/covered instead of squeezing and re-wrapping. */

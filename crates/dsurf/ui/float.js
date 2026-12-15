@@ -142,9 +142,99 @@ const COMMANDS = [
 function allTabs() {
   if (!S) return [];
   const out = S.essentials.map((t) => [t, null]);
-  for (const w of S.workspaces) for (const t of [...w.pinned, ...w.tabs]) out.push([t, w]);
+  for (const w of S.workspaces) {
+    for (const t of [...w.pinned, ...(w.folders || []).flatMap((f) => f.tabs || []), ...w.tabs]) out.push([t, w]);
+  }
   return out;
 }
+
+// ------------------------------------------------------------ site search
+// (SITES, siteMatch, siteUrl: search.js)
+let site = null; // the site being searched (site search mode)
+
+// The site Tab would search now: the typed word (before any completion) or
+// the completed address.
+function siteCandidate() {
+  if (site || (mode !== "url" && mode !== "new")) return null;
+  const v = $("q").value;
+  if (!v || v.startsWith(">")) return null;
+  return siteMatch(rawValue()) || siteMatch(v);
+}
+function enterSite(s) {
+  site = s;
+  clearFill();
+  $("q").value = "";
+  showSite();
+  sel = 0;
+  build();
+}
+function leaveSite() {
+  site = null;
+  showSite();
+  build();
+}
+function showSite() {
+  const chip = $("site-chip");
+  chip.hidden = !site;
+  if (site) {
+    chip.textContent = site.name;
+    $("bar").style.setProperty("--site", site.color);
+    $("q").placeholder = `Search ${site.name}`;
+  } else {
+    $("bar").style.removeProperty("--site");
+    if (mode === "url" || mode === "new") $("q").placeholder = mode === "new" ? "New tab: search or enter address" : "Search, enter address, or Tab for commands";
+  }
+  updateSiteHint();
+}
+function updateSiteHint() {
+  const s = siteCandidate();
+  const h = $("site-hint");
+  h.hidden = !s;
+  if (s) h.firstChild.textContent = `Search ${s.name}`;
+}
+
+// ------------------------------------------------------- inline completion
+// Typing the start of a site you use completes its address in the field
+// (selected, so typing on replaces it). Right arrow or End keeps it.
+let typed = null, filled = null;
+let canFill = false;
+function rawValue() {
+  const v = $("q").value;
+  return filled !== null && v === filled ? typed : v;
+}
+function clearFill() { typed = filled = null; }
+function fillHosts() {
+  const hosts = new Map();
+  const add = (url, w) => {
+    try {
+      const u = new URL(url);
+      if (!/^https?:$/.test(u.protocol)) return;
+      const h = u.hostname.replace(/^www\./, "");
+      hosts.set(h, (hosts.get(h) || 0) + w);
+    } catch (_) { /* not a URL */ }
+  };
+  for (const h of historyHits) add(h.url, 1 + (h.visits || 0));
+  for (const b of bookmarkHits) add(b.url, 5);
+  for (const [t] of allTabs()) add(t.url, 3);
+  return hosts;
+}
+function tryFill() {
+  const q = $("q");
+  const t = q.value;
+  if (!canFill || site || (mode !== "url" && mode !== "new") || !t || /[\s>%*^]/.test(t[0]) || /\s/.test(t)
+    || q.selectionStart !== t.length || q.selectionEnd !== t.length) return;
+  const low = t.toLowerCase();
+  let best = null, bestW = 0;
+  for (const [h, w] of fillHosts()) {
+    if (h.length > low.length && h.startsWith(low) && w > bestW) { best = h; bestW = w; }
+  }
+  if (!best) return;
+  typed = t;
+  filled = t + best.slice(t.length) + "/";
+  q.value = filled;
+  q.setSelectionRange(t.length, filled.length);
+}
+
 
 
 // Fuzzy score: every query letter in order; word starts and runs of
@@ -167,6 +257,12 @@ function score(hay, needle) {
   }
   if (h.startsWith(n)) s += 10;
   return { s, at };
+}
+
+// Every typed word starts a word of `name` ("new win" → "New window").
+function wordMatch(name, q) {
+  const ws = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every((t) => ws.some((w) => w.startsWith(t)));
 }
 
 // Settings pages to jump to, with words people search for.
@@ -279,6 +375,8 @@ function requestHistory(q) {
 }
 
 function build() {
+  words = [];
+  plain = false;
   if (mode === "bookmarks") {
     const q = $("q").value.trim().toLowerCase();
     const list = bmFolder ? bmFolder.items : [];
@@ -315,96 +413,187 @@ function build() {
     render();
     return;
   }
-  const raw = $("q").value;
+  const raw = rawValue();
   const commandMode = mode === "command" || raw.startsWith(">");
-  const q = (commandMode && raw.startsWith(">") ? raw.slice(1) : raw).trim();
+  // One-letter filters, as in Firefox and Zen: % tabs, * bookmarks, ^ history.
+  const only = !commandMode && /^[%*^]/.test(raw) ? raw[0] : "";
+  const q = (commandMode && raw.startsWith(">") ? raw.slice(1) : only ? raw.slice(1) : raw).trim();
+  words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  plain = !!q && !commandMode && !site;
   const out = [];
-  const sum = !commandMode && q ? calc(q) : null;
+  if (site) {
+    out.push({ group: site.name, text: q ? `Search ${site.name} for "${q}"` : `Open ${site.name}`, icon: "magnifying-glass",
+      run: (alt) => go(siteUrl(site, q), alt) });
+    if (q && webFor === q) {
+      for (const s of webHits.slice(0, 5)) out.push({ group: site.name, text: s, icon: "magnifying-glass", run: (alt) => go(siteUrl(site, s), alt) });
+    }
+    if (q && historyFor === q) {
+      for (const h of historyHits.filter((x) => site.domains.concat(new URL(site.url).hostname.replace(/^www\./, "")).includes(bareHost(new URL(x.url).hostname)))) {
+        out.push({ group: "History", text: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: h.url, favicon: "" },
+          key: "url:" + h.url, run: (alt) => go(h.url, alt) });
+      }
+    }
+    items = out.slice(0, 40);
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    render();
+    return;
+  }
+  const sum = !commandMode && !only && q ? calc(q) : null;
   if (sum !== null) {
     out.push({ group: "Calculator", text: `= ${sum}`, sub: "Enter copies the result", icon: "equals",
       run: () => { api("copy_text", { text: sum }); close(false); } });
   }
-  if (!commandMode && q) {
-    if (looksLikeUrl(q)) out.push({ group: "Go", text: q, icon: "globe-simple", run: (alt) => go(q, alt) });
-    out.push({ group: "Go", text: `Search for "${q}"`, icon: "magnifying-glass", run: (alt) => go(q, alt) });
-    if (webFor === q) {
-      for (const s of webHits.slice(0, 5)) out.push({ group: "Suggestions", text: s, icon: "magnifying-glass", run: (alt) => go(s, alt) });
+  if (!commandMode && !only && q) {
+    const done = filled !== null && $("q").value === filled ? filled : null;
+    if (done) {
+      const h = done.replace(/\/$/, "").toLowerCase();
+      // The site's own name: the title of its home page, if visited.
+      const known = historyHits.find((x) => { try { const u = new URL(x.url); return u.hostname.replace(/^www\./, "") === h && u.pathname === "/"; } catch (_) { return false; } });
+      const title = known && known.title ? known.title.split(/ [-–—|·] /).pop() : "";
+      out.push({ group: "Go", text: title || h, host: title ? h : "", fav: { url: "https://" + h + "/", favicon: "" }, key: "url:https://" + h + "/",
+        run: (alt) => go(done, alt) });
     }
-    if (!looksLikeUrl(q) && q.length > 2) {
+    else if (looksLikeUrl(q)) out.push({ group: "Go", text: q, icon: "globe-simple", run: (alt) => go(q, alt) });
+    out.push({ group: "Go", text: `Search for "${q}"`, icon: "magnifying-glass", run: (alt) => go(q, alt) });
+    // "yt cats": search the site the first word names.
+    const m = q.match(/^(\S+)\s+(.+)$/);
+    const named = m && siteMatch(m[1]);
+    if (named) out.push({ group: "Go", text: `Search ${named.name} for "${m[2]}"`, icon: "magnifying-glass", run: (alt) => go(siteUrl(named, m[2]), alt) });
+    if (q.length > 2) {
       out.push({ group: "Go", text: `Ask the agent: ${q}`, icon: "sparkle", sub: "about this page", kbd: "Ctrl+Enter",
         run: () => { api("agent_ask", { text: q }); close(false); } });
     }
   }
-  if (!q && mode !== "new") {
+  if (!q && !only && mode !== "new" && !commandMode) {
     for (const [name, cmd, iconName, kbd] of QUICK) {
-      out.push({ group: "Quick actions", text: name, icon: iconName, kbd, quick: true, run: () => runCommand(cmd) });
+      out.push({ group: "Quick actions", text: name, icon: iconName, kbd, quick: true, key: "cmd:" + cmd, run: () => runCommand(cmd) });
     }
   }
-  if (!commandMode && q && historyFor === q) {
-    for (const b of bookmarkHits) {
-      out.push({ group: "Bookmarks", text: b.title || b.url, sub: b.path || b.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: b.url, favicon: "" },
-        run: (alt) => go(b.url, alt) });
-    }
-    const marked = new Set(bookmarkHits.map((b) => b.url));
-    for (const h of historyHits.filter((x) => !marked.has(x.url))) {
-      out.push({ group: "History", text: h.title || h.url, sub: h.url.replace(/^https?:\/\/(www\.)?/, ""), fav: { url: h.url, favicon: "" },
-        run: (alt) => go(h.url, alt) });
-    }
-  }
-  if (!commandMode) {
+  if (!commandMode && (!only || only === "%")) {
     const tabs = [];
     for (const [t, w] of allTabs()) {
       if (!q && t.id === S.active) continue;
       const m = score(t.title || "", q);
       const inUrl = q && (t.url || "").toLowerCase().includes(q.toLowerCase());
-      if (m.s || inUrl) {
-        tabs.push({ group: "Switch to tab", text: t.title || t.url, at: m.at, sub: w ? w.name : "Essential", fav: t,
+      const clear = m.s && (!q || (t.title || "").toLowerCase().includes(q.toLowerCase()) || wordMatch(t.title || "", q));
+      if (clear || inUrl) {
+        tabs.push({ group: "Switch to tab", text: t.title || t.url, host: shortUrl(t.url), action: "Switch to Tab", fav: t, key: "tab:" + t.id,
           rank: m.s + (inUrl ? 4 : 0), run: () => api("activate", { tab: t.id }) });
       }
     }
     if (q) tabs.sort((a, b) => b.rank - a.rank);
-    out.push(...tabs.slice(0, 12));
+    out.push(...tabs.slice(0, only ? 40 : q ? 6 : 12));
   }
-  const cmds = [];
-  for (const [name, cmd, kbd] of COMMANDS) {
-    if (!q) {
-      if ((commandMode || mode === "new") && !QUICK.some((x) => x[1] === cmd)) cmds.push({ group: "Commands", text: name, kbd, at: [], icon: CMD_ICON[cmd] || "command", rank: 0, run: () => runCommand(cmd) });
-      continue;
+  if (!commandMode && !only && q && webFor === q) {
+    for (const s of webHits.slice(0, 5)) out.push({ group: "Suggestions", text: s, icon: "magnifying-glass", run: (alt) => go(s, alt) });
+  }
+  if (!commandMode && (!only || only === "*" || only === "^") && q && historyFor === q) {
+    if (only !== "^") {
+      for (const b of bookmarkHits) {
+        out.push({ group: "Bookmarks", text: b.title || b.url, host: shortUrl(b.url), action: "Bookmark", fav: { url: b.url, favicon: "" },
+          key: "url:" + b.url, run: (alt) => go(b.url, alt) });
+      }
     }
-    const m = score(name, q);
-    if (m.s) cmds.push({ group: "Commands", text: name, kbd, at: m.at, icon: CMD_ICON[cmd] || "command", rank: m.s, run: () => runCommand(cmd) });
+    if (only !== "*") {
+      const marked = new Set(only ? [] : bookmarkHits.map((b) => b.url));
+      for (const h of historyHits.filter((x) => !marked.has(x.url))) {
+        out.push({ group: "History", text: h.title || h.url, host: shortUrl(h.url), fav: { url: h.url, favicon: "" },
+          key: "url:" + h.url, run: (alt) => go(h.url, alt) });
+      }
+    }
   }
-  if (q) cmds.sort((a, b) => b.rank - a.rank);
-  out.push(...cmds);
-  if (q && q.length > 1) {
-    const sets = [];
-    for (const [pane, icon, name, words] of SETTINGS) {
+  if (only) {
+    if (!q && only !== "%") out.push({ group: only === "*" ? "Bookmarks" : "History", text: "Type to search", icon: "magnifying-glass", run: () => {} });
+  } else {
+    if (!commandMode && q.length > 1) {
+      for (const w of S.workspaces) {
+        if (w.id === S.current) continue;
+        const m = score(w.name, q);
+        if (m.s) out.push({ group: "Spaces", text: `Go to ${w.name}`, at: m.at.map((k) => k + 6), icon: "squares-four", key: "ws:" + w.id,
+          run: () => { api("switch_workspace", { workspace: w.id }); close(false); } });
+      }
+    }
+    const cmds = [];
+    const recent = !q && (commandMode || mode === "new") ? loadJson(RECENT_KEY, []) : [];
+    for (const cmd of recent) {
+      const c = COMMANDS.find((x) => x[1] === cmd);
+      if (c) cmds.push({ group: "Recent", text: c[0], kbd: c[2], at: [], icon: CMD_ICON[cmd] || "command", key: "cmd:" + cmd, run: () => runCommand(cmd) });
+    }
+    for (const [name, cmd, kbd] of COMMANDS) {
+      if (!q) {
+        if ((commandMode || mode === "new") && !QUICK.some((x) => x[1] === cmd) && !recent.includes(cmd)) {
+          cmds.push({ group: "Commands", text: name, kbd, at: [], icon: CMD_ICON[cmd] || "command", rank: 0, key: "cmd:" + cmd, run: () => runCommand(cmd) });
+        }
+        continue;
+      }
       const m = score(name, q);
-      const w = words.includes(q.toLowerCase());
-      if (m.s || w) sets.push({ group: "Settings", text: name, at: m.at, sub: w && !m.s ? q : "", icon, rank: m.s + (w ? 5 : 0),
-        run: () => { close(false); api("open_settings", { pane }); } });
+      // While typing a search, only clear matches (each word starts a word
+      // of the command); the command list (Tab, >) matches loosely.
+      if (m.s && (commandMode || wordMatch(name, q))) {
+        cmds.push({ group: "Commands", text: name, kbd, at: m.at, icon: CMD_ICON[cmd] || "command", rank: m.s, key: "cmd:" + cmd, run: () => runCommand(cmd) });
+      }
     }
-    sets.sort((a, b) => b.rank - a.rank);
-    out.push(...sets.slice(0, 4));
+    if (q) cmds.sort((a, b) => b.rank - a.rank);
+    out.push(...(commandMode || !q ? cmds : cmds.slice(0, 6)));
+    if (q && q.length > 1) {
+      const sets = [];
+      for (const [pane, icon, name, words] of SETTINGS) {
+        const m = score(name, q);
+        const w = wordMatch(words, q);
+        if ((m.s && wordMatch(name, q)) || w) sets.push({ group: "Settings", text: name, at: m.at, sub: w && !m.s ? q : "", icon, rank: m.s + (w ? 5 : 0), key: "set:" + pane,
+          run: () => { close(false); api("open_settings", { pane }); } });
+      }
+      sets.sort((a, b) => b.rank - a.rank);
+      out.push(...sets.slice(0, 4));
+    }
+  }
+  // Your habit for this input goes first.
+  const want = q && !only ? habit(raw) : null;
+  const at = want ? out.findIndex((x) => x.key === want) : -1;
+  if (at > 0) {
+    const [hit] = out.splice(at, 1);
+    out.unshift({ ...hit, group: "Top hit" });
   }
   items = out.slice(0, 40);
   sel = Math.min(sel, Math.max(0, items.length - 1));
   render();
 }
 
+// "claude.ai/new" for a row: the address without scheme and www.
+function shortUrl(u) {
+  return (u || "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+}
+// The typed words in bold wherever they occur (Zen/Firefox).
+function bolded(node, text, words) {
+  if (!words.length) { node.append(document.createTextNode(text)); return; }
+  const low = text.toLowerCase();
+  const on = new Array(text.length).fill(false);
+  for (const w of words) for (let k = low.indexOf(w); k !== -1; k = low.indexOf(w, k + 1)) for (let j = k; j < k + w.length; j++) on[j] = true;
+  let buf = "", cur = false;
+  const flush = () => { if (buf) node.append(cur ? el("b", "hit", buf) : document.createTextNode(buf)); buf = ""; };
+  [...text].forEach((ch, k) => { if (on[k] !== cur) { flush(); cur = on[k]; } buf += ch; });
+  flush();
+}
+let words = []; // typed words, for bold matches
+let plain = false; // typing a search: no group headings (Zen)
+
 function render() {
   const list = $("list");
   list.replaceChildren();
+  list.classList.toggle("plain", plain);
   let group = null;
   items.forEach((it, i) => {
-    if (it.group !== group) { group = it.group; list.append(el("div", "group", group)); }
+    if (it.group !== group) { group = it.group; if (!plain) list.append(el("div", "group", group)); }
     const d = el("div", "item" + (i === sel ? " sel" : ""));
     d.setAttribute("role", "option");
     if (it.fav) d.append(favicon(it.fav));
     else { const s = el("span", "icon"); if (it.icon) s.append(ic(it.icon)); d.append(s); }
     const text = el("span", "text");
     // Matched letters in bold.
-    if (it.at && it.at.length) {
+    if (it.host !== undefined) {
+      bolded(text, it.text, words);
+      if (it.host) { text.append(el("span", "sep", " — ")); const hs = el("span", "host"); bolded(hs, it.host, words); text.append(hs); }
+    } else if (it.at && it.at.length) {
       const set = new Set(it.at);
       let buf = "", on = false;
       const flush = () => { if (!buf) return; text.append(on ? el("b", "hit", buf) : document.createTextNode(buf)); buf = ""; };
@@ -414,6 +603,7 @@ function render() {
     if (it.sub) text.append(el("span", "sub", it.sub));
     d.append(text);
     if (it.kbd) d.append(el("span", "kbd", it.kbd));
+    if (it.action) d.append(el("span", "action", it.action));
     const go = el("span", "go");
     go.append(ic("arrow-right", "sm"));
     d.append(go);
@@ -471,20 +661,69 @@ function runCommand(cmd) {
 
 function pick(i, alt) {
   const it = items[i];
-  if (it) it.run(alt);
+  if (!it) return;
+  picked = true;
+  kept = null;
+  const raw = rawValue().replace(/^[>%*^]/, "");
+  if (it.key && !site && mode !== "history" && mode !== "bookmarks" && mode !== "keys") learn(raw, it.key);
+  if (it.key && it.key.startsWith("cmd:")) noteRecent(it.key.slice(4));
+  it.run(alt);
 }
 
+// Closed without picking anything: the text waits 45 s for you (Zen).
+let kept = null, picked = false;
+function keep() {
+  if ((mode === "url" || mode === "new") && !picked && $("q").value.trim()) kept = { text: $("q").value, site, at: Date.now() };
+}
 function close(toContent = true) {
+  keep();
   api("float_close", { focus_content: toContent });
 }
 
-$("q").addEventListener("input", () => {
+$("q").addEventListener("input", (e) => {
   sel = 0;
-  const raw = $("q").value.trim();
+  // Typing on (not deleting) may complete a site address.
+  clearFill();
+  canFill = (e.inputType || "").startsWith("insert");
+  tryFill();
+  const raw = rawValue().trim().replace(/^[*^%]\s*/, "");
   if (mode === "history" || (mode !== "command" && mode !== "ask" && mode !== "bookmarks" && raw && !raw.startsWith(">"))) requestHistory(raw);
+  updateSiteHint();
   build();
 });
 $("q").addEventListener("keydown", (e) => {
+  const searching = mode === "url" || mode === "new" || mode === "command";
+  if (e.key === "Tab" && searching && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    const s = !e.shiftKey && siteCandidate();
+    if (s) { enterSite(s); return; }
+    if (!e.shiftKey && !$("q").value && !site && mode !== "command") {
+      // Tab on an empty bar lists the commands (Zen).
+      mode = "command";
+      setMode("command");
+      $("q").placeholder = "Type a command";
+      sel = 0;
+      build();
+      return;
+    }
+    sel = e.shiftKey ? Math.max(sel - 1, 0) : Math.min(sel + 1, items.length - 1);
+    render();
+    return;
+  }
+  if (e.key === "Backspace" && site && !$("q").value) { e.preventDefault(); leaveSite(); return; }
+  if ((e.key === "ArrowRight" || e.key === "End") && filled !== null && $("q").value === filled) {
+    // Keep the completed address as typed text.
+    clearFill();
+    canFill = false;
+    setTimeout(() => { updateSiteHint(); build(); }, 0);
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "p")) {
+    // Ctrl+N / Ctrl+P move down / up (Zen, Firefox, Emacs).
+    e.preventDefault();
+    sel = e.key === "n" ? Math.min(sel + 1, items.length - 1) : Math.max(sel - 1, 0);
+    render();
+    return;
+  }
   if (e.key === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); render(); e.preventDefault(); }
   else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); render(); e.preventDefault(); }
   else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && mode !== "ask" && $("q").value.trim() && !$("q").value.startsWith(">")) {
@@ -494,12 +733,17 @@ $("q").addEventListener("keydown", (e) => {
   }
   else if (e.key === "Enter") {
     e.preventDefault();
-    const raw = $("q").value.trim();
+    const raw = rawValue().trim();
+    const done = filled !== null && $("q").value === filled ? filled : null;
     // Typed text wins over the highlighted row unless the user moved to it.
-    if (raw && !raw.startsWith(">") && mode !== "command" && mode !== "ask" && sel === 0 && items[0] && items[0].group === "Go") go(raw, e.altKey);
+    if (raw && !site && !/^[>%*^]/.test(raw) && mode !== "command" && mode !== "ask" && sel === 0 && items[0] && items[0].group === "Go") go(done || raw, e.altKey);
     else pick(sel, e.altKey);
   }
-  else if (e.key === "Escape") { e.preventDefault(); close(); }
+  else if (e.key === "Escape") {
+    e.preventDefault();
+    if (site) leaveSite();
+    else close();
+  }
 });
 // Close when the user moves on (clicks the page or sidebar). Only once the
 // bar really had focus: keys may be forwarded to it without OS focus.
@@ -507,9 +751,15 @@ let hadFocus = false;
 window.addEventListener("focus", () => { hadFocus = true; });
 // A click elsewhere in the window closes the bar; dsurf leaving the
 // foreground (another app, a locked screen) does not (checked by dsurf).
-window.addEventListener("blur", () => setTimeout(() => { if (hadFocus && !document.hasFocus()) api("float_close", { focus_content: false, blur: true }); }, 150));
+window.addEventListener("blur", () => setTimeout(() => { if (hadFocus && !document.hasFocus()) { keep(); api("float_close", { focus_content: false, blur: true }); } }, 150));
 
 window.dsurf = {
+  // Ctrl+N / Ctrl+P (dsurf takes the keys from WebView2 and sends them here).
+  barMove(step) {
+    if (mode === "switch" || mode === "share" || !items.length) return;
+    sel = Math.max(0, Math.min(sel + step, items.length - 1));
+    render();
+  },
   update(state) {
     window.dsurfTheme && dsurfTheme.apply(state);
     S = state;
@@ -517,7 +767,7 @@ window.dsurf = {
   },
       showHistory() { runCommand("show_history"); },
   webSuggest(q, list) {
-    if (q !== $("q").value.trim()) return; // stale
+    if (q !== rawValue().trim()) return; // stale
     webFor = q;
     webHits = Array.isArray(list) ? list : [];
     build();
@@ -574,10 +824,13 @@ window.dsurf = {
     $("q").focus();
   },
   historyResults(q, list, marks) {
-    if (mode !== "history" && q !== $("q").value.trim()) return; // stale
+    const now = rawValue().trim().replace(/^[*^%]\s*/, "");
+    if (mode !== "history" && q !== now) return; // stale
     historyFor = q;
     historyHits = Array.isArray(list) ? list : [];
     bookmarkHits = Array.isArray(marks) ? marks : [];
+    if (filled === null) tryFill();
+    updateSiteHint();
     build();
   },
   shareSheet(d) { showShare(d); },
@@ -593,6 +846,13 @@ window.dsurf = {
   },
   open(m, text) {
     mode = m;
+    site = null;
+    picked = false;
+    const back = (m === "url" || m === "new") && !text && kept && Date.now() - kept.at < 45000 ? kept : null;
+    if (back) { text = back.text; site = back.site; }
+    clearFill();
+    canFill = false;
+    if ($("site-chip")) showSite();
     if ($("switcher")) $("switcher").hidden = true;
     showShare(null);
     if (m === "share") { $("field").hidden = $("list").hidden = $("hint").hidden = true; $("share").hidden = false; $("share").replaceChildren(); return; }
@@ -602,8 +862,9 @@ window.dsurf = {
     }
     $("q").type = m === "ask" && ask.secret ? "password" : "text";
     setMode(m === "command" ? "command" : m === "new" ? "plus" : m === "ask" ? "pencil-simple" : "magnifying-glass");
-    $("q").placeholder = m === "ask" ? ask.label : m === "command" ? "Type a command" : m === "new" ? "New tab: search or enter address" : "Search, enter address, or type > for commands";
+    $("q").placeholder = m === "ask" ? ask.label : m === "command" ? "Type a command" : m === "new" ? "New tab: search or enter address" : "Search, enter address, or Tab for commands";
     $("q").value = text || "";
+    if (back) { showSite(); requestHistory(text.trim()); }
     sel = 0;
     build();
     $("q").focus();

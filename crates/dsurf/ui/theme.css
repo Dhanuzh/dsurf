@@ -98,7 +98,9 @@
   color-scheme: dark;
 }
 :root[data-dark-style="night"]:not([data-theme="light"]) {
-  --bg: #161619; --bg-solid: #101012; --panel-2: #1f1f22; --raised: #26262a; --pop: rgba(38, 38, 42, .97);
+  /* Black: the default look (with black see-through glass). */
+  --bg: #0b0b0c; --bg-solid: #060607; --panel-2: #161618; --raised: #1d1d20; --pop: rgba(22, 22, 25, .97);
+  --glass-base: #000000;
 }
 :root[data-dark-style="colorful"]:not([data-theme="light"]) {
   --bg: color-mix(in srgb, var(--accent) 12%, #1a1a1d);

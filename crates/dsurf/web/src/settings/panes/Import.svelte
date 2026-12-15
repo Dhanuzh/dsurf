@@ -1,0 +1,89 @@
+<script lang="ts">
+  import Row from "../ui/Row.svelte";
+  import { app } from "../state.svelte";
+  import { api } from "../../lib/bridge";
+  import { icon, words } from "../../lib/actions";
+  import { onMount } from "svelte";
+
+  const BROWSER_ICON: Record<string, string> = { chrome: "google-chrome-logo", chromium: "google-chrome-logo", helium: "google-chrome-logo", brave: "shield-check",
+    edge: "browser", firefox: "globe-simple", zen: "circle-half", floorp: "globe-simple", librewolf: "globe-simple", waterfox: "globe-simple",
+    arc: "browsers", dia: "browsers", vivaldi: "browsers", opera: "browsers", "opera-gx": "game-controller", safari: "compass", comet: "sparkle" };
+  const I = app.imp;
+  function scan() { I.scanning = true; api("import_scan"); }
+  onMount(() => { if (!I.sources && !I.scanning) scan(); });
+
+  const ws = $derived(app.S && (app.S.workspaces || []).find((w: { id: unknown }) => w.id === app.S.current));
+  const into = $derived(ws && ws.profile ? (app.S.profiles || []).find((p: { id: string }) => p.id === ws.profile) : null);
+  const src = $derived(I.sources ? I.sources.find((x) => x.id === I.sel) : null);
+  const prof = $derived(src ? src.profiles.find((p: { id: string }) => p.id === I.profile) || src.profiles[0] : null);
+  const failed = $derived(!!(I.result && I.result.errors && I.result.errors.length && !(I.result.bookmarks || I.result.history || I.result.essentials)));
+  function run() {
+    I.running = true;
+    I.result = null;
+    api("import_run", { browser: src.id, profile: prof ? prof.id : "", ...I.what });
+  }
+</script>
+
+<p class="lead">Bring your bookmarks, history and pinned sites from the browser you used before. They go into {into ? `the “${into.name}” profile` : "the default profile"} (the profile of the current space). Passwords and cookies are never read.</p>
+{#if !I.sources}
+  <div class="group pad"><div class="spin-row">Looking for browsers on this computer…</div></div>
+{:else if !I.sources.length}
+  <div class="group">
+    <Row title="No other browsers found" desc="dsurf looks in the usual places for Chrome, Edge, Brave, Firefox, Zen, Arc, Vivaldi, Opera and more.">
+      <button class="btn" onclick={() => { I.sources = null; scan(); }}>Look again</button>
+    </Row>
+  </div>
+{:else}
+  <h2>Found on this computer</h2>
+  <div class="browsers">
+    {#each I.sources as s (s.id)}
+      <button class="browser-card" aria-pressed={I.sel === s.id} use:words={["import " + s.name, app.query]}
+        onclick={() => { I.sel = s.id; I.profile = s.profiles[0] ? s.profiles[0].id : ""; I.result = null; }}>
+        <span class="bic" use:icon={[BROWSER_ICON[s.id] || "browser", "lg"]}></span>
+        <span class="bn">{s.name}</span>
+        <span class="bp">{s.profiles.length} profile{s.profiles.length === 1 ? "" : "s"}</span>
+      </button>
+    {/each}
+  </div>
+  {#if src}
+    <h2>{src.name}</h2>
+    <div class="group">
+      {#if src.profiles.length > 1}
+        <Row title="Profile" desc={`Which ${src.name} profile to import from.`}>
+          <select class="input" onchange={(e) => (I.profile = e.currentTarget.value)}>
+            {#each src.profiles as p (p.id)}<option value={p.id} selected={p.id === I.profile}>{p.name}</option>{/each}
+          </select>
+        </Row>
+      {/if}
+      {#each [
+        ["bookmarks", "Bookmarks", "Kept in a folder “Imported from " + src.name + "” in the Library; searchable from the address bar."],
+        ["history", "History", "The last six months of visited pages."],
+        ["essentials", "Pinned sites", "Sites pinned at the top of " + src.name + "'s sidebar become your Essentials."],
+        ["spaces", "Spaces", "Each of " + src.name + "'s spaces becomes a space here, with its pinned tabs (asleep until you open them)."],
+      ] as [key, title, desc] (key)}
+        {#if prof && prof[key]}
+          <Row {title} {desc}>
+            <input class="switch" type="checkbox" checked={I.what[key]} onchange={(e) => (I.what[key] = e.currentTarget.checked)} />
+          </Row>
+        {/if}
+      {/each}
+      <Row desc={src.id === "safari" ? "Safari needs Full Disk Access for dsurf." : "If the browser is open and the import says it is in use, close it and try again."}>
+        <button class="btn primary" disabled={I.running} onclick={run}>{I.running ? "Importing…" : `Import from ${src.name}`}</button>
+      </Row>
+    </div>
+  {/if}
+{/if}
+{#if I.result}
+  {@const r = I.result}
+  <div class="group pad result">
+    <div class="res-head"><span use:icon={[failed ? "warning" : "check-circle", "lg"]}></span><span>Imported from {r.browser}</span></div>
+    <div class="stats">
+      {#each [[r.bookmarks, "bookmarks"], [r.history, "history pages"], [r.essentials, "essentials"], ...(r.spaces ? [[r.spaces, "spaces"]] : [])] as [n, t] (t)}
+        <div class="stat"><b>{String(n || 0)}</b><span>{t}</span></div>
+      {/each}
+    </div>
+    {#each r.errors || [] as e (e)}<div class="err">{e}</div>{/each}
+    {#if r.partial}<div class="muted">Very large bookmark collection: the first 50,000 were imported.</div>{/if}
+    <button class="btn" onclick={() => api("open_library")}>Open Library</button>
+  </div>
+{/if}

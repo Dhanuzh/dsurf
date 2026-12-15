@@ -67,6 +67,10 @@ pub struct Prefs {
     pub theme_mode: String,
     /// Dark theme style: "default" | "night" (pure black) | "colorful".
     pub dark_style: String,
+    /// Set once the black glass look became the default (0.0.12): older
+    /// settings that still had the old defaults move to it once.
+    #[serde(default)]
+    pub black_look: bool,
     /// Highlight colour: "" follows the space colour, else "#rrggbb".
     pub accent: String,
     /// UI font size in px.
@@ -171,8 +175,9 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            theme_mode: "system".into(),
-            dark_style: "default".into(),
+            theme_mode: "dark".into(),
+            dark_style: "night".into(),
+            black_look: true,
             accent: String::new(),
             ui_font_size: 13,
             sidebar_width: 264,
@@ -298,12 +303,23 @@ impl Prefs {
                 *v = dflt.to_owned();
             }
         };
-        pick(&mut self.theme_mode, &["system", "light", "dark"], "system");
+        pick(&mut self.theme_mode, &["system", "light", "dark"], "dark");
         pick(
             &mut self.dark_style,
             &["default", "night", "colorful"],
-            "default",
+            "night",
         );
+        // Black see-through glass is the default look: settings saved
+        // before it, still on the old defaults, take it once.
+        if !self.black_look {
+            if self.theme_mode == "system" {
+                self.theme_mode = "dark".into();
+            }
+            if self.dark_style == "default" {
+                self.dark_style = "night".into();
+            }
+            self.black_look = true;
+        }
         pick(&mut self.new_tab_button, &["list", "top", "hidden"], "list");
         pick(
             &mut self.pinned_close,
@@ -1146,16 +1162,16 @@ mod tests {
     fn patch_validates_keys_and_types() {
         let mut p = Prefs::default();
         let ch = p
-            .patch(&json!({"theme_mode": "dark", "sleep_after_minutes": 60}))
+            .patch(&json!({"theme_mode": "light", "sleep_after_minutes": 60}))
             .unwrap();
         assert_eq!(ch, vec!["sleep_after_minutes", "theme_mode"]);
-        assert_eq!(p.theme_mode, "dark");
+        assert_eq!(p.theme_mode, "light");
         assert!(p.patch(&json!({"nope": 1})).is_err());
         assert!(p.patch(&json!({"glance": "yes"})).is_err());
         assert!(p.patch(&json!({"mods": []})).is_err());
         // Out-of-set values fall back.
         p.patch(&json!({"theme_mode": "purple"})).unwrap();
-        assert_eq!(p.theme_mode, "system");
+        assert_eq!(p.theme_mode, "dark");
         p.patch(&json!({"search_engine": "custom", "custom_search": "https://x.test/?s="}))
             .unwrap();
         assert_eq!(p.search_engine, "duckduckgo", "custom needs {{q}}");
@@ -1174,6 +1190,32 @@ mod tests {
         assert_eq!(Prefs::load(&path), Prefs::default());
         assert!(path.with_extension("json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn black_look_once() {
+        // Saved before 0.0.12 on the old defaults: moves to black glass.
+        let mut old: Prefs =
+            serde_json::from_value(json!({"theme_mode": "system", "dark_style": "default"}))
+                .unwrap();
+        old.normalize();
+        assert_eq!(
+            (old.theme_mode.as_str(), old.dark_style.as_str()),
+            ("dark", "night")
+        );
+        // Chosen afterwards: kept.
+        let mut later = old.clone();
+        later
+            .patch(&json!({"theme_mode": "system", "dark_style": "default"}))
+            .unwrap();
+        assert_eq!(
+            (later.theme_mode.as_str(), later.dark_style.as_str()),
+            ("system", "default")
+        );
+        // A light theme chosen before is kept too.
+        let mut light: Prefs = serde_json::from_value(json!({"theme_mode": "light"})).unwrap();
+        light.normalize();
+        assert_eq!(light.theme_mode, "light");
     }
 
     #[test]

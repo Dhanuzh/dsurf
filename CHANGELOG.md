@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.12 (2026-12-15)
+
+### New
+- **Search like Zen in the command bar and on the Start page.** Type a site's short name (`yt`, `gh`, `wiki`, `amz`, 23 in all) and press Tab to search that site; or type `yt cats` and press Enter. Typing a site you visit fills in its address as you type (→ or End keeps it). The bar learns which result you pick for what you type and puts it on top. Prefixes narrow the list: `%` tabs, `*` bookmarks, `^` history. Tab on an empty bar lists the commands.
+- **Ctrl+N / Ctrl+P** move up and down the command bar and Start page lists (they no longer open a new window there).
+- **Loading light** on the grip at the top of the page while a page loads.
+
+### Changed
+- **Black glass is the default look**: dark theme, black style, glass on. The dark styles are now named Black, Grey and Colorful. Existing settings switch once from Automatic/Grey to Dark/Black; pick them again in Settings › Look and Feel if you prefer.
+- **Settings is rebuilt in Svelte + TypeScript.** It looks and works the same. This is the first dsurf screen moved off hand-written HTML/JS; the others follow one at a time.
+- The command bar remembers what you typed for 45 seconds if you close it without picking anything.
+
+### Fixed
+- Tabs inside folders were missing from command-bar search.
+
 ## 0.0.11 (2026-12-14)
 
 ### Changed

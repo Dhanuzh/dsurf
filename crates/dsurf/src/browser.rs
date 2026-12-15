@@ -89,6 +89,12 @@ const MAX_CLOSED: usize = 25;
 /// while one is open, so pages keep Escape otherwise.
 static GLANCES_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// A search list has the keyboard (1 = command bar, 2 = Start page):
+/// Ctrl+N / Ctrl+P move in it (as in Zen and Firefox) instead of opening
+/// a window or printing. WebView2 would act on those keys itself, so dsurf
+/// takes them and moves the list.
+static FLOAT_KEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Workspace theme accents (cycled by "Change workspace theme").
 const THEMES: &[&str] = &[
     "#7c6cf0", "#ef6f6c", "#3fb68b", "#f2a541", "#4aa3df", "#d66bd1", "#e8590c", "#20c997",
@@ -519,6 +525,7 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "float.html" => (include_bytes!("../ui/float.html"), "text/html"),
         "float.js" => (include_bytes!("../ui/float.js"), "text/javascript"),
         "float.css" => (include_bytes!("../ui/float.css"), "text/css"),
+        "search.js" => (include_bytes!("../ui/search.js"), "text/javascript"),
         "agent.html" => (include_bytes!("../ui/agent.html"), "text/html"),
         "agent.js" => (include_bytes!("../ui/agent.js"), "text/javascript"),
         "agent.css" => (include_bytes!("../ui/agent.css"), "text/css"),
@@ -534,7 +541,9 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "logo.png" => (dsurf_branding::ICON_PNG_256, "image/png"),
         "settings.html" => (include_bytes!("../ui/settings.html"), "text/html"),
         "settings.css" => (include_bytes!("../ui/settings.css"), "text/css"),
-        "settings.js" => (include_bytes!("../ui/settings.js"), "text/javascript"),
+        // Svelte screens, built from web/ into ui/gen (npm run build).
+        "gen/settings.js" => (include_bytes!("../ui/gen/settings.js"), "text/javascript"),
+        "gen/settings.css" => (include_bytes!("../ui/gen/settings.css"), "text/css"),
         "panels.css" => (include_bytes!("../ui/panels.css"), "text/css"),
         "library.html" => (include_bytes!("../ui/library.html"), "text/html"),
         "agents.html" => (include_bytes!("../ui/agents.html"), "text/html"),
@@ -911,6 +920,15 @@ pub fn accelerator(press: dsurf_engine_tauri::KeyPress) -> Option<String> {
         && GLANCES_OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0
     {
         return Some("escape".to_owned());
+    }
+    if matches!(press.key_code, 0x4E | 0x50)
+        && (press.ctrl || press.meta)
+        && !press.shift
+        && !press.alt
+        && FLOAT_KEYS.load(std::sync::atomic::Ordering::SeqCst) != 0
+    {
+        let down = press.key_code == 0x4E;
+        return Some(if down { "bar_next" } else { "bar_prev" }.to_owned());
     }
     let default = omnibox::accelerator(
         press.key_code,
@@ -2132,6 +2150,7 @@ impl Browser {
             return;
         };
         engine.float_hide(window);
+        FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
         if let Some(t) = list.get(index.unwrap_or(i)).copied()
             && let Some(m) = self.windows.get_mut(&window)
         {
@@ -4999,6 +5018,7 @@ impl Browser {
                         self.dirty.insert(window);
                     }
                     engine.float_hide(window);
+                    FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
                     engine.focus_sidebar(window);
                     engine.ui_execute(window, "window.dsurf && dsurf.find()");
                 } else if let Some(tab) = tab {
@@ -5124,9 +5144,34 @@ impl Browser {
             {
                 false
             }
+            "float_keys" => {
+                let on = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                let from = if v.get("from").and_then(Value::as_str) == Some("start") {
+                    2
+                } else {
+                    1
+                };
+                FLOAT_KEYS.store(
+                    if on { from } else { 0 },
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                false
+            }
+            "bar_next" | "bar_prev" => {
+                let step = if cmd == "bar_next" { 1 } else { -1 };
+                let js = format!("window.dsurf && dsurf.barMove && dsurf.barMove({step})");
+                match FLOAT_KEYS.load(std::sync::atomic::Ordering::SeqCst) {
+                    1 => engine.float_execute(window, &js),
+                    2 => engine.dock_execute(window, &js),
+                    _ => {}
+                }
+                false
+            }
             "float_close" => {
+                FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
                 self.switching.remove(&window);
                 engine.float_hide(window);
+                FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
                 if v.get("focus_content")
                     .and_then(Value::as_bool)
                     .unwrap_or(true)
@@ -6478,6 +6523,7 @@ impl Browser {
         url: String,
     ) {
         engine.float_show(window);
+        FLOAT_KEYS.store(1, std::sync::atomic::Ordering::SeqCst);
         self.push_state(engine, window);
         self.float_pending
             .insert(window, (mode.to_owned(), url.clone()));

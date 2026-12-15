@@ -101,10 +101,20 @@ function littleTitle(S) {
   }
 }
 
+// The grip at the top centre shimmers while the page loads; a redirect
+// hop (off and on within a moment) does not restart it.
+let gripOff = 0;
+function gripLoading(on) {
+  if (on) { clearTimeout(gripOff); gripOff = 0; document.body.classList.add("loading"); return; }
+  if (!document.body.classList.contains("loading") || gripOff) return;
+  gripOff = setTimeout(() => { gripOff = 0; document.body.classList.remove("loading"); }, 180);
+}
+
 let lastFrame = null;
 window.dsurf = {
   update(state) {
     dsurfTheme.apply(state);
+    gripLoading(!!(state.nav && state.nav.loading));
     if (!!state.little !== little) setLittle(!!state.little);
     if (little) littleTitle(state);
     if (dsurfTheme.solidBg && dsurfTheme.solidBg !== lastFrame) {

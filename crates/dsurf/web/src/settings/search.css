@@ -1,0 +1,6 @@
+/* Settings search: all panes are drawn; show only the matching rows. */
+.searching .pane-sec { display: contents; }
+.searching .pane-sec:not(:has(.hit)) { display: none; }
+.searching .pane-sec > :not(.sec-title):not(.hit):not(:has(.hit)) { display: none; }
+.searching .group > :not(.hit):not(:has(.hit)) { display: none; }
+.searching datalist { display: none; }

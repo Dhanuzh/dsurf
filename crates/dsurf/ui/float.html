@@ -12,13 +12,16 @@
 <div id="bar" role="dialog" aria-label="Command bar">
   <div id="field">
     <span id="mode-icon" aria-hidden="true"></span>
+    <span id="site-chip" hidden></span>
     <input id="q" spellcheck="false" autocomplete="off" aria-label="Search, address or command">
+    <span id="site-hint" hidden><span></span><kbd>Tab</kbd></span>
   </div>
   <div id="list" role="listbox"></div>
-  <div id="hint"><span><kbd>↑</kbd><kbd>↓</kbd> select</span><span><kbd>Enter</kbd> open</span><span><kbd>Alt</kbd>+<kbd>Enter</kbd> new tab</span><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> ask agent</span><span><kbd>&gt;</kbd> commands</span><span class="grow"></span><span><kbd>Esc</kbd> close</span></div>
+  <div id="hint"><span><kbd>Enter</kbd> open</span><span><kbd>Alt</kbd>+<kbd>Enter</kbd> new tab</span><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> ask</span><span><kbd>Tab</kbd> commands</span><span><kbd>%</kbd> tabs</span><span><kbd>*</kbd> bookmarks</span><span><kbd>^</kbd> history</span><span class="grow"></span><span><kbd>Esc</kbd></span></div>
   <div id="share" hidden></div>
 </div>
 <script src="theme.js"></script>
+<script src="search.js"></script>
 <script src="float.js"></script>
 </body>
 </html>

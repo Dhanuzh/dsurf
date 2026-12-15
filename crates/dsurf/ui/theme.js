@@ -140,7 +140,12 @@
       setVar(root, "--glass-tint", Math.round(72 - gs * 0.6) + "%");
       setVar(root, "--glass-pop", Math.round(88 - gs * 0.55) + "%");
       setVar(root, "--glass-page", Math.round(92 - gs * 0.45) + "%");
-      if (glass || designed || p.accent === "space") setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
+      // Black glass (night style) stays black: no space colour wash unless
+      // the space has a designed theme or the accent follows the space.
+      const wash = (glass && (p.dark_style || "night") !== "night") || designed || p.accent === "space";
+      if (wash) setVar(root, "--space-gradient", gradientFor(colors, opacity, glass));
+      // Plain black glass: nothing over the glass (the default, var(--bg), is solid).
+      else if (glass) setVar(root, "--space-gradient", "transparent");
       else { last.delete("--space-gradient"); root.style.removeProperty("--space-gradient"); }
       setVar(root, "--grain", String(t && typeof t.texture === "number" ? clamp(t.texture, 0, 1) * 0.6 : 0));
       setVar(root, "--ui-font", (p.ui_font_size || 13) + "px");
