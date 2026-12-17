@@ -1,4 +1,4 @@
-export type Item = { kind?: string; label?: string; cmd?: unknown; enabled?: boolean; checked?: boolean; keys?: string; children?: Item[] };
+export type Item = { kind?: string; label?: string; cmd?: unknown; name?: string; enabled?: boolean; checked?: boolean; keys?: string; children?: Item[] };
 
 class Menu {
   id = 0;

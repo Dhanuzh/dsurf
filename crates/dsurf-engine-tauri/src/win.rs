@@ -37,6 +37,8 @@ use crate::test_hosts;
 thread_local! {
     /// UI views already hooked (their page-load callback runs per load).
     static UI_HOOKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// dsurf's own pages shown as tabs (Start, Settings…), by view label.
+    static UI_TABS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 /// DevTools events forwarded to outside agents (`devtools_events`).
@@ -186,6 +188,9 @@ pub(crate) fn attach_ui(view: &tauri::Webview, shared: Arc<Shared>, window: Wind
     let _ = view.with_webview(move |pw| {
         let controller = pw.controller();
         hook_keys(&controller, shared.clone(), window);
+        if let Ok(core) = unsafe { controller.CoreWebView2() } {
+            apply_motion(&core);
+        }
         // Files dropped on the sidebar: the page hands them over with
         // `chrome.webview.postMessageWithAdditionalObjects("dsurf-files",
         // files)`, which carries each file's real path.
@@ -286,6 +291,9 @@ pub(crate) fn attach_tab(
             return;
         };
         hook_keys(&controller, shared.clone(), window);
+        if ui {
+            apply_motion(&core);
+        }
         let mut token = 0i64;
 
         // Committed URL → history and NavigationCommitted.
@@ -1065,6 +1073,8 @@ fn menu_json(list: &ICoreWebView2ContextMenuItemCollection) -> Vec<Value> {
         out.push(json!({
             "label": label,
             "cmd": cmd,
+            // Chromium's stable name ("reload", "back", "forward", ...).
+            "name": string(|p| unsafe { item.Name(p) }),
             "kind": kind,
             "enabled": flag(&|b| unsafe { item.IsEnabled(b) }),
             "checked": flag(&|b| unsafe { item.IsChecked(b) }),
@@ -1449,6 +1459,26 @@ pub(crate) fn round_corners(hwnd: HWND) {
     }
 }
 
+/// Hide or show a window without hiding it (DWM cloak): it keeps its
+/// place in the window manager, so showing it again is instant.
+pub(crate) fn set_cloak(hwnd: HWND, on: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let v = BOOL::from(on);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            std::ptr::from_ref(&v).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+/// `hwnd` is the window in front (has the keyboard).
+pub(crate) fn is_foreground(hwnd: HWND) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd }
+}
+
 /// Draw `hwnd` as active although one of its own popups has the focus
 /// (its glass would otherwise turn solid).
 pub(crate) fn keep_active_look(hwnd: HWND) {
@@ -1532,4 +1562,243 @@ pub(crate) fn dsurf_in_front() -> bool {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
     pid == std::process::id()
+}
+
+// ------------------------------------------------------------ tab memory
+// WebView2 lists its processes with the frames each one renders. A tab's
+// main frame id finds its renderer; the renderer's private working set
+// (what Task Manager shows as memory) is split between the tabs it renders.
+
+struct MemJob {
+    started: std::time::Instant,
+    left: usize,
+    frames: Vec<(TabId, u32)>,
+    envs: Vec<ICoreWebView2Environment13>,
+    shared: Arc<Shared>,
+}
+
+thread_local! {
+    static MEM_JOB: RefCell<Option<MemJob>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn tab_memory(views: Vec<(TabId, tauri::Webview)>, shared: Arc<Shared>) {
+    if views.is_empty() {
+        super::lock(&shared.tab_mem).clear();
+        return;
+    }
+    let busy = MEM_JOB.with(|j| {
+        j.borrow()
+            .as_ref()
+            .is_some_and(|j| j.started.elapsed().as_secs() < 30)
+    });
+    if busy {
+        return;
+    }
+    MEM_JOB.with(|j| {
+        *j.borrow_mut() = Some(MemJob {
+            started: std::time::Instant::now(),
+            left: views.len(),
+            frames: Vec::new(),
+            envs: Vec::new(),
+            shared,
+        });
+    });
+    for (tab, view) in views {
+        let sent = view.with_webview(move |pw| {
+            let got = unsafe {
+                (|| {
+                    let core = pw.controller().CoreWebView2()?;
+                    let mut id = 0u32;
+                    core.cast::<ICoreWebView2_20>()?.FrameId(&mut id)?;
+                    let env = core
+                        .cast::<ICoreWebView2_2>()?
+                        .Environment()?
+                        .cast::<ICoreWebView2Environment13>()?;
+                    Ok::<_, windows_core::Error>((id, env))
+                })()
+            };
+            mem_step(got.ok().map(|g| (tab, g)));
+        });
+        if sent.is_err() {
+            mem_step(None);
+        }
+    }
+}
+
+fn mem_step(got: Option<(TabId, (u32, ICoreWebView2Environment13))>) {
+    let ready = MEM_JOB.with(|j| {
+        let mut j = j.borrow_mut();
+        let job = j.as_mut()?;
+        if let Some((tab, (id, env))) = got {
+            job.frames.push((tab, id));
+            if !job.envs.iter().any(|e| e.as_raw() == env.as_raw()) {
+                job.envs.push(env);
+            }
+        }
+        job.left = job.left.saturating_sub(1);
+        if job.left == 0 { j.take() } else { None }
+    });
+    if let Some(job) = ready {
+        mem_query(job);
+    }
+}
+
+/// Frame id → renderer process id, from one environment's process list.
+fn renderer_frames(list: &ICoreWebView2ProcessExtendedInfoCollection, out: &mut Vec<(u32, u32)>) {
+    unsafe {
+        let mut n = 0u32;
+        if list.Count(&mut n).is_err() {
+            return;
+        }
+        for i in 0..n {
+            let Ok(info) = list.GetValueAtIndex(i) else {
+                continue;
+            };
+            let Ok(p) = info.ProcessInfo() else { continue };
+            let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+            let mut pid = 0i32;
+            if p.Kind(&mut kind).is_err()
+                || kind != COREWEBVIEW2_PROCESS_KIND_RENDERER
+                || p.ProcessId(&mut pid).is_err()
+            {
+                continue;
+            }
+            let Ok(it) = info.AssociatedFrameInfos().and_then(|f| f.GetIterator()) else {
+                continue;
+            };
+            let mut has = BOOL::default();
+            while it.HasCurrent(&mut has).is_ok() && has.as_bool() {
+                if let Ok(f) = it
+                    .GetCurrent()
+                    .and_then(|f| f.cast::<ICoreWebView2FrameInfo2>())
+                {
+                    let mut id = 0u32;
+                    if f.FrameId(&mut id).is_ok() {
+                        out.push((id, pid as u32));
+                    }
+                }
+                if it.MoveNext(&mut has).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn mem_query(job: MemJob) {
+    let MemJob {
+        frames,
+        envs,
+        shared,
+        ..
+    } = job;
+    if envs.is_empty() {
+        return;
+    }
+    type Acc = (usize, Vec<(u32, u32)>, Vec<(TabId, u32)>, Arc<Shared>);
+    let acc: std::rc::Rc<RefCell<Acc>> =
+        std::rc::Rc::new(RefCell::new((envs.len(), Vec::new(), frames, shared)));
+    let finish_one = |acc: &std::rc::Rc<RefCell<Acc>>| {
+        let mut a = acc.borrow_mut();
+        a.0 -= 1;
+        if a.0 > 0 {
+            return;
+        }
+        let by_frame: std::collections::HashMap<u32, u32> = a.1.iter().copied().collect();
+        let tabs: Vec<(TabId, u32)> =
+            a.2.iter()
+                .filter_map(|(t, f)| Some((*t, *by_frame.get(f)?)))
+                .collect();
+        let mut sharing: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+        for (_, pid) in &tabs {
+            *sharing.entry(*pid).or_default() += 1;
+        }
+        let bytes: std::collections::HashMap<u32, u64> = sharing
+            .keys()
+            .filter_map(|pid| Some((*pid, private_bytes(*pid)?)))
+            .collect();
+        let mem = tabs
+            .iter()
+            .filter_map(|(t, pid)| Some((*t, bytes.get(pid)? / sharing[pid].max(1))))
+            .collect();
+        *super::lock(&a.3.tab_mem) = mem;
+    };
+    for env in envs {
+        let a = acc.clone();
+        let handler = webview2_com::GetProcessExtendedInfosCompletedHandler::create(Box::new(
+            move |_hr, list| {
+                if let Some(list) = list {
+                    renderer_frames(&list, &mut a.borrow_mut().1);
+                }
+                finish_one(&a);
+                Ok(())
+            },
+        ));
+        if unsafe { env.GetProcessExtendedInfos(&handler) }.is_err() {
+            finish_one(&acc);
+        }
+    }
+}
+
+/// A process's private working set (Task Manager's "Memory"), in bytes.
+fn private_bytes(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut c = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        let ok = K32GetProcessMemoryInfo(h, (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb)
+            .as_bool();
+        let _ = CloseHandle(h);
+        let v = if c.PrivateWorkingSetSize > 0 {
+            c.PrivateWorkingSetSize
+        } else {
+            c.WorkingSetSize
+        };
+        ok.then_some(v as u64)
+    }
+}
+
+// ------------------------------------------------------------ motion
+// dsurf's own screens follow Windows' "Animation effects" unless the user
+// chose otherwise: then they are told motion is (or is not) wanted.
+// Websites always see Windows' setting.
+
+fn apply_motion(core: &ICoreWebView2) {
+    let params = match super::motion() {
+        Some(true) => r#"{"features":[{"name":"prefers-reduced-motion","value":"no-preference"}]}"#,
+        Some(false) => r#"{"features":[{"name":"prefers-reduced-motion","value":"reduce"}]}"#,
+        None => r#"{"features":[]}"#,
+    };
+    call(core, "Emulation.setEmulatedMedia", params, |_| {});
+}
+
+/// Remember a UI tab's view, for [`motion_changed`].
+pub(crate) fn note_ui_tab(label: &str) {
+    UI_TABS.with(|t| t.borrow_mut().insert(label.to_owned()));
+}
+
+/// The motion choice changed: tell every open dsurf view.
+pub(crate) fn motion_changed(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let labels: Vec<String> = UI_HOOKED
+        .with(|h| h.borrow().iter().cloned().collect::<Vec<_>>())
+        .into_iter()
+        .chain(UI_TABS.with(|t| t.borrow().iter().cloned().collect::<Vec<_>>()))
+        .collect();
+    for l in labels {
+        if let Some(v) = app.get_webview(&l) {
+            let _ = v.with_webview(|pw| {
+                if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+                    apply_motion(&core);
+                }
+            });
+        }
+    }
 }

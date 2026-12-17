@@ -117,7 +117,11 @@ function pillGlide(from: { id?: string; rect: DOMRect } | null) {
   setTimeout(done, 600);
 }
 
+// The newest state: a space-switch transition applies it once the old look
+// is captured, by which time a newer state may have come.
+let latest: Json = null;
 function update(S: Json) {
+  latest = S;
   dsurfTheme.apply(S);
   if (S.private) document.documentElement.dataset.theme = "dark";
   // The window around the page card takes the space colour too.
@@ -134,14 +138,25 @@ function update(S: Json) {
   const before = sd.animate ? rows() : new Map();
   const was = sd.animate ? spots() : [];
   const pill = pillStart();
-  sd.S = S;
-  flushSync();
-  if (switched && props.lists) {
-    const l = props.lists;
-    l.classList.remove("slide-l", "slide-r");
-    void l.offsetWidth;
-    l.classList.add(spaceIndex > lastSpaceIndex ? "slide-r" : "slide-l");
-    setTimeout(() => l.classList.remove("slide-l", "slide-r"), 320);
+  // Space switch: the old list slides out as the new one slides in, and
+  // the space colours cross-fade (View Transitions; falls back to a slide).
+  const vt = (document as any).startViewTransition;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (switched && vt && !still && !document.hidden) {
+    const root = document.documentElement;
+    root.dataset.vt = spaceIndex > lastSpaceIndex ? "r" : "l";
+    const t = vt.call(document, () => { sd.S = latest; flushSync(); });
+    t.finished.finally(() => { delete root.dataset.vt; });
+  } else {
+    sd.S = S;
+    flushSync();
+    if (switched && props.lists) {
+      const l = props.lists;
+      l.classList.remove("slide-l", "slide-r");
+      void l.offsetWidth;
+      l.classList.add(spaceIndex > lastSpaceIndex ? "slide-r" : "slide-l");
+      setTimeout(() => l.classList.remove("slide-l", "slide-r"), 320);
+    }
   }
   lastSpace = ws.id;
   lastSpaceIndex = spaceIndex;

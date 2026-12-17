@@ -156,6 +156,23 @@ fn serve(stream: Stream) {
     closed.store(true, Ordering::SeqCst);
 }
 
+/// Control protocol version (clients send theirs as `protocol` in `hello`).
+const PROTOCOL: u64 = 1;
+
+/// The `hello` answer: a client that names a protocol learns this dsurf's
+/// version and features; an older client gets the plain string it expects.
+fn welcome(hello: &Value) -> Value {
+    if hello.get("protocol").is_some_and(|v| !v.is_null()) {
+        json!({
+            "protocol": PROTOCOL,
+            "version": env!("CARGO_PKG_VERSION"),
+            "features": ["ping", "tab.closed", "loading.events"],
+        })
+    } else {
+        json!("welcome")
+    }
+}
+
 fn reply_of(id: &Value, r: &Result<Value, String>) -> Value {
     match r {
         Ok(v) => json!({"id": id, "result": v}),
@@ -296,7 +313,7 @@ impl Conn {
             if let Some(trusted) = p["token"].as_str().and_then(take_token) {
                 self.admitted = true;
                 self.trusted = trusted;
-                return Ok(json!("welcome"));
+                return Ok(welcome(p));
             }
             let allowed = ask(
                 |reply| Op::Doorbell {
@@ -313,7 +330,7 @@ impl Conn {
                 ));
             }
             self.admitted = true;
-            return Ok(json!("welcome"));
+            return Ok(welcome(p));
         }
         let tab = || {
             p["tab"]
@@ -333,6 +350,7 @@ impl Conn {
             }
         }
         match method {
+            "ping" => Ok(json!({})),
             "tabs.open" => {
                 let url = s("url");
                 self.site_gate(&url, &format!("open {url}"))?;
@@ -517,7 +535,11 @@ impl Conn {
                 while !closed.load(Ordering::SeqCst) {
                     match rx.recv_timeout(Duration::from_millis(500)) {
                         Ok((tab, method, params)) => {
-                            let ev = json!({"method": "cdp.event", "params": {"tab": tab.0, "method": method, "params": params}});
+                            let ev = if method == crate::browser::TAB_CLOSED {
+                                json!({"method": "tab.closed", "params": {"tab": tab.0}})
+                            } else {
+                                json!({"method": "cdp.event", "params": {"tab": tab.0, "method": method, "params": params}})
+                            };
                             if !write_line(&w, &ev) {
                                 return;
                             }

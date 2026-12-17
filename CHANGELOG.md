@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.15 (2026-12-17)
+
+### Faster
+- **Command bar (Ctrl+L / Ctrl+K) and right-click menu**: their glass windows are shown once and then only cloaked and uncloaked. Showing the bar's window took 15–21 ms and now takes under 1 ms. Closing took 20–30 ms and now takes a few ms.
+
+### Smoother
+- **Switching spaces**: the old tab list slides out while the new one slides in, and the space colours cross-fade (View Transitions).
+- **New setting: Animations** (Settings › Look): Follow Windows, Always or Off. If Windows' "Animation effects" is off, which is common on work PCs, dsurf's own screens used to show no motion at all. "Always" turns it on for dsurf without changing Windows. Websites still follow Windows.
+
+### Improved
+- **Memory per tab**: hover a tab in the sidebar to see how much memory its page uses (read every 20 s while dsurf is in front).
+
+### Fixed
+- Back, Forward and Reload in the glass right-click menu sometimes did nothing when the page had not taken the keyboard back in time. dsurf now does these three itself.
+
+### Under the hood
+- Control socket: hello reports version/features, ping, tab.closed event, loading events for attached agents (faster dcode-ai browser steps).
+- Tab and folder housekeeping commands moved out of `browser.rs` into their own file.
+- The selftest no longer fails now and then at the glass menu step (4 of 4 passes in a row).
+
 ## 0.0.14 (2026-12-17)
 
 ### Faster

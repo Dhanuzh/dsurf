@@ -298,6 +298,9 @@ struct Shared {
     menu_pending: Mutex<HashMap<WindowId, PendingMenu>>,
     /// Windows whose right-click menu page has loaded.
     menu_loaded: Mutex<HashSet<WindowId>>,
+    /// Memory of each page tab (bytes): its renderer's private working
+    /// set, split between the tabs that share the renderer.
+    tab_mem: Mutex<HashMap<TabId, u64>>,
 }
 
 #[derive(Default)]
@@ -748,7 +751,12 @@ impl WebEngine {
             glass: AtomicBool::new(false),
             menu_pending: Mutex::new(HashMap::new()),
             menu_loaded: Mutex::new(HashSet::new()),
+            tab_mem: Mutex::new(HashMap::new()),
         });
+        #[cfg(windows)]
+        if !cfg!(test) {
+            memory_loop(Arc::downgrade(&shared), 8000);
+        }
         let weak = Arc::downgrade(&shared);
         match SHARED.get() {
             Some(s) => *lock(s) = weak,
@@ -1213,15 +1221,19 @@ impl WebEngine {
                 if let Some(h) = &host {
                     // Its own window: placed in screen coordinates.
                     if let (Ok(pos), Ok(scale)) = (native.inner_position(), native.scale_factor()) {
-                        let _ = h.set_position(tauri::PhysicalPosition::new(
-                            pos.x + (r.x * scale).round() as i32,
-                            pos.y + (r.y * scale).round() as i32,
-                        ));
-                        let _ = h.set_size(LogicalSize::new(r.w, r.h));
-                        let _ = v.set_position(LogicalPosition::new(0.0, 0.0));
-                        let _ = v.set_size(LogicalSize::new(r.w, r.h));
+                        timed("eng:float_place", || {
+                            let _ = h.set_position(tauri::PhysicalPosition::new(
+                                pos.x + (r.x * scale).round() as i32,
+                                pos.y + (r.y * scale).round() as i32,
+                            ));
+                            let _ = h.set_size(LogicalSize::new(r.w, r.h));
+                            let _ = v.set_position(LogicalPosition::new(0.0, 0.0));
+                            let _ = v.set_size(LogicalSize::new(r.w, r.h));
+                        });
                         show_view(&v);
-                        let _ = h.show();
+                        // Shown once, then only cloaked and uncloaked:
+                        // showing a glass window costs Windows ~20 ms.
+                        timed("eng:float_window_show", || popup_show(h));
                     }
                 } else {
                     r.place(&v);
@@ -1229,7 +1241,7 @@ impl WebEngine {
                     raise(&v);
                 }
             } else if let Some(h) = &host {
-                let _ = h.hide();
+                popup_hide(h, &native);
             } else {
                 Rect {
                     x: 0.0,
@@ -1494,7 +1506,12 @@ impl WebEngine {
             t.view_label = Some(view.label().to_owned());
         }
         #[cfg(windows)]
-        win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
+        {
+            if ui {
+                win::note_ui_tab(view.label());
+            }
+            win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
+        }
         let _ = view.navigate(parsed);
         if spares {
             self.spare_soon(window, profile, ui);
@@ -1517,6 +1534,77 @@ impl WebEngine {
     /// UI thread is likely idle), unless there is one.
     fn spare_soon(&self, window: WindowId, profile: ProfileId, ui: bool) {
         spare_when_idle(self.shared.clone(), window, profile, ui, SPARE_DELAY_MS, 0);
+    }
+}
+
+/// Every 20 s while dsurf is in front, read how much memory each page tab
+/// uses (shown in its sidebar tooltip). Never while in the background.
+#[cfg(windows)]
+fn memory_loop(shared: std::sync::Weak<Shared>, after: u64) {
+    post_ui_delayed(after, move || {
+        let Some(s) = shared.upgrade() else { return };
+        // Tests (debug builds) may read it while in the background.
+        let any = cfg!(debug_assertions) && std::env::var_os("DSURF_MEM_ANY").is_some();
+        if any || win::dsurf_in_front() {
+            let labels: Vec<(TabId, String)> = s
+                .state()
+                .tabs
+                .iter()
+                .filter(|(_, t)| t.live && !t.ui)
+                .map(|(id, t)| (*id, t.label(*id)))
+                .collect();
+            let views = labels
+                .into_iter()
+                .filter_map(|(id, l)| Some((id, s.app.get_webview(&l)?)))
+                .collect();
+            win::tab_memory(views, s.clone());
+        }
+        memory_loop(shared, 20_000);
+    });
+}
+
+/// Show a glass popup (command bar, menu). Shown once, then only cloaked
+/// and uncloaked: showing a glass window costs Windows ~20 ms.
+fn popup_show(h: &tauri::Window) {
+    #[cfg(windows)]
+    if h.is_visible().unwrap_or(false)
+        && let Ok(hwnd) = h.hwnd()
+    {
+        win::set_cloak(hwnd, false);
+        return;
+    }
+    let _ = h.show();
+}
+
+/// Put a glass popup away: cloaked and moved off screen (no click can land
+/// on it), the keyboard back to its dsurf window. Hiding costs ~20-30 ms.
+fn popup_hide(h: &tauri::Window, owner: &tauri::Window) {
+    #[cfg(windows)]
+    if h.is_visible().unwrap_or(false)
+        && let Ok(hwnd) = h.hwnd()
+    {
+        let had_focus = win::is_foreground(hwnd);
+        win::set_cloak(hwnd, true);
+        let _ = h.set_position(tauri::PhysicalPosition::new(-32000, -32000));
+        if had_focus {
+            let _ = owner.set_focus();
+        }
+        return;
+    }
+    let _ = owner;
+    let _ = h.hide();
+}
+
+/// Motion on dsurf's own screens: `None` follows Windows' animation
+/// setting, `Some(true)` always animates, `Some(false)` never does.
+static MOTION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn motion() -> Option<bool> {
+    match MOTION.load(Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
     }
 }
 
@@ -1803,8 +1891,8 @@ impl WebEngine {
             w.float_visible = true;
             w.float_shown = Some(std::time::Instant::now());
         }
-        self.relayout(window);
-        self.float_focus(window);
+        timed("eng:float_relayout", || self.relayout(window));
+        timed("eng:float_focus", || self.float_focus(window));
     }
 
     fn float_prepare_view(&self, window: WindowId) {
@@ -2026,7 +2114,7 @@ impl WebEngine {
         let _ = view.set_position(LogicalPosition::new(0.0, 0.0));
         let _ = view.set_size(LogicalSize::new(w, h));
         let _ = view.eval(script);
-        let _ = host.show();
+        popup_show(&host);
         let _ = host.set_focus();
         let _ = view.set_focus();
         #[cfg(windows)]
@@ -2079,8 +2167,11 @@ impl WebEngine {
         else {
             return;
         };
-        if let Some(host) = self.app().get_window(&format!("{label}-menuwin")) {
-            let _ = host.hide();
+        if let (Some(host), Some(native)) = (
+            self.app().get_window(&format!("{label}-menuwin")),
+            self.native(window),
+        ) {
+            popup_hide(&host, &native);
         }
     }
 
@@ -2110,10 +2201,14 @@ impl WebEngine {
             .map(|w| w.label.clone());
         let Some(label) = label else { return };
         if let Some(h) = self.float_host(&label) {
-            let _ = h.set_focus();
+            timed("eng:ff_window", || {
+                let _ = h.set_focus();
+            });
         }
         if let Some(v) = self.view(&format!("{label}-float")) {
-            let _ = v.set_focus();
+            timed("eng:ff_view", || {
+                let _ = v.set_focus();
+            });
         }
         // The bar's window is active now; dsurf's window keeps its active
         // look so the glass behind the sidebar does not turn solid.
@@ -2122,7 +2217,7 @@ impl WebEngine {
             && let Some(n) = self.native(window)
             && let Ok(hwnd) = n.hwnd()
         {
-            win::keep_active_look(hwnd);
+            timed("eng:ff_active_look", || win::keep_active_look(hwnd));
         }
     }
 
@@ -2870,6 +2965,27 @@ impl WebEngine {
             win::set_muted(&v, muted);
         }
         Ok(())
+    }
+
+    /// Choose motion for dsurf's own screens (see [`motion`]); open screens
+    /// follow at once.
+    pub fn set_motion(&self, on: Option<bool>) {
+        let v = match on {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        };
+        if MOTION.swap(v, Ordering::Relaxed) != v {
+            #[cfg(windows)]
+            win::motion_changed(self.app());
+        }
+    }
+
+    /// Memory the tab's page uses, in bytes, as last read (Windows; read
+    /// every 20 s while dsurf is in front). Tabs sharing one renderer
+    /// process (same site) each get an even share.
+    pub fn tab_memory(&self, tab: TabId) -> Option<u64> {
+        lock(&self.shared.tab_mem).get(&tab).copied()
     }
 
     pub fn is_audio_muted(&self, tab: TabId) -> bool {

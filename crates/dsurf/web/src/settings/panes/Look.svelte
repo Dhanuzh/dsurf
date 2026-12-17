@@ -26,6 +26,8 @@
       {/each}
     </div>
   </div>
+  <Seg key="motion" title="Animations" desc="dsurf's own screens (sidebar, command bar, menus). Follow Windows uses the Animation effects setting; websites always follow Windows."
+    options={[["system", "Follow Windows"], ["on", "Always"], ["off", "Off"]]} />
   <Seg key="dark_style" title="Dark theme style" desc="Black is the default; Grey is softer; Colorful tints dark surfaces with the space colour."
     options={[["night", "Black"], ["default", "Grey"], ["colorful", "Colorful"]]} />
   <Row title="Accent colour" desc="Graphite keeps the interface neutral: what is on is simply the brightest thing. Space colour follows each space." k="accent color colour highlight">

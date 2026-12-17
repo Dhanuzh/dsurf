@@ -167,6 +167,14 @@ body.topbar #titlebar .wc, body.topbar .wc-sep { display: none; }
 #lists.slide-r > * { animation: slide-r var(--d3) var(--ease) both; }
 @keyframes slide-l { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
 @keyframes slide-r { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+/* Space switch with View Transitions: lists slide across, colours fade. */
+html[data-vt] #lists { view-transition-name: lists; }
+::view-transition-group(root) { animation-duration: var(--d3); }
+html[data-vt]::view-transition-old(lists) { animation: vt-out var(--d2) var(--ease) both; }
+html[data-vt]::view-transition-new(lists) { animation: slide-r var(--d3) var(--ease) both; }
+html[data-vt="l"]::view-transition-new(lists) { animation-name: slide-l; }
+html[data-vt="l"]::view-transition-old(lists) { --vt-to: 18px; }
+@keyframes vt-out { to { opacity: 0; transform: translateX(var(--vt-to, -18px)); } }
 #pinned, #tabs { display: flex; flex-direction: column; gap: 2px; }
 #lists { padding-top: 6px; }
 #sep { height: 1px; background: var(--border); margin: 7px 12px; flex: none; }

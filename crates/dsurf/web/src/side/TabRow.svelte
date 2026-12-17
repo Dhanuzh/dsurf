@@ -16,6 +16,7 @@
     const t = (S.essentials || []).concat(...S.workspaces.map((w: Json) => (w.tabs || []).concat(w.pinned || [], ...(w.folders || []).map((f: Json) => f.tabs || []))))
       .find((x: Json) => x && x.id === tab.id) || tab;
     tip = `${label(t)}\n${t.url}` + (t.blocked ? `\n${t.blocked} requests blocked` : "") +
+      (t.mem && t.lifecycle !== "discarded" ? `\n${t.mem} MB memory` : "") +
       (t.lifecycle !== "active" ? `\n(${t.lifecycle === "discarded" ? "asleep" : t.lifecycle})` : "");
   }
   function click(e: MouseEvent) {

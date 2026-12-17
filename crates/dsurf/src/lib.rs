@@ -2676,8 +2676,14 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
                 })
             })
             .unwrap_or_else(|| panic!("no Refresh in {items}"));
+        assert_eq!(
+            reload["name"], "reload",
+            "menu items carry Chromium's names"
+        );
         pump_for_ms(600);
-        cmd(serde_json::json!({"cmd": "menu_pick", "id": id, "item": reload["cmd"]}));
+        cmd(
+            serde_json::json!({"cmd": "menu_pick", "id": id, "item": reload["cmd"], "name": reload["name"]}),
+        );
         pump_until("menu closes", 5, || browser::open_menu().is_none());
         pump_until("Reload from the glass menu reloads", 10, || {
             eval_str(a, "String(window.__dsurfMark)") == "undefined"

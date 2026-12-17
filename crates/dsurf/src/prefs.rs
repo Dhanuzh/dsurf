@@ -140,6 +140,9 @@ pub struct Prefs {
     pub passwords_offer: bool,
     /// Naps: only the five most recent background tabs keep running.
     pub naps: bool,
+    /// Animations in dsurf's own screens: "system" follows Windows'
+    /// animation setting, "on" always, "off" never.
+    pub motion: String,
     /// Version the user last ran (for "What's new" after an update).
     pub seen_version: String,
     /// Sites the user said "Never" for.
@@ -228,6 +231,7 @@ impl Default for Prefs {
             agent_sites: Vec::new(),
             passwords_offer: true,
             naps: false,
+            motion: "system".into(),
             seen_version: String::new(),
             sync_dir: String::new(),
             passwords_never: Vec::new(),
@@ -316,6 +320,7 @@ impl Prefs {
             }
         };
         pick(&mut self.theme_mode, &["system", "light", "dark"], "dark");
+        pick(&mut self.motion, &["system", "on", "off"], "system");
         pick(
             &mut self.dark_style,
             &["default", "night", "colorful"],
@@ -479,6 +484,7 @@ impl Prefs {
             "agent_sites": self.agent_sites,
             "passwords_offer": self.passwords_offer,
             "naps": self.naps,
+            "motion": self.motion,
             "passwords_never": self.passwords_never,
             "archive_after_hours": self.archive_after_hours,
             "glance": self.glance,

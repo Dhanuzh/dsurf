@@ -932,6 +932,13 @@ impl Browser {
         if has("naps") {
             crate::set_naps(p.naps);
         }
+        if has("motion") {
+            engine.set_motion(match p.motion.as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            });
+        }
         if has("recent_on_close") {
             for m in self.windows.values_mut() {
                 m.prefer_recent = p.recent_on_close;

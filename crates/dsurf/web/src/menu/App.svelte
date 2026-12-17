@@ -10,11 +10,11 @@
   const items = $derived(menu.stack.length ? menu.stack[menu.stack.length - 1].children || [] : menu.root);
   const pickable = (it: Item) => it.kind !== "separator" && it.enabled;
 
-  function finish(cmd?: unknown) {
+  function finish(cmd?: unknown, name?: string) {
     if (menu.done) return;
     menu.done = true;
     if (cmd === undefined) api("menu_close", { id: menu.id });
-    else api("menu_pick", { id: menu.id, item: cmd });
+    else api("menu_pick", { id: menu.id, item: cmd, name: name || "" });
   }
   menu.finish = finish;
   menu.fit = fit;
@@ -26,7 +26,7 @@
       fit();
       return;
     }
-    finish(it.cmd);
+    finish(it.cmd, it.name);
   }
   function back() {
     menu.stack = menu.stack.slice(0, -1);
