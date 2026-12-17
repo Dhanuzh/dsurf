@@ -754,7 +754,7 @@ impl WebEngine {
             tab_mem: Mutex::new(HashMap::new()),
         });
         #[cfg(windows)]
-        if !cfg!(test) {
+        if !cfg!(test) && std::env::var_os("DSURF_NO_MEM").is_none() {
             memory_loop(Arc::downgrade(&shared), 8000);
         }
         let weak = Arc::downgrade(&shared);
@@ -1543,8 +1543,8 @@ impl WebEngine {
 fn memory_loop(shared: std::sync::Weak<Shared>, after: u64) {
     post_ui_delayed(after, move || {
         let Some(s) = shared.upgrade() else { return };
-        // Tests (debug builds) may read it while in the background.
-        let any = cfg!(debug_assertions) && std::env::var_os("DSURF_MEM_ANY").is_some();
+        // Tests may read it while in the background.
+        let any = std::env::var_os("DSURF_MEM_ANY").is_some();
         if any || win::dsurf_in_front() {
             let labels: Vec<(TabId, String)> = s
                 .state()
@@ -1567,7 +1567,8 @@ fn memory_loop(shared: std::sync::Weak<Shared>, after: u64) {
 /// and uncloaked: showing a glass window costs Windows ~20 ms.
 fn popup_show(h: &tauri::Window) {
     #[cfg(windows)]
-    if h.is_visible().unwrap_or(false)
+    if std::env::var_os("DSURF_NO_CLOAK").is_none()
+        && h.is_visible().unwrap_or(false)
         && let Ok(hwnd) = h.hwnd()
     {
         win::set_cloak(hwnd, false);
@@ -1580,7 +1581,8 @@ fn popup_show(h: &tauri::Window) {
 /// on it), the keyboard back to its dsurf window. Hiding costs ~20-30 ms.
 fn popup_hide(h: &tauri::Window, owner: &tauri::Window) {
     #[cfg(windows)]
-    if h.is_visible().unwrap_or(false)
+    if std::env::var_os("DSURF_NO_CLOAK").is_none()
+        && h.is_visible().unwrap_or(false)
         && let Ok(hwnd) = h.hwnd()
     {
         let had_focus = win::is_foreground(hwnd);

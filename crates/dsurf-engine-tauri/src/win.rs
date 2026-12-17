@@ -1771,6 +1771,9 @@ fn private_bytes(pid: u32) -> Option<u64> {
 // Websites always see Windows' setting.
 
 fn apply_motion(core: &ICoreWebView2) {
+    if std::env::var_os("DSURF_NO_MOTION").is_some() {
+        return;
+    }
     let params = match super::motion() {
         Some(true) => r#"{"features":[{"name":"prefers-reduced-motion","value":"no-preference"}]}"#,
         Some(false) => r#"{"features":[{"name":"prefers-reduced-motion","value":"reduce"}]}"#,
