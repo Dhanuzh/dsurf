@@ -16,6 +16,15 @@
   const origin = $derived(nav && /^https?:/.test(nav.url || "") ? new URL(nav.url).origin : "");
   let ctxBroken = $state("");
   const unread = $derived((pn.S && pn.S.inbox_unread) || 0);
+  // Not set up yet: look for a model already running on this computer.
+  let probed = false;
+  $effect(() => {
+    if (pn.S && !a.has_key && !probed) { probed = true; api("agent_local_probe"); }
+  });
+  function useLocal(id: string, model: string) {
+    api("agent_provider", { text: id });
+    api("agent_model", { text: model });
+  }
 
   const SUGGEST = [
     ["article", "Summarize this page", "ask", "Summarize this page in a few bullet points."],
@@ -112,6 +121,9 @@
 <section id="setup" hidden={!pn.S || !!a.has_key}>
   <h2>Connect a model</h2>
   <p>The agent needs a model. Paste an Anthropic key, use dcode-ai, or pick another provider (OpenAI, OpenRouter, Gemini, or a local model with Ollama or LM Studio). Keys stay in the system keychain.</p>
+  {#each pn.local as l (l.id)}
+    <button class="use-local" type="button" title="Free and private: pages and questions stay on this computer" onclick={() => useLocal(l.id, l.models[0])}><Icon name="cpu" /><span>Use {l.name} on this computer<small>{l.models[0]}{l.models.length > 1 ? ` and ${l.models.length - 1} more` : ""}</small></span></button>
+  {/each}
   <form id="key-form" autocomplete="off" onsubmit={(e) => { e.preventDefault(); api("agent_set_key", { text: key }); key = ""; }}>
     <input id="key" type="password" placeholder="Anthropic key: sk-ant-…" aria-label="Anthropic API key" bind:value={key} />
     <button type="submit">Save</button>

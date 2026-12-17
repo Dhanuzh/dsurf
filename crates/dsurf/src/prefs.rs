@@ -71,6 +71,14 @@ pub struct Prefs {
     /// settings that still had the old defaults move to it once.
     #[serde(default)]
     pub black_look: bool,
+    /// The agent panel was opened at least once: dsurf then loads it ahead
+    /// of time in each window so it opens at once (it costs some memory).
+    #[serde(default)]
+    pub agent_used: bool,
+    /// Reader view: text size (px), line width (px) and "serif" | "sans".
+    pub reader_size: u32,
+    pub reader_width: u32,
+    pub reader_font: String,
     /// Highlight colour: "" follows the space colour, else "#rrggbb".
     pub accent: String,
     /// UI font size in px.
@@ -178,6 +186,10 @@ impl Default for Prefs {
             theme_mode: "dark".into(),
             dark_style: "night".into(),
             black_look: true,
+            agent_used: false,
+            reader_size: 19,
+            reader_width: 680,
+            reader_font: "serif".into(),
             accent: String::new(),
             ui_font_size: 13,
             sidebar_width: 264,

@@ -34,6 +34,13 @@
   const working = $derived(S.dock === "work.html" || S.active_page === "work.html");
   const on = (page: string) => S.dock === page || S.active_page === page;
   const hasCal = typeof dsurfCal !== "undefined";
+  // With no calendar yet, a slim "Add calendar" row (✕ hides it for good).
+  let calHint = $state(localStorage.getItem("dsurf.calHint") !== "off");
+  function hideCalHint(e: MouseEvent) {
+    e.stopPropagation();
+    calHint = false;
+    localStorage.setItem("dsurf.calHint", "off");
+  }
 
   // ---------------------------------------------------------- cards
   // Passwords: "Save login?" after a sign-in, else "Fill saved login".
@@ -342,7 +349,7 @@
     <button id="compact" class="tb" class:on={!!S.compact} title="Compact mode (Ctrl+S)" aria-label="Compact mode" onclick={() => api("toggle_compact")}><Icon name="sidebar-simple" /></button>
     <button id="back" class="tb" title="Back (Alt+Left)" aria-label="Back" disabled={!(nav && nav.can_back)} onclick={() => api("back")}><Icon name="arrow-left" /></button>
     <button id="forward" class="tb" title="Forward (Alt+Right)" aria-label="Forward" disabled={!(nav && nav.can_forward)} onclick={() => api("forward")}><Icon name="arrow-right" /></button>
-    <button id="reload" class="tb" title={loading ? "Stop" : "Reload (Ctrl+R)"} aria-label="Reload" onclick={() => api(loading ? "stop" : "reload")}><Icon name={loading ? "x" : "arrow-clockwise"} /></button>
+    <button id="reload" class="tb" title={loading ? "Stop" : "Reload (Ctrl+R)"} aria-label="Reload" onclick={() => api(loading ? "stop" : "reload")}>{#key loading}<span class="swap"><Icon name={loading ? "x" : "arrow-clockwise"} /></span>{/key}</button>
     <span class="grow drag"><span class="private-chip"><Icon name="eye-slash" cls="xs" />Private</span></span>
     <button id="split" class="tb" class:on={S.split.length > 0} title="Split view (Ctrl+Shift+S)" aria-label="Split view" onclick={(e) => splitMenu(e.currentTarget)}><Icon name="columns" /></button>
     <button id="little-expand" class="tb" title="Open in main window" aria-label="Open in main window" hidden={!S.little} onclick={() => api("little_expand")}><Icon name="corners-out" /></button>
@@ -468,6 +475,9 @@
   {#if sd.tp}<ThemePanel />{/if}
   {#if sd.iconFor}{#key sd.iconFor}<IconPanel />{/key}{/if}
   <section id="cal-card" hidden={!sd.cals.length || !hasCal} aria-label="Today's calendar">{#if sd.cals.length && hasCal}<CalCard />{/if}</section>
+  {#if hasCal && !sd.cals.length && calHint && !sd.S?.private}
+    <div id="cal-hint"><button class="add" title="Show today's meetings here (Outlook, Google or iCloud calendar link)" onclick={() => api("open_calendar")}><Icon name="calendar-blank" cls="sm" /><span>Add calendar</span></button><button class="x" title="Hide" aria-label="Hide" onclick={hideCalHint}><Icon name="x" cls="sm" /></button></div>
+  {/if}
   <nav id="quick" aria-label="Agents, tasks, notes and library">
     {@render qk("agents-btn", "robot", "Agents", "Agent Center: running, finished and scheduled agents", "open_agents", "agents.html")}
     {@render qk("tasks-btn", "check-square", "Tasks", "Tasks", "open_tasks", "tasks.html")}

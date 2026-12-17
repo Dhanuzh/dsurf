@@ -16,6 +16,12 @@ window.dsurf = {
     menu.done = false;
     menu.opened = Date.now();
     menu.fit();
+    const m = document.getElementById("m");
+    if (m) {
+      m.classList.remove("in");
+      void m.offsetWidth;
+      m.classList.add("in");
+    }
   },
 };
 mount(App, { target: document.body });

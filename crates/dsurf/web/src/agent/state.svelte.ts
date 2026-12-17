@@ -31,6 +31,8 @@ class Panel {
   input = $state("");
   bg = $state(false);
   repeat = $state("0");
+  /** Local model servers found on this computer (agent setup). */
+  local = $state.raw<{ id: string; name: string; models: string[] }[]>([]);
 
   get running(): boolean { return !!(this.S && this.S.agent && this.S.agent.running); }
 }

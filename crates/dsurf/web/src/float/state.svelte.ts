@@ -364,9 +364,34 @@ let kept: { text: string; site: DsurfSite | null; at: number } | null = null, pi
 export function keep(): void {
   if ((bar.mode === "url" || bar.mode === "new") && !picked && bar.q.value.trim()) kept = { text: bar.q.value, site: bar.site, at: Date.now() };
 }
+// Open and close motion (the bar's own window on Windows 11; see float.css).
+let closing = 0;
+function barCard(): HTMLElement | null {
+  return document.documentElement.hasAttribute("data-pop") ? document.getElementById("bar") : null;
+}
+function animateIn(): void {
+  clearTimeout(closing);
+  const el = barCard();
+  if (!el) return;
+  el.classList.remove("in", "out");
+  void el.offsetWidth; // restart the animation
+  el.classList.add("in");
+}
 export function close(toContent = true): void {
   keep();
-  api("float_close", { focus_content: toContent });
+  const el = barCard();
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!el || still) {
+    api("float_close", { focus_content: toContent });
+    return;
+  }
+  clearTimeout(closing);
+  el.classList.remove("in");
+  el.classList.add("out");
+  closing = window.setTimeout(() => {
+    el.classList.remove("out");
+    api("float_close", { focus_content: toContent });
+  }, 80);
 }
 
 // ------------------------------------------------------------ the field
@@ -438,6 +463,7 @@ export function onKey(e: KeyboardEvent): void {
 
 // ------------------------------------------------------------ from dsurf
 function open(m: string, text?: Json) {
+  animateIn();
   bar.mode = m;
   bar.site = null;
   picked = false;

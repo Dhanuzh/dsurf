@@ -6,6 +6,13 @@ html, body { margin: 0; background: var(--bg-solid); overflow: hidden;
    shadow come from Windows, and with glass the page blurs through it. */
 html[data-pop], html[data-pop] body { background: transparent; }
 html[data-pop] #bar { border-radius: 8px; box-shadow: none; animation: none; }
+/* Its window appears at once (Windows shows it), so its contents ease in
+   on every open and fade out just before it hides. */
+html[data-pop] #bar.in > * { animation: pop-in-content var(--d2) var(--ease) both; }
+html[data-pop] #bar.in > * + * { animation-duration: var(--d3); animation-delay: 25ms; }
+html[data-pop] #bar.out > * { animation: pop-out-content 80ms var(--ease-in) both; }
+@keyframes pop-in-content { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes pop-out-content { to { opacity: 0; transform: translateY(-2px); } }
 html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(--glass-pop, 60%), transparent); }
 #bar { margin: 0; background: var(--pop); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
   box-shadow: inset 0 0 0 .5px var(--border-strong); animation: bar-in var(--d2) var(--ease) both; }

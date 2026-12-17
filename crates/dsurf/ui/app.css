@@ -619,3 +619,15 @@ body.narrow #quick { grid-template-columns: 1fr; }
 body.narrow #bottom { flex-direction: column; gap: 4px; }
 body.narrow #bottom .grow { display: none; }
 
+
+/* Reload ⇄ stop: the new icon turns in. */
+#reload .swap { display: grid; place-items: center; animation: swap-in var(--d2) var(--ease) both; }
+@keyframes swap-in { from { opacity: 0; transform: rotate(-90deg) scale(.7); } to { opacity: 1; transform: none; } }
+
+/* No calendar yet: a slim row to add one (hideable). */
+#cal-hint { display: flex; align-items: center; margin: 4px 0 2px; border-radius: 10px; color: var(--muted); animation: fade-in var(--d2) var(--ease) both; }
+#cal-hint button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 8px; display: flex; align-items: center; }
+#cal-hint .add { flex: 1; gap: 8px; padding: 5px 8px; font-size: .92em; }
+#cal-hint .x { padding: 5px; opacity: 0; transition: opacity var(--d1) var(--ease); }
+#cal-hint:hover .x, #cal-hint .x:focus-visible { opacity: 1; }
+#cal-hint button:hover { background: var(--hover); color: var(--text); }

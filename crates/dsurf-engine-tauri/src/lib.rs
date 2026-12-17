@@ -313,7 +313,8 @@ struct State {
     /// Sidebar glides in progress: window → (generation, target width).
     glides: HashMap<WindowId, (u64, i32)>,
     /// A ready page view per window and profile: (label, its binding).
-    spares: HashMap<(WindowId, ProfileId), (String, ViewBind)>,
+    /// Spare views made ahead: (window, profile, dsurf's own page?).
+    spares: HashMap<(WindowId, ProfileId, bool), (String, ViewBind)>,
 }
 
 /// The tab (and its generation) a page view's events belong to; `None`
@@ -732,6 +733,7 @@ impl AddChildFresh for tauri::Window {
 impl WebEngine {
     /// Create the engine. Call [`init`] first.
     pub fn new(config: EngineConfig) -> Self {
+        started_at();
         let app = APP.get().expect("dsurf_engine_tauri::init first").clone();
         let download_dir = config.download_dir.clone();
         let shared = Arc::new(Shared {
@@ -1328,8 +1330,8 @@ impl WebEngine {
             .min_inner_size(480.0, 360.0)
             .decorations(false)
             .transparent(true)
-            .visible(!hidden)
-            .build()
+            .visible(!hidden);
+        let native = timed("eng:window_build", || native.build())
             .map_err(|e| EngineError::Backend(format!("window: {e}")))?;
         apply_window_fill(
             &native,
@@ -1349,13 +1351,14 @@ impl WebEngine {
             // come back with their paths (see win::attach_ui).
             let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true)
                 .disable_drag_drop_handler();
-            native
-                .add_child_fresh(
+            timed("eng:sidebar_view", || {
+                native.add_child_fresh(
                     b,
                     LogicalPosition::new(0.0, 0.0),
                     LogicalSize::new(f64::from(ui.width), 800.0),
                 )
-                .map_err(|e| EngineError::Backend(format!("ui view: {e}")))?;
+            })
+            .map_err(|e| EngineError::Backend(format!("ui view: {e}")))?;
         }
         let shared = self.shared.clone();
         native.on_window_event(move |e| match e {
@@ -1470,9 +1473,12 @@ impl WebEngine {
         // A page view made ahead of time for this window and profile:
         // making one takes WebView2 a good part of a second's frame budget
         // (~150 ms), so a new tab takes the spare and a new spare is made
-        // when the browser is idle.
-        let spares = !ui && !ephemeral && !cfg!(test);
-        let spare = spares.then(|| self.take_spare(window, profile)).flatten();
+        // when the browser is idle. dsurf's own pages (the Start page of a
+        // new tab) get spares of their own.
+        let spares = !ephemeral && !cfg!(test);
+        let spare = spares
+            .then(|| self.take_spare(window, profile, ui))
+            .flatten();
         let view = if let Some((view, bind)) = spare {
             *bind.lock().unwrap_or_else(|e| e.into_inner()) = Some((tab, generation));
             view
@@ -1491,7 +1497,7 @@ impl WebEngine {
         win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
         let _ = view.navigate(parsed);
         if spares {
-            self.spare_soon(window, profile);
+            self.spare_soon(window, profile, ui);
         }
         Ok(())
     }
@@ -1501,42 +1507,71 @@ impl WebEngine {
         &self,
         window: WindowId,
         profile: ProfileId,
+        ui: bool,
     ) -> Option<(tauri::Webview, ViewBind)> {
-        let (label, bind) = self.shared.state().spares.remove(&(window, profile))?;
+        let (label, bind) = self.shared.state().spares.remove(&(window, profile, ui))?;
         Some((self.view(&label)?, bind))
     }
 
     /// Make a spare page view for `window` and `profile` shortly (when the
     /// UI thread is likely idle), unless there is one.
-    fn spare_soon(&self, window: WindowId, profile: ProfileId) {
-        spare_when_idle(self.shared.clone(), window, profile, SPARE_DELAY_MS, 0);
+    fn spare_soon(&self, window: WindowId, profile: ProfileId, ui: bool) {
+        spare_when_idle(self.shared.clone(), window, profile, ui, SPARE_DELAY_MS, 0);
     }
 }
 
+/// When the engine was made (launch).
+fn started_at() -> std::time::Instant {
+    static AT: OnceLock<std::time::Instant> = OnceLock::new();
+    *AT.get_or_init(std::time::Instant::now)
+}
+
+/// Run `f` once the user is not busy in dsurf (see [`spare_when_idle`]).
+fn when_idle(
+    shared: Arc<Shared>,
+    after: u64,
+    tries: u32,
+    f: impl FnOnce(&WebEngine) + Send + 'static,
+) {
+    post_ui_delayed(after, move || {
+        #[cfg(windows)]
+        if win::idle_ms() < SPARE_IDLE_MS && win::dsurf_in_front() {
+            let next = if tries < 80 { 750 } else { 5000 };
+            when_idle(shared, next, tries.saturating_add(1), f);
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = tries;
+        f(&WebEngine { shared });
+    });
+}
+
 /// Make the spare once the user has not touched mouse or keyboard for a
-/// moment (making a view holds the UI thread ~100 ms); gives up after a
-/// minute of steady use (the next new tab then makes its view itself).
+/// moment, or is in another app (making a view holds the UI thread
+/// ~100–200 ms).
 fn spare_when_idle(
     shared: Arc<Shared>,
     window: WindowId,
     profile: ProfileId,
+    ui: bool,
     after: u64,
     tries: u32,
 ) {
     #[cfg(not(windows))]
     let _ = tries;
     post_ui_delayed(after, move || {
+        // Not while the user is busy in dsurf; any time they are in another
+        // app. Busy for long: look again now and then.
         #[cfg(windows)]
-        if win::idle_ms() < SPARE_IDLE_MS {
-            if tries < 80 {
-                spare_when_idle(shared, window, profile, 750, tries + 1);
-            }
+        if win::idle_ms() < SPARE_IDLE_MS && win::dsurf_in_front() {
+            let next = if tries < 80 { 750 } else { 5000 };
+            spare_when_idle(shared, window, profile, ui, next, tries.saturating_add(1));
             return;
         }
         let engine = WebEngine { shared };
         let data_dir = {
             let st = engine.shared.state();
-            if st.spares.contains_key(&(window, profile)) || !st.windows.contains_key(&window) {
+            if st.spares.contains_key(&(window, profile, ui)) || !st.windows.contains_key(&window) {
                 return;
             }
             match st.profiles.get(&profile) {
@@ -1548,14 +1583,14 @@ fn spare_when_idle(
         let label = format!("spare{n}");
         let bind: ViewBind = Arc::new(Mutex::new(None));
         if let Ok(view) = timed("eng:make_spare", || {
-            engine.make_page_view(window, &label, false, data_dir.as_ref(), false, &bind)
+            engine.make_page_view(window, &label, ui, data_dir.as_ref(), false, &bind)
         }) {
             let _ = view.hide();
             engine
                 .shared
                 .state()
                 .spares
-                .insert((window, profile), (label, bind));
+                .insert((window, profile, ui), (label, bind));
         }
     });
 }
@@ -1862,8 +1897,12 @@ impl WebEngine {
     }
 
     /// Create the command bar ahead of time, hidden (it opens instantly).
+    /// Make the command bar ahead of time, once the user is idle (making
+    /// it holds the UI thread ~150 ms; Ctrl+L before then makes it at once).
     pub fn float_prepare(&self, window: WindowId) {
-        self.float_prepare_view(window);
+        when_idle(self.shared.clone(), 1500, 0, move |engine| {
+            engine.float_prepare_view(window);
+        });
     }
 
     /// The right-click menu's page loaded: show a menu asked for meanwhile.
@@ -2176,6 +2215,50 @@ impl WebEngine {
         self.relayout(window);
     }
 
+    /// Load `page` into the window's (hidden) dock once the user is idle,
+    /// so the first time the panel opens it only has to show.
+    pub fn dock_prepare_soon(&self, window: WindowId, page: &str) {
+        when_idle(self.shared.clone(), 4000, 0, {
+            let page = page.to_owned();
+            move |engine| engine.dock_prepare(window, &page)
+        });
+    }
+
+    fn dock_prepare(&self, window: WindowId, page: &str) {
+        let label = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            if w.dock.is_some() || w.hidden {
+                return;
+            }
+            w.label.clone()
+        };
+        let dock_label = format!("{label}-dock");
+        if self.view(&dock_label).is_some() {
+            return;
+        }
+        let (Some(native), Ok(u)) = (self.native(window), Url::parse(&ui_url(window, page))) else {
+            return;
+        };
+        let b = ui_builder(&dock_label, u, &self.shared, window, true);
+        let Ok(view) = timed("eng:dock_prepare", || {
+            native.add_child_fresh(
+                b,
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1.0, 1.0),
+            )
+        }) else {
+            return;
+        };
+        let _ = view.hide();
+        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+            w.dock = Some((page.to_owned(), 0));
+            w.dock_visible = false;
+        }
+    }
+
     /// The next window opens hidden (the agent's window).
     pub fn open_next_window_hidden(&self) {
         self.shared.hide_next_window.store(true, Ordering::SeqCst);
@@ -2216,20 +2299,17 @@ impl WebEngine {
                     let _ = v.navigate(u);
                 }
             }
+            // Just after launch the strip's space is kept at once and its
+            // view made when the user is idle, so the first page is not
+            // held up (making a view holds the UI thread ~150 ms).
+            None if started_at().elapsed() < std::time::Duration::from_secs(6) => {
+                let page = page.to_owned();
+                when_idle(self.shared.clone(), 300, 0, move |engine| {
+                    engine.topbar_make(window, &page);
+                });
+            }
             None => {
-                let Some(native) = self.native(window) else {
-                    return;
-                };
-                let Ok(u) = Url::parse(&url) else { return };
-                let b = ui_builder(&label, u, &self.shared, window, true);
-                if native
-                    .add_child_fresh(
-                        b,
-                        LogicalPosition::new(0.0, 0.0),
-                        LogicalSize::new(1.0, 1.0),
-                    )
-                    .is_err()
-                {
+                if !self.topbar_make_view(window, &label, &url) {
                     return;
                 }
             }
@@ -2239,6 +2319,40 @@ impl WebEngine {
             w.topbar_visible = true;
         }
         self.relayout(window);
+    }
+
+    /// The strip's view, made later (see `topbar_show`), if still wanted.
+    fn topbar_make(&self, window: WindowId, page: &str) {
+        let label = {
+            let st = self.shared.state();
+            let Some(w) = st.windows.get(&window) else {
+                return;
+            };
+            if w.topbar.as_ref().is_none_or(|(p, _)| p != page) {
+                return;
+            }
+            format!("{}-top", w.label)
+        };
+        if self.view(&label).is_none()
+            && self.topbar_make_view(window, &label, &ui_url(window, page))
+        {
+            self.relayout(window);
+        }
+    }
+
+    fn topbar_make_view(&self, window: WindowId, label: &str, url: &str) -> bool {
+        let Some(native) = self.native(window) else {
+            return false;
+        };
+        let Ok(u) = Url::parse(url) else { return false };
+        let b = ui_builder(label, u, &self.shared, window, true);
+        native
+            .add_child_fresh(
+                b,
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1.0, 1.0),
+            )
+            .is_ok()
     }
 
     pub fn topbar_hide(&self, window: WindowId) {
@@ -3324,6 +3438,10 @@ impl Engine for WebEngine {
             self.shared.state().windows.remove(&id);
             return Err(e);
         }
+        // A view ready for the first new tab's Start page.
+        if self.shared.config.ui.is_some() && !cfg!(test) {
+            spare_when_idle(self.shared.clone(), id, profile, true, 3000, 0);
+        }
         self.shared.emit(EngineEvent::WindowOpened {
             window: id,
             profile,
@@ -3350,7 +3468,7 @@ impl Engine for WebEngine {
         {
             let mut st = self.shared.state();
             st.windows.remove(&window);
-            st.spares.retain(|(w, _), _| *w != window);
+            st.spares.retain(|(w, _, _), _| *w != window);
         }
         if let Some(n) = self.app().get_window(&label) {
             let _ = n.destroy();

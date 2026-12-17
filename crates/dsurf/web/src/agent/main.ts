@@ -7,6 +7,8 @@ import { finishTurn, history, nextId, onUsage, openChat, pn, saveChat, scrollDow
 import { api } from "../lib/bridge";
 
 let restored = false;
+// Contents slide in on first load too (later opens: dsurf.shown).
+document.body.classList.add("enter");
 const app = mount(App, { target: document.body }) as { focus(): void; askNow(text: string): void };
 
 // A card goes under the running turn, or at the end of the chat.
@@ -18,6 +20,16 @@ function addAsk(a: Ask) {
 }
 
 window.dsurf = {
+  // The panel was just shown: its contents slide in.
+  // Answers to agent_local_probe (other results go to Settings).
+  agentResult(r: Json) {
+    if (r && r.kind === "local") pn.local = Array.isArray(r.found) ? r.found : [];
+  },
+  shown() {
+    document.body.classList.remove("enter");
+    void document.body.offsetWidth;
+    document.body.classList.add("enter");
+  },
   chats(list: Json) {
     pn.chats = Array.isArray(list) ? list : [];
     // Reopening the panel shows the last chat again.

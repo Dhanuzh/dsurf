@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.0.14 (2026-12-17)
+
+### Faster
+- **New tab opens in ~15–35 ms** (was 150–220 ms): a Start page is made ready ahead of time, as pages already were.
+- **Agent panel opens in ~20 ms** the first time too (was ~110 ms), for people who have used it before: dsurf loads it in the background when you are not busy. People who never open it don't pay the memory.
+- **Quicker start**: the command bar's window and the bookmarks strip are built once dsurf is idle instead of while the first page loads (sidebar ready about 0.2–0.3 s sooner).
+- Ready-made views are also prepared while you are in another app, not only when the whole PC is idle.
+
+### Smoother
+- The command bar (Ctrl+L / Ctrl+K) eases in when it opens and fades out when it closes, the right-click menu's items ease in, the agent panel slides in, and the reload button turns into stop.
+- Reader view fades out when closed.
+
+### Improved
+- **Reader view**: line width (narrow, medium, wide), serif or sans font, and **Read aloud** with the paragraph being read highlighted. Text size, width and font are remembered (in dsurf, not on the site). The article text no longer sits indented from its title.
+- **Agent setup finds a model on this computer**: if Ollama or LM Studio is running, one click uses it (free, and nothing leaves the computer).
+- **Add calendar** row in the sidebar while no calendar is added (✕ hides it for good).
+- PRIVACY.md lists search suggestions and calendar downloads; new SECURITY.md says how to report a security problem.
+
+### Fixed
+- Closing reader view by running it again left its Esc handler behind, which then swallowed Esc on that page.
+
 ## 0.0.13 (2026-12-15)
 
 ### Changed

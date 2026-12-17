@@ -159,7 +159,12 @@ impl Browser {
                 if !url.starts_with("http") {
                     return Some(false);
                 }
-                let expr = format!("(() => {{ {READABILITY}\n return (\n{READER}\n); }})()");
+                let saved = crate::prefs::with(
+                    |p| json!({"size": p.reader_size, "width": p.reader_width, "font": p.reader_font}),
+                );
+                let expr = format!(
+                    "(() => {{ {READABILITY}\n const DSURF_READER = {saved};\n return (\n{READER}\n); }})()"
+                );
                 match engine.devtools_call(
                     t,
                     "Runtime.evaluate",

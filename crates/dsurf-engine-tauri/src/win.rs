@@ -1519,3 +1519,17 @@ pub(crate) fn idle_ms() -> u32 {
         u32::MAX
     }
 }
+
+/// Whether one of this process's windows is the foreground window.
+pub(crate) fn dsurf_in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid == std::process::id()
+}

@@ -11,6 +11,9 @@ Besides the websites you open, dsurf connects to other services in these cases:
 | When | To | What is sent |
 |---|---|---|
 | Automatically, about once a day | The hosts of the ad-blocking filter lists (easylist.to, ublockorigin.github.io, fanboy.co.nz, raw.githubusercontent.com, pgl.yoyo.org) | An ordinary download request for the list files |
+| While you type in the address bar (Ctrl+L) or the Start page search, with Settings › Search › suggestions on (the default; never in private windows) | Your search engine's suggestion service (Google, Bing, DuckDuckGo, Brave or Ecosia) | What you have typed so far, as you type it |
+| When you add a calendar (Ctrl+K › Calendar), then every 15 minutes | The address of the calendar link you pasted (Outlook, Google, iCloud…) | An ordinary download request for that calendar file |
+| When the agent panel opens before a model is set up | Only your own computer (localhost ports 11434 and 1234), to see whether Ollama or LM Studio is running | A model-list request; nothing leaves the computer |
 | When a page or the sidebar shows a site's icon | That website | A request for its favicon |
 | When you add a live folder (RSS) | The feed's site | A request for the feed |
 | When you click "Check for updates", and (installed Windows copy, "Update automatically" on) a minute after start and every 6 hours | api.github.com (and github.com to download a new installer) | A request for the latest release; no identifier is sent |

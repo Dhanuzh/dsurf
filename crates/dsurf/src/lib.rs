@@ -169,7 +169,8 @@ pub(crate) mod perf {
     static FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
     static SIDEBAR: OnceLock<u128> = OnceLock::new();
     static PAGE: OnceLock<u128> = OnceLock::new();
-    static MARKS: std::sync::Mutex<Vec<(&'static str, u128)>> = std::sync::Mutex::new(Vec::new());
+    static MARKS: std::sync::Mutex<Vec<(&'static str, u128, u128)>> =
+        std::sync::Mutex::new(Vec::new());
 
     /// `DSURF_PROF=1`: time spent on the UI thread per kind of work,
     /// logged every 5 s (count, total ms, worst ms), slowest first.
@@ -189,18 +190,28 @@ pub(crate) mod perf {
         r
     }
 
+    type Stats = (Instant, std::collections::HashMap<String, (u32, f64, f64)>);
+    static STATS: std::sync::Mutex<Option<Stats>> = std::sync::Mutex::new(None);
+
     pub fn prof(what: String, took: std::time::Duration) {
-        use std::collections::HashMap;
-        type Stats = (Instant, HashMap<String, (u32, f64, f64)>);
-        static STATS: std::sync::Mutex<Option<Stats>> = std::sync::Mutex::new(None);
         let ms = took.as_secs_f64() * 1000.0;
         let Ok(mut g) = STATS.lock() else { return };
-        let (since, map) = g.get_or_insert_with(|| (Instant::now(), HashMap::new()));
+        let (_, map) = g.get_or_insert_with(|| (Instant::now(), Default::default()));
         let e = map.entry(what).or_insert((0, 0.0, 0.0));
         e.0 += 1;
         e.1 += ms;
         e.2 = e.2.max(ms);
-        if since.elapsed().as_secs() >= 5 {
+        drop(g);
+        flush_due();
+    }
+
+    /// Log the numbers gathered if 5 s have passed since the last log.
+    fn flush_due() {
+        let Ok(mut g) = STATS.lock() else { return };
+        let Some((since, map)) = g.as_mut() else {
+            return;
+        };
+        if since.elapsed().as_secs() >= 5 && !map.is_empty() {
             let (n, total, worst) = dsurf_engine_tauri::take_filter_stats();
             if n > 0 {
                 map.insert(
@@ -216,7 +227,7 @@ pub(crate) mod perf {
             rows.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
             let text: Vec<String> = rows
                 .iter()
-                .take(25)
+                .take(60)
                 .map(|(k, (n, t, m))| format!("{k} n={n} total={t:.1} max={m:.1}"))
                 .collect();
             crate::log(&format!("dsurf prof: {}", text.join(" | ")));
@@ -238,8 +249,9 @@ pub(crate) mod perf {
                 101..=250 => Some("stall>100ms"),
                 _ => Some("stall>250ms"),
             };
-            if let Some(b) = bucket {
-                prof(b.to_owned(), late);
+            match bucket {
+                Some(b) => prof(b.to_owned(), late),
+                None => flush_due(),
             }
             heartbeat();
         });
@@ -250,7 +262,22 @@ pub(crate) mod perf {
         if FILE.get().is_some()
             && let Ok(mut m) = MARKS.lock()
         {
-            m.push((what, since()));
+            m.push((what, since(), 0));
+        }
+    }
+
+    /// Engine steps during startup (`--perf-report`): name, end time and
+    /// how long the step took, until the report is written.
+    pub fn engine_step(what: &'static str, took: std::time::Duration) {
+        if prof_on() {
+            prof(what.to_owned(), took);
+        }
+        if FILE.get().is_some()
+            && PAGE.get().is_none()
+            && took.as_millis() >= 5
+            && let Ok(mut m) = MARKS.lock()
+        {
+            m.push((what, since(), took.as_millis()));
         }
     }
 
@@ -268,7 +295,7 @@ pub(crate) mod perf {
         let _ = std::fs::write(
             f,
             serde_json::json!({"sidebar_ms": s, "first_page_ms": p, "version": env!("CARGO_PKG_VERSION"),
-                "marks": MARKS.lock().map(|m| m.iter().map(|(k, v)| serde_json::json!([k, v])).collect::<Vec<_>>()).unwrap_or_default()})
+                "marks": MARKS.lock().map(|m| m.iter().map(|(k, v, d)| serde_json::json!([k, v, d])).collect::<Vec<_>>()).unwrap_or_default()})
                 .to_string(),
         );
     }
@@ -295,6 +322,9 @@ pub fn run() -> i32 {
     let has = |name: &str| args.has(name);
     let value = |name: &str| args.value(name);
     perf::start(&value("perf-report"));
+    if perf::prof_on() || !value("perf-report").is_empty() {
+        let _ = dsurf_engine_tauri::PROF.set(perf::engine_step);
+    }
     // Test double for dcode-ai's ACP server (selftest only).
     if has("acp-fake") {
         return acp::fake_agent();
@@ -3974,7 +4004,6 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     }
     if perf::prof_on() {
         perf::heartbeat();
-        let _ = dsurf_engine_tauri::PROF.set(|what, took| perf::prof(what.to_owned(), took));
     }
     // Subscribed calendars: fetched soon after start, then every 15 minutes.
     dsurf_engine_tauri::post_ui_delayed(8_000, || {
