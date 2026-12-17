@@ -87,19 +87,14 @@ jobs:
         run: |
           $env:DSURF_SELFTEST_LOG = "$PWD\target\bundle\selftest.log"
           $env:DSURF_LOG_FILE = "$PWD\target\bundle\dsurf.log"
-          $code = 0
-          # Temporary: find which new part crashes on the runner.
-          foreach ($v in @("", "DSURF_NO_MEM", "DSURF_NO_CLOAK", "DSURF_NO_MOTION")) {
-            foreach ($n in @("DSURF_NO_MEM", "DSURF_NO_CLOAK", "DSURF_NO_MOTION")) { Remove-Item "env:$n" -ErrorAction SilentlyContinue }
-            if ($v) { Set-Item "env:$v" "1" }
-            Remove-Item $env:DSURF_SELFTEST_LOG, $env:DSURF_LOG_FILE -ErrorAction SilentlyContinue
-            $p = Start-Process -FilePath target\bundle\dsurf.exe -ArgumentList '--selftest' -Wait -PassThru
-            "=== variant '$v': exit code 0x{0:X8}" -f $p.ExitCode
-            if (Test-Path $env:DSURF_SELFTEST_LOG) { Get-Content $env:DSURF_SELFTEST_LOG }
-            if ($p.ExitCode -ne 0 -and (Test-Path $env:DSURF_LOG_FILE)) { Get-Content $env:DSURF_LOG_FILE -Tail 15 }
-            if (-not $v -and $p.ExitCode -ne 0) { $code = 1 }
+          $p = Start-Process -FilePath target\bundle\dsurf.exe -ArgumentList '--selftest' -Wait -PassThru
+          if (Test-Path $env:DSURF_SELFTEST_LOG) { Get-Content $env:DSURF_SELFTEST_LOG }
+          if ($p.ExitCode -ne 0) {
+            # A crash leaves no result line: show the exit code and dsurf's log.
+            "exit code: 0x{0:X8}" -f $p.ExitCode
+            if (Test-Path $env:DSURF_LOG_FILE) { Get-Content $env:DSURF_LOG_FILE -Tail 60 }
+            exit 1
           }
-          exit $code
 
   # Linux: the browser builds on WebKitGTK.
   linux-build:

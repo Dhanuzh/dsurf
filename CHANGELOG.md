@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.0.15 (2026-12-17)
+## 0.0.16 (2026-12-17)
+
+0.0.15 was tagged but never published: a test crash on GitHub's Windows machines held it back. Everything it had is here, except memory per tab.
 
 ### Faster
 - **Command bar (Ctrl+L / Ctrl+K) and right-click menu**: their glass windows are shown once and then only cloaked and uncloaked. Showing the bar's window took 15–21 ms and now takes under 1 ms. Closing took 20–30 ms and now takes a few ms.
@@ -8,9 +10,6 @@
 ### Smoother
 - **Switching spaces**: the old tab list slides out while the new one slides in, and the space colours cross-fade (View Transitions).
 - **New setting: Animations** (Settings › Look): Follow Windows, Always or Off. If Windows' "Animation effects" is off, which is common on work PCs, dsurf's own screens used to show no motion at all. "Always" turns it on for dsurf without changing Windows. Websites still follow Windows.
-
-### Improved
-- **Memory per tab**: hover a tab in the sidebar to see how much memory its page uses (read every 20 s while dsurf is in front).
 
 ### Fixed
 - Back, Forward and Reload in the glass right-click menu sometimes did nothing when the page had not taken the keyboard back in time. dsurf now does these three itself.

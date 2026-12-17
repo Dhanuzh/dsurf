@@ -753,8 +753,12 @@ impl WebEngine {
             menu_loaded: Mutex::new(HashSet::new()),
             tab_mem: Mutex::new(HashMap::new()),
         });
+        // Off by default: reading WebView2's process list crashed dsurf on
+        // GitHub's Windows Server 2025 runner (access violation), though
+        // not on Windows 11. Opt in with DSURF_TAB_MEMORY=1 while that is
+        // found.
         #[cfg(windows)]
-        if !cfg!(test) && std::env::var_os("DSURF_NO_MEM").is_none() {
+        if !cfg!(test) && std::env::var_os("DSURF_TAB_MEMORY").is_some() {
             memory_loop(Arc::downgrade(&shared), 8000);
         }
         let weak = Arc::downgrade(&shared);
@@ -1567,8 +1571,7 @@ fn memory_loop(shared: std::sync::Weak<Shared>, after: u64) {
 /// and uncloaked: showing a glass window costs Windows ~20 ms.
 fn popup_show(h: &tauri::Window) {
     #[cfg(windows)]
-    if std::env::var_os("DSURF_NO_CLOAK").is_none()
-        && h.is_visible().unwrap_or(false)
+    if h.is_visible().unwrap_or(false)
         && let Ok(hwnd) = h.hwnd()
     {
         win::set_cloak(hwnd, false);
@@ -1581,8 +1584,7 @@ fn popup_show(h: &tauri::Window) {
 /// on it), the keyboard back to its dsurf window. Hiding costs ~20-30 ms.
 fn popup_hide(h: &tauri::Window, owner: &tauri::Window) {
     #[cfg(windows)]
-    if std::env::var_os("DSURF_NO_CLOAK").is_none()
-        && h.is_visible().unwrap_or(false)
+    if h.is_visible().unwrap_or(false)
         && let Ok(hwnd) = h.hwnd()
     {
         let had_focus = win::is_foreground(hwnd);
