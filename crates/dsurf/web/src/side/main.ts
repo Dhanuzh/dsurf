@@ -113,7 +113,10 @@ function pillGlide(from: { id?: string; rect: DOMRect } | null) {
   lists.prepend(g);
   to.classList.add("pill-in");
   const done = () => { g.remove(); to.classList.remove("pill-in"); };
-  g.animate([place(from.rect), place(nr)], { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" }).onfinish = done;
+  // Longer trips take a little longer; the curve lands with a trace of give.
+  const time = 240 + Math.min(Math.abs(nr.top - from.rect.top), 400) * 0.1;
+  const snap = getComputedStyle(document.documentElement).getPropertyValue("--snap").trim() || "cubic-bezier(.2,.8,.2,1)";
+  g.animate([place(from.rect), place(nr)], { duration: time, easing: snap }).onfinish = done;
   setTimeout(done, 600);
 }
 
@@ -165,7 +168,21 @@ function update(S: Json) {
   pillGlide(pill);
   animateDownloads(S);
   rendered = true;
+  // The browser holds a tab switch until this draw is on screen.
+  if (S.present) api("presented", { seq: S.present });
 }
+
+// A clicked tab is drawn current at once; the page follows.
+sd.choose = (id: number) => {
+  const S = sd.S;
+  if (S && S.active !== id) {
+    const pill = pillStart();
+    sd.S = { ...S, active: id };
+    flushSync();
+    pillGlide(pill);
+  }
+  api("activate", { tab: id, drawn: true });
+};
 
 // Hover a tab for a moment: a card with its last snapshot, title and site.
 let pvTimer = 0, pvRow: HTMLElement | null = null;
@@ -200,6 +217,7 @@ function preview(id: number, src: string) {
 
 window.dsurf = {
   calendar(data: Json) { sd.cals = data.calendars || []; },
+  icons(more: Record<string, string>) { sd.icons = { ...sd.icons, ...more }; },
   preview,
   update(state: Json) {
     const t0 = performance.now();

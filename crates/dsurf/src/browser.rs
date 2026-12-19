@@ -35,6 +35,7 @@ pub(crate) use calendar::ics_utc;
 mod extensions;
 mod extras;
 mod hub;
+mod icons;
 mod import;
 mod notes;
 mod pagetext;
@@ -86,6 +87,8 @@ const EDGE_WIDTH: i32 = 8;
 
 /// Most recently closed tabs kept for Ctrl+Shift+T.
 const MAX_CLOSED: usize = 25;
+/// Longest a tab switch waits for the sidebar to draw it.
+const PRESENT_WAIT_MS: u64 = 100;
 
 /// Open Glance previews (any window); the Escape shortcut only exists
 /// while one is open, so pages keep Escape otherwise.
@@ -342,6 +345,14 @@ pub struct Browser {
     save_checks: HashMap<u64, String>,
     /// Windows whose UI needs a state push.
     dirty: HashSet<WindowId>,
+    /// The tab each window's page area last showed (see `hold_for_sidebar`).
+    shown: HashMap<WindowId, TabId>,
+    /// Windows whose tab switch waits for the sidebar to draw it: the
+    /// number the sidebar answers with, and whether to focus the new page.
+    presenting: HashMap<WindowId, (u64, bool, std::time::Instant)>,
+    present_seq: u64,
+    /// Site icons for the sidebar (see `icons`).
+    icons: icons::Icons,
     /// Agent settings file (model key).
     agent_settings: PathBuf,
     agent_has_key: bool,
@@ -1578,6 +1589,7 @@ fn pump() {
             }
             for w in std::mem::take(&mut browser.dirty) {
                 let t = std::time::Instant::now();
+                browser.send_icons(engine, w);
                 browser.push_state(engine, w);
                 if crate::perf::prof_on() {
                     crate::perf::prof("push_state".into(), t.elapsed());
@@ -1627,6 +1639,10 @@ impl Browser {
             debug_calls: std::collections::HashSet::new(),
             menu_items: String::new(),
             dirty: HashSet::new(),
+            shown: HashMap::new(),
+            presenting: HashMap::new(),
+            present_seq: 0,
+            icons: icons::Icons::default(),
             agent_has_key: dsurf_llm::Settings::load(&agent_settings).ready(),
             agent_label: model_label(&dsurf_llm::Settings::load(&agent_settings)),
             agent_dcode: dsurf_llm::Settings::load(&agent_settings).uses_dcode(),
@@ -1959,6 +1975,27 @@ impl Browser {
 
     /// Load space-routing rules from `path` (and save there later). The
     /// downloads list lives next to it.
+    pub fn set_icons_path(&mut self, path: PathBuf) {
+        self.icons = icons::Icons::load(path);
+    }
+
+    /// Give the window's sidebar the icons of its tabs' sites it lacks.
+    fn send_icons(&mut self, engine: &WebEngine, window: WindowId) {
+        let Some(m) = self.windows.get(&window) else {
+            return;
+        };
+        let sites: Vec<String> = m
+            .all_tabs()
+            .into_iter()
+            .filter_map(|t| engine.tab_state(t).ok())
+            .filter_map(|st| icons::site_of(&st.current().url))
+            .collect();
+        if let Some(js) = self.icons.unsent(window, sites.iter().map(String::as_str)) {
+            let script = format!("window.dsurf && dsurf.icons && dsurf.icons({js})");
+            engine.ui_execute(window, &script);
+        }
+    }
+
     pub fn set_routes_path(&mut self, path: PathBuf) {
         self.routes = std::fs::read(&path)
             .ok()
@@ -3121,9 +3158,77 @@ impl Browser {
     /// order), everything else hidden. Hidden tabs are then frozen and put
     /// to sleep by the RAM governor.
     fn apply(&mut self, engine: &mut WebEngine, window: WindowId) {
+        if self.hold_for_sidebar(engine, window) {
+            return;
+        }
         // One layout pass for the whole change (each step below would lay
         // the window out again).
         engine.batch_layout(|engine| self.apply_now(engine, window));
+    }
+
+    /// A tab switch shows the new page only once the sidebar has drawn the
+    /// new tab as current, so the two change together instead of the page
+    /// first and the highlight a frame or two later. The sidebar answers
+    /// `presented` right after drawing; a timer stands in if it cannot.
+    /// Returns true while the switch waits.
+    fn hold_for_sidebar(&mut self, engine: &mut WebEngine, window: WindowId) -> bool {
+        if self.presenting.contains_key(&window) {
+            // Already waiting: the answer applies the newest state.
+            self.dirty.insert(window);
+            return true;
+        }
+        let Some(model) = self.windows.get(&window) else {
+            return false;
+        };
+        let Some(active) = model.active() else {
+            return false;
+        };
+        let Some(&shown) = self.shown.get(&window) else {
+            // First show of the window: nothing to keep in step with.
+            return false;
+        };
+        if shown == active
+            || model.compact
+            || Some(window) == self.mcp_window
+            || model.visible().contains(&shown)
+            // A closed page cannot stay up while the sidebar draws.
+            || engine.tab_state(shown).is_err()
+            || !UI_READY.with(|r| r.borrow().contains_key(&window))
+        {
+            return false;
+        }
+        self.present_seq += 1;
+        let seq = self.present_seq;
+        let refocus = engine.window_focused(window) && !engine.float_settling(window);
+        self.presenting
+            .insert(window, (seq, refocus, std::time::Instant::now()));
+        crate::perf::time("present:push", || self.push_state(engine, window));
+        dsurf_engine_tauri::post_ui_delayed(PRESENT_WAIT_MS, move || {
+            on_command(
+                window,
+                json!({"cmd": "presented", "seq": seq, "late": true}).to_string(),
+            );
+        });
+        true
+    }
+
+    /// The sidebar drew switch `seq` (or the timer gave up on it).
+    fn presented(&mut self, engine: &mut WebEngine, window: WindowId, seq: u64, late: bool) {
+        let Some(&(want, refocus, since)) = self.presenting.get(&window) else {
+            return;
+        };
+        if want != seq {
+            return;
+        }
+        self.presenting.remove(&window);
+        if crate::perf::prof_on() {
+            let what = if late { "present:late" } else { "present:wait" };
+            crate::perf::prof(what.into(), since.elapsed());
+        }
+        engine.batch_layout(|engine| self.apply_now(engine, window));
+        if refocus && let Some(active) = self.windows.get(&window).and_then(|m| m.active()) {
+            engine.focus_tab(active);
+        }
     }
 
     fn apply_now(&mut self, engine: &mut WebEngine, window: WindowId) {
@@ -3172,6 +3277,9 @@ impl Browser {
             } else if want_visible {
                 self.playing.remove(&tab);
             }
+        }
+        if let Some(active) = model.active() {
+            self.shown.insert(window, active);
         }
         if visible.len() > 1 {
             engine.order_views(window, &visible);
@@ -3538,6 +3646,9 @@ impl Browser {
                 }
                 self.approvals.remove(&window);
                 self.windows.remove(&window);
+                self.icons.forget_window(window);
+                self.shown.remove(&window);
+                self.presenting.remove(&window);
                 self.peeking.remove(&window);
                 self.little.remove(&window);
                 if self.private_windows.remove(&window)
@@ -3802,6 +3913,20 @@ impl Browser {
                 self.mark(tab);
                 false
             }
+            EngineEvent::FaviconImage { tab, url, png } => {
+                // Not for private windows or the agent's (the cache is saved).
+                if let Some(w) = self.window_of(tab)
+                    && Some(w) != self.mcp_window
+                    && !self.private_windows.contains(&w)
+                    && let Ok(st) = engine.tab_state(tab)
+                    && let Some(site) = icons::site_of(&st.current().url)
+                    && self.meta.get(&tab).is_none_or(|m| m.favicon == url)
+                    && self.icons.put(&site, &png, true)
+                {
+                    self.dirty.insert(w);
+                }
+                false
+            }
             EngineEvent::FaviconChanged { tab, url } => {
                 // Remember the site's own icon for the Start page (not in
                 // private windows or the agent's).
@@ -3970,6 +4095,8 @@ impl Browser {
         match cmd {
             "ready" => {
                 UI_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
+                self.icons.forget_window(window);
+                self.send_icons(engine, window);
                 crate::perf::sidebar_ready();
                 if Some(window) == self.mcp_window {
                     for (url, reply) in std::mem::take(&mut self.mcp_pending) {
@@ -4379,10 +4506,33 @@ impl Browser {
                 }
                 true
             }
+            // A sidebar menu closed with Esc: the keyboard goes back to the page.
+            "focus_page" => {
+                // Only for the window in front (focusing one behind is slow
+                // and pointless).
+                if engine.window_focused(window)
+                    && let Some(active) = self.windows.get(&window).and_then(|m| m.active())
+                {
+                    engine.focus_tab(active);
+                }
+                false
+            }
+            "presented" => {
+                let seq = v.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                let late = v.get("late").and_then(Value::as_bool).unwrap_or(false);
+                self.presented(engine, window, seq, late);
+                false
+            }
             "activate" => {
                 if let Some(tab) = tab
                     && model(self, window).activate(tab)
                 {
+                    // The sidebar drew the switch itself when it was clicked.
+                    if v.get("drawn").and_then(Value::as_bool) == Some(true)
+                        && !self.presenting.contains_key(&window)
+                    {
+                        self.shown.remove(&window);
+                    }
                     self.apply(engine, window);
                     engine.focus_tab(tab);
                 }
@@ -5789,6 +5939,7 @@ impl Browser {
                 "awaiting_approval": self.approvals.contains_key(&window),
             },
             "prof": crate::perf::prof_on(),
+            "present": self.presenting.get(&window).map(|p| p.0),
         });
         let script = format!("window.dsurf && dsurf.update({state})");
         engine.ui_execute(window, &script);

@@ -61,11 +61,29 @@
     if (!o.keep) hideMenu();
     fn?.();
   }
+  // Keys as in a native menu: arrows and Tab move (greyed items are
+  // skipped), Home/End jump, a letter goes to the next item starting with it.
   function cycle(e: KeyboardEvent, root: HTMLElement) {
-    const list = [...root.querySelectorAll(".mi")] as HTMLElement[];
+    const list = [...root.querySelectorAll(".mi:not(:disabled)")] as HTMLElement[];
+    if (!list.length) return;
     const i = list.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); list[(i + 1) % list.length]?.focus(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); list[(i - 1 + list.length) % list.length]?.focus(); }
+    const go = (n: number) => { e.preventDefault(); list[(n + list.length) % list.length]?.focus(); };
+    if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) go(i + 1);
+    else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) go(i < 0 ? -1 : i - 1);
+    else if (e.key === "Home" || e.key === "PageUp") go(0);
+    else if (e.key === "End" || e.key === "PageDown") go(list.length - 1);
+    else if (e.key.length === 1 && /\S/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const k = e.key.toLowerCase();
+      for (let d = 1; d <= list.length; d++) {
+        const n = (i + d) % list.length;
+        if ((list[n].querySelector(".lbl")?.textContent || "").trim().toLowerCase().startsWith(k)) { go(n); break; }
+      }
+    }
+  }
+  // Narrow view: the submenu replaced the items; Left or Esc goes back.
+  function mainKey(e: KeyboardEvent) {
+    cycle(e, box);
+    if ((e.key === "ArrowLeft" || e.key === "Escape") && stack.length && Array.isArray(items[0])) { e.preventDefault(); e.stopPropagation(); items[0][1]?.(); }
   }
   const zoomPct = $derived(Math.round(Math.pow(1.2, sd.S && sd.S.nav ? sd.S.nav.zoom || 0 : 0) * 100));
 </script>
@@ -87,9 +105,9 @@
   {/each}
 {/snippet}
 
-<div id="menu" role="menu" tabindex="-1" bind:this={box} style:left="{pos.left}px" style:top="{pos.top}px" style:transform-origin={pos.origin} onkeydown={(e) => cycle(e, box)}>{@render list(items, false)}</div>
+<div id="menu" role="menu" tabindex="-1" bind:this={box} style:left="{pos.left}px" style:top="{pos.top}px" style:transform-origin={pos.origin} onkeydown={mainKey}>{@render list(items, false)}</div>
 {#if sub}
   {@const anchor = sub.anchor}
   <div id="submenu" role="menu" tabindex="-1" bind:this={subBox} style:left="{subPos.left}px" style:top="{subPos.top}px"
-    onkeydown={(e) => { cycle(e, subBox!); if (e.key === "ArrowLeft" || e.key === "Escape") { e.preventDefault(); sub = null; anchor.focus(); } }}>{@render list(sub.items, true)}</div>
+    onkeydown={(e) => { e.stopPropagation(); cycle(e, subBox!); if (e.key === "ArrowLeft" || e.key === "Escape") { e.preventDefault(); sub = null; anchor.focus(); } }}>{@render list(sub.items, true)}</div>
 {/if}

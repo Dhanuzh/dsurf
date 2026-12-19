@@ -32,6 +32,10 @@ class Side {
   iconFor = $state.raw<{ kind: string; id: number; icon: string } | null>(null);
   preview = $state.raw<{ src: string; title: string; host: string; top: number } | null>(null);
   previewOn = $state(false);
+  /** Site → icon picture (data URL) from the browser's icon cache. */
+  icons = $state.raw<Record<string, string>>({});
+  /** Switch to a tab: the sidebar draws it current first (main.ts). */
+  choose: (id: number) => void = (id) => api("activate", { tab: id });
 }
 export const sd = new Side();
 
@@ -65,8 +69,30 @@ export function renameTab(tab: Json): void {
   ask("Tab name (empty = page title)", tab.renamed ? tab.title : "", "rename_tab", { tab: tab.id });
 }
 
-export function showMenu(items: MenuItem[], x: number, y: number): void { sd.menu = { items, x, y, n: (sd.menu?.n || 0) + 1 }; }
-export function hideMenu(): void { sd.menu = null; }
+// What had the keyboard before a menu opened: it gets it back after.
+let opener: HTMLElement | null = null;
+export function showMenu(items: MenuItem[], x: number, y: number): void {
+  if (!sd.menu) {
+    const a = document.activeElement as HTMLElement | null;
+    opener = a && a !== document.body ? a : null;
+  }
+  sd.menu = { items, x, y, n: (sd.menu?.n || 0) + 1 };
+}
+/** Close the menu. "esc": the keyboard goes back where it was, or to the
+ *  page when the menu was opened with the mouse. */
+export function hideMenu(how: "esc" | "pick" = "pick"): void {
+  if (!sd.menu) return;
+  sd.menu = null;
+  const o = opener;
+  opener = null;
+  setTimeout(() => {
+    const a = document.activeElement;
+    const lost = !a || a === document.body || !a.isConnected;
+    if (!lost) return;
+    if (o && o.isConnected) o.focus();
+    else if (how === "esc") api("focus_page");
+  });
+}
 
 let toastTimer = 0;
 export function toast(msg: string, action?: Json): void {

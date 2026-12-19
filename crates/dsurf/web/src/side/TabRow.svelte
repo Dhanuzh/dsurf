@@ -21,7 +21,7 @@
   }
   function click(e: MouseEvent) {
     if ((e.ctrlKey || e.metaKey) && S.active && S.active !== tab.id) api("split", { tabs: [S.active, tab.id] });
-    else api("activate", { tab: tab.id });
+    else sd.choose(tab.id);
   }
   // Upper third: drop before this tab (reorder). Middle: group with it.
   function into(e: DragEvent, el: HTMLElement) {

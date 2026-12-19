@@ -396,6 +396,7 @@ pub fn run() -> i32 {
             }
             let _ = std::fs::create_dir_all(root_cache_path.join("Session"));
             let _ = std::fs::write(&open_mark, std::process::id().to_string());
+            load_start_background(root_cache_path.join("Session").join("window-colour"));
             crash_notes::install(root_cache_path.join("Crash notes"));
             let running = write_running_file();
             register_restart();
@@ -3915,6 +3916,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     );
     state.set_zap_path(zap_path);
     state.set_routes_path(root_cache_path.join("Session").join("routes.json"));
+    state.set_icons_path(root_cache_path.join("Session").join("icons.json"));
     agent_log::init(root_cache_path.join("Session").join("agent-log.jsonl"));
     state.set_schedules_path(root_cache_path.join("Session").join("schedules.json"));
     state.set_task_history_path(root_cache_path.join("Session").join("agent-tasks.json"));
@@ -4119,4 +4121,37 @@ fn devtools_windows() -> usize {
     let mut count = 0usize;
     unsafe { EnumWindows(Some(each), std::ptr::from_mut(&mut count) as LPARAM) };
     count
+}
+
+/// Where the theme's window colour is kept between runs.
+static START_BACKGROUND: std::sync::Mutex<Option<(std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(None);
+
+/// Open windows in last run's theme colour (no dark-then-light flash).
+fn load_start_background(path: std::path::PathBuf) {
+    let saved = std::fs::read_to_string(&path).unwrap_or_default();
+    let saved = saved.trim().to_owned();
+    if let Some(rgb) = saved
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+    {
+        dsurf_engine_tauri::set_start_background(0xFF00_0000 | rgb);
+    }
+    if let Ok(mut g) = START_BACKGROUND.lock() {
+        *g = Some((path, saved));
+    }
+}
+
+/// The UI set the window colour: keep it for the next start.
+pub(crate) fn remember_start_background(color: &str) {
+    let Ok(mut g) = START_BACKGROUND.lock() else {
+        return;
+    };
+    if let Some((path, last)) = g.as_mut()
+        && last != color
+    {
+        *last = color.to_owned();
+        bgwrite::write(path.clone(), color.as_bytes().to_vec(), false);
+    }
 }

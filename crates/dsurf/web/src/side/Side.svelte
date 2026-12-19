@@ -281,7 +281,7 @@
     if (sd.sitePanel !== null && !t.closest("#shields-panel") && !t.closest("#shields") && !t.closest("#lock") && !t.closest("#menu")) sd.sitePanel = null;
   }
   function keydown(e: KeyboardEvent) {
-    if (e.key === "Escape") { hideMenu(); sd.iconFor = null; sd.sitePanel = null; sd.tp = null; }
+    if (e.key === "Escape") { hideMenu("esc"); sd.iconFor = null; sd.sitePanel = null; sd.tp = null; }
   }
   let leaveTimer = 0;
   onMount(() => {
@@ -452,7 +452,7 @@
       if (e.key === "Enter") {
         e.preventDefault();
         const first = lists?.querySelector(".tab[data-id]:not(.filtered)") as HTMLElement | null;
-        if (first) { api("activate", { tab: Number(first.dataset.id) }); closeFilter(); }
+        if (first) { sd.choose(Number(first.dataset.id)); closeFilter(); }
       }
     }} /><button id="tab-filter-x" class="mini" aria-label="Clear" onclick={closeFilter}><Icon name="x" cls="sm" /></button></div>
   <Lists bind:lists />
@@ -489,7 +489,7 @@
       onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(profileItems(ws), r.left, r.top - 4); }}>{#if wsProf}<Glyph v={wsProf.icon} />{:else}<Icon name="user-circle" />{/if}</button>
     <div id="essentials">
       {#each S.essentials as t (t.id)}
-        <button class="ess" class:active={t.id === S.active} class:asleep={t.lifecycle === "discarded"} class:loading={!!t.loading} title={label(t)} onclick={() => api("activate", { tab: t.id })} oncontextmenu={(e) => { e.preventDefault(); tabMenu(t, "essential", e.clientX, e.clientY); }}><Fav tab={t} /></button>
+        <button class="ess" class:active={t.id === S.active} class:asleep={t.lifecycle === "discarded"} class:loading={!!t.loading} title={label(t)} onclick={() => sd.choose(t.id)} oncontextmenu={(e) => { e.preventDefault(); tabMenu(t, "essential", e.clientX, e.clientY); }}><Fav tab={t} /></button>
       {/each}
     </div>
     <div id="workspaces">

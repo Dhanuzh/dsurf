@@ -47,13 +47,26 @@
     do { i = (i + d + list.length) % list.length; } while (!pickable(list[i]));
     menu.sel = i;
   }
+  // A letter: the next item whose label starts with it (& marks dropped).
+  function jump(k: string) {
+    const list = items;
+    for (let d = 1; d <= list.length; d++) {
+      const n = (menu.sel + d + list.length) % list.length;
+      if (pickable(list[n]) && (list[n].label || "").replace(/&/g, "").trim().toLowerCase().startsWith(k)) { menu.sel = n; return; }
+    }
+  }
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "ArrowRight" && menu.sel >= 0 && items[menu.sel].kind === "submenu") choose(items[menu.sel]);
     else if (e.key === "ArrowLeft" && menu.stack.length) back();
-    else if (e.key === "Enter" && menu.sel >= 0) { e.preventDefault(); choose(items[menu.sel]); }
-    else if (e.key === "Escape") { e.preventDefault(); finish(); }
+    else if ((e.key === "Enter" || e.key === " ") && menu.sel >= 0) { e.preventDefault(); choose(items[menu.sel]); }
+    // Esc in a submenu goes back one level, as in a native menu.
+    else if (e.key === "Escape") { e.preventDefault(); if (menu.stack.length) back(); else finish(); }
+    else if (e.key === "Tab") { e.preventDefault(); move(e.shiftKey ? -1 : 1); }
+    else if (e.key === "Home" || e.key === "PageUp") { e.preventDefault(); menu.sel = -1; move(1); }
+    else if (e.key === "End" || e.key === "PageDown") { e.preventDefault(); menu.sel = 0; move(-1); }
+    else if (e.key.length === 1 && /\S/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) jump(e.key.toLowerCase());
   }
 </script>
 

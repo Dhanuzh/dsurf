@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.17 (2026-12-19)
+
+### Smoother
+- **Tab switching in step**: when you click a tab, the sidebar marks it current at once and the page follows. With Ctrl+Tab and other keyboard switches, the page waits until the sidebar has drawn the new tab (about 20–40 ms, never more than 100 ms), so the page and the highlight change together.
+- **Site icons without pop-in**: dsurf keeps the icon picture WebView2 already has and saves one per site. The sidebar draws it straight away, also right after a restart, instead of downloading `favicon.ico` again. Icons from private windows and the agent's window are not saved.
+- **No colour flash at start**: windows open in your theme's colour from the last run instead of dark first.
+- Hover colours change in 70 ms (was 110 ms); the highlight slides between tabs on a springier curve (when animations are on).
+
+### Polish
+- Corners and text sizes use one named scale everywhere (about 200 corners and 130 text sizes changed), so screens match.
+- Menus behave like native ones: Home/End, PageUp/PageDown, Tab and the first letter of an item move the selection; greyed items are skipped; Esc in a submenu goes back one level; Space chooses in the page menu. Closing a sidebar menu with Esc gives the keyboard back to where it was, or to the page.
+
 ## 0.0.16 (2026-12-17)
 
 0.0.15 was tagged but never published: a test crash on GitHub's Windows machines held it back. Everything it had is here, except memory per tab.

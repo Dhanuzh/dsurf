@@ -218,6 +218,12 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    /// The page's icon as the engine drew it (PNG), after `FaviconChanged`.
+    FaviconImage {
+        tab: TabId,
+        url: String,
+        png: Vec<u8>,
+    },
     /// The page asked for a new tab or window (`target=_blank`,
     /// `window.open`, middle click). The engine never opens popups itself;
     /// the shell decides.

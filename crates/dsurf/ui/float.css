@@ -5,7 +5,7 @@ html, body { margin: 0; background: var(--bg-solid); overflow: hidden;
 /* In its own window (Windows 11): the window is the bar; its corners and
    shadow come from Windows, and with glass the page blurs through it. */
 html[data-pop], html[data-pop] body { background: transparent; }
-html[data-pop] #bar { border-radius: 8px; box-shadow: none; animation: none; }
+html[data-pop] #bar { border-radius: var(--radius-sm); box-shadow: none; animation: none; }
 /* Its window appears at once (Windows shows it), so its contents ease in
    on every open and fade out just before it hides. */
 html[data-pop] #bar.in > * { animation: pop-in-content var(--d2) var(--ease) both; }
@@ -14,7 +14,7 @@ html[data-pop] #bar.out > * { animation: pop-out-content 80ms var(--ease-in) bot
 @keyframes pop-in-content { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @keyframes pop-out-content { to { opacity: 0; transform: translateY(-2px); } }
 html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(--glass-pop, 60%), transparent); }
-#bar { margin: 0; background: var(--pop); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
+#bar { margin: 0; background: var(--pop); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column;
   box-shadow: inset 0 0 0 .5px var(--border-strong); animation: bar-in var(--d2) var(--ease) both; }
 @keyframes bar-in { from { opacity: 0; transform: scale(.985) translateY(-6px); } to { opacity: 1; transform: none; } }
 #field { display: flex; align-items: center; gap: 12px; padding: 0 18px; height: 54px; border-bottom: 1px solid var(--border); }
@@ -24,35 +24,35 @@ html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(
 #q::placeholder { color: var(--muted); }
 /* Site search (Tab after "yt", "github.com"…): the site's own colour. */
 #bar[style*="--site"] #mode-icon { color: var(--site); }
-#site-chip { flex: none; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap;
+#site-chip { flex: none; padding: 3px 10px; border-radius: 999px; font-size: var(--t-body); font-weight: 600; white-space: nowrap;
   color: color-mix(in srgb, var(--site, var(--accent)) 70%, var(--text)); background: color-mix(in srgb, var(--site, var(--accent)) 20%, transparent);
   box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--site, var(--accent)) 45%, transparent); animation: chip-in var(--d2) var(--ease) both; }
 @keyframes chip-in { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: none; } }
-#site-hint { flex: none; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; animation: chip-in var(--d1) var(--ease) both; }
-#site-hint kbd { font: 600 10.5px var(--font); padding: 1px 6px; border-radius: 5px; background: var(--hover); box-shadow: inset 0 0 0 .5px var(--border); color: var(--text-2); }
+#site-hint { flex: none; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: var(--t-label); white-space: nowrap; animation: chip-in var(--d1) var(--ease) both; }
+#site-hint kbd { font: 600 10.5px var(--font); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--hover); box-shadow: inset 0 0 0 .5px var(--border); color: var(--text-2); }
 #bar[style*="--site"] .item.sel { background: color-mix(in srgb, var(--site) 15%, transparent); box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--site) 30%, transparent); }
 #bar[style*="--site"] .item.sel .icon, #bar[style*="--site"] .item.sel .go { color: var(--site); }
 #hint { gap: 12px; white-space: nowrap; overflow: hidden; }
 #list { overflow-y: auto; padding: 6px; max-height: 380px; }
 #list:empty { display: none; }
-.item { display: flex; align-items: center; gap: 11px; padding: 0 10px; height: 38px; border-radius: 9px; cursor: default; position: relative;
-  transition: background var(--d1) var(--ease); }
+.item { display: flex; align-items: center; gap: 11px; padding: 0 10px; height: 38px; border-radius: var(--radius-sm); cursor: default; position: relative;
+  transition: background var(--d0) var(--ease); }
 .item:hover { background: var(--hover); }
-.item .icon { width: 22px; height: 22px; flex: none; display: grid; place-items: center; color: var(--icon); border-radius: 6px; font-size: 11px; font-weight: 700; }
+.item .icon { width: 22px; height: 22px; flex: none; display: grid; place-items: center; color: var(--icon); border-radius: var(--radius-sm); font-size: var(--t-caption); font-weight: 700; }
 .item .icon.letter { background: var(--active); }
 .item .icon img { width: 16px; height: 16px; }
 .item .text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item .sub { color: var(--muted); font-size: 12px; margin-left: 8px; }
+.item .sub { color: var(--muted); font-size: var(--t-label); margin-left: 8px; }
 /* Zen-style rows while typing: "Title — site", typed letters bold, an
    action label on the right; no group headings. */
 .item .sep { color: var(--muted); }
 .item .host { color: var(--text-2); }
 .item b.hit { font-weight: 700; color: var(--text); }
-.item .action { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.item .action { color: var(--muted); font-size: var(--t-caption); white-space: nowrap; }
 .item.sel .action { color: var(--text-2); }
 #list.plain { padding: 8px; }
-#list.plain .item { height: 42px; font-size: 14.5px; }
-.item .kbd { color: var(--muted); font-size: 10.5px; padding: 1px 6px; border-radius: 5px; background: var(--hover); box-shadow: inset 0 0 0 .5px var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#list.plain .item { height: 42px; font-size: var(--t-reading); }
+.item .kbd { color: var(--muted); font-size: 10.5px; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--hover); box-shadow: inset 0 0 0 .5px var(--border); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .item.sel .kbd { color: var(--text-2); }
 /* Commands and actions get a quiet tile behind their icon, so they read
    differently from pages (which show favicons). */
@@ -66,27 +66,27 @@ html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(
 .item.sel .go { opacity: 1; transform: none; }
 .group { color: var(--muted); font-size: 10.5px; font-weight: 650; padding: 10px 10px 4px; text-transform: uppercase; letter-spacing: .06em; }
 .group:first-child { padding-top: 4px; }
-#hint { display: flex; gap: 14px; color: var(--muted); font-size: 11px; padding: 8px 16px; border-top: 1px solid var(--border); }
+#hint { display: flex; gap: 14px; color: var(--muted); font-size: var(--t-caption); padding: 8px 16px; border-top: 1px solid var(--border); }
 #hint kbd { font-size: 10px; padding: 0 5px; margin-right: 2px; }
 
 /* share sheet */
 #share { display: grid; grid-template-columns: auto 1fr; gap: 18px; padding: 18px; animation: rise-in var(--d3) var(--ease) both; }
-#share .qr { width: 172px; height: 172px; border-radius: 14px; overflow: hidden; background: #fff; padding: 6px; box-shadow: var(--shadow-sm), inset 0 0 0 .5px var(--border); }
+#share .qr { width: 172px; height: 172px; border-radius: var(--radius-md); overflow: hidden; background: #fff; padding: 6px; box-shadow: var(--shadow-sm), inset 0 0 0 .5px var(--border); }
 #share .qr svg { width: 100%; height: 100%; display: block; }
 #share .info { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 #share .head { display: flex; align-items: center; gap: 8px; }
-#share .head .t { font-weight: 650; font-size: 15px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#share .url { display: flex; align-items: center; gap: 8px; background: var(--hover); border-radius: 10px; padding: 0 4px 0 10px; height: 36px; }
-#share .url span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-size: 12.5px; user-select: text; }
+#share .head .t { font-weight: 650; font-size: var(--t-reading); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#share .url { display: flex; align-items: center; gap: 8px; background: var(--hover); border-radius: var(--radius-ctl); padding: 0 4px 0 10px; height: 36px; }
+#share .url span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font-size: var(--t-body); user-select: text; }
 #share .targets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-#share .target { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 9px 4px 7px; border-radius: 11px; border: 0;
+#share .target { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 9px 4px 7px; border-radius: var(--radius-ctl); border: 0;
   background: var(--panel); color: var(--text); font: 500 11px var(--font); box-shadow: inset 0 0 0 .5px var(--border);
-  transition: background var(--d1) var(--ease), transform var(--d1) var(--ease); }
+  transition: background var(--d0) var(--ease), transform var(--d1) var(--ease); }
 #share .target:hover { background: var(--active); }
 #share .target:active { transform: scale(.95); }
 #share .target .ic { width: 20px; height: 20px; color: var(--accent); }
-#share .note { color: var(--muted); font-size: 11.5px; }
-.close-x { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--icon); display: grid; place-items: center; }
+#share .note { color: var(--muted); font-size: var(--t-label); }
+.close-x { width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--icon); display: grid; place-items: center; }
 .close-x:hover { background: var(--hover); color: var(--text); }
 .item .text b.hit { font-weight: 650; color: var(--text); }
 .item .text { color: var(--text-2); }
@@ -96,14 +96,14 @@ html[data-pop][data-glass] #bar { background: color-mix(in srgb, var(--pop) var(
    at any width; long titles end in "…"). */
 #switcher { display: flex; flex-direction: column; gap: 2px; padding: 8px; max-height: 420px; overflow-y: auto; scrollbar-width: none; }
 #switcher[hidden] { display: none; }
-.sw-head { padding: 4px 10px 8px; color: var(--muted); font-size: 11.5px; letter-spacing: .02em; }
-.sw-card { flex: none; display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 12px; height: 44px; padding: 0 12px; border: 0; border-radius: 10px;
+.sw-head { padding: 4px 10px 8px; color: var(--muted); font-size: var(--t-label); letter-spacing: .02em; }
+.sw-card { flex: none; display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 12px; height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-ctl);
   background: none; color: var(--text); font: inherit; text-align: left; cursor: default; transition: background .08s; }
 .sw-card:hover { background: var(--hover); }
 .sw-card.sel { background: var(--active); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-.sw-fav { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--hover); }
+.sw-fav { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--hover); }
 .sw-card.sel .sw-fav { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .sw-fav img { width: 16px; height: 16px; }
-.sw-title { font-weight: 550; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.sw-host { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.sw-title { font-weight: 550; font-size: var(--t-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sw-host { color: var(--muted); font-size: var(--t-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
 .sw-card.sel .sw-host { color: var(--text-2); }

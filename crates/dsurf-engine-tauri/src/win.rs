@@ -15,7 +15,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
     GetNonDefaultPermissionSettingsCompletedHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SaveFileSecurityCheckStartingEventHandler, SetPermissionStateCompletedHandler,
@@ -525,7 +525,13 @@ pub(crate) fn attach_tab(
                 if let Some(core) = sender.and_then(|c| c.cast::<ICoreWebView2_15>().ok()) {
                     let url = string(|p| unsafe { core.FaviconUri(p) });
                     if !url.is_empty() && s.is_current(tab, generation) {
-                        s.emit(EngineEvent::FaviconChanged { tab, url });
+                        s.emit(EngineEvent::FaviconChanged {
+                            tab,
+                            url: url.clone(),
+                        });
+                        // The picture itself, as the engine already has it:
+                        // the sidebar paints it at once, no second download.
+                        favicon_image(&core, s.clone(), tab, generation, url);
                     }
                 }
                 Ok(())
@@ -1799,6 +1805,54 @@ pub(crate) fn motion_changed(app: &tauri::AppHandle) {
                     apply_motion(&core);
                 }
             });
+        }
+    }
+}
+
+/// Read the page's icon (PNG) and report it as `FaviconImage`.
+fn favicon_image(
+    core: &ICoreWebView2_15,
+    s: Arc<Shared>,
+    tab: TabId,
+    generation: u64,
+    url: String,
+) {
+    let h = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+        if hr.is_ok()
+            && let Some(stream) = stream
+            && s.is_current(tab, generation)
+            && let Some(png) = read_stream(&stream, 64 * 1024)
+            && !png.is_empty()
+        {
+            s.emit(EngineEvent::FaviconImage { tab, url, png });
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &h);
+    }
+}
+
+/// A stream's bytes from the start, or None past `max`.
+fn read_stream(stream: &windows::Win32::System::Com::IStream, max: usize) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::STREAM_SEEK_SET;
+    unsafe {
+        let _ = stream.Seek(0, STREAM_SEEK_SET, None);
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let mut n = 0u32;
+        let hr = unsafe { stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n)) };
+        if hr.is_err() {
+            return None;
+        }
+        if n == 0 {
+            return Some(out);
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() > max {
+            return None;
         }
     }
 }

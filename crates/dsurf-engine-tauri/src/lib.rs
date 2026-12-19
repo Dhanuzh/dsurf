@@ -91,6 +91,19 @@ impl std::fmt::Debug for EngineConfig {
 const CARD_INSET: f64 = 6.0;
 /// Window colour behind the cards (until the UI sets its theme's).
 const UI_BACKGROUND: u32 = 0xFF_16_16_1C;
+/// The colour new windows start with: the theme's from the last run, so a
+/// light theme does not open dark and then flash light.
+static START_BACKGROUND: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(UI_BACKGROUND);
+
+/// Set the colour windows start with (before the UI sets its theme's).
+pub fn set_start_background(argb: u32) {
+    START_BACKGROUND.store(argb | 0xFF_00_00_00, Ordering::Relaxed);
+}
+
+fn start_background() -> u32 {
+    START_BACKGROUND.load(Ordering::Relaxed)
+}
 /// Popup target name the Glance hook uses; such popups become previews.
 #[cfg_attr(not(windows), allow(dead_code))]
 const GLANCE_TARGET: &str = "_dsurf_glance";
@@ -1351,7 +1364,7 @@ impl WebEngine {
             .map_err(|e| EngineError::Backend(format!("window: {e}")))?;
         apply_window_fill(
             &native,
-            UI_BACKGROUND,
+            start_background(),
             self.shared.glass.load(Ordering::Relaxed),
         );
         #[cfg(windows)]
@@ -3308,7 +3321,7 @@ fn ui_builder(
         .data_directory(shared.config.root_cache_path.join("UI"))
         .transparent(transparent);
     if !transparent {
-        b = b.background_color(argb_color(UI_BACKGROUND));
+        b = b.background_color(argb_color(start_background()));
     }
     let _ = window;
     #[cfg(windows)]
@@ -3550,7 +3563,7 @@ impl Engine for WebEngine {
                 split_flex: Vec::new(),
                 split_key: Vec::new(),
                 splitters: 0,
-                background: UI_BACKGROUND,
+                background: start_background(),
                 hidden,
             },
         );

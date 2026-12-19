@@ -598,6 +598,11 @@ impl Browser {
             "window_bg" => {
                 if let Some(argb) = parse_hex(&s("color")) {
                     engine.set_window_background(window, argb);
+                    // The next start opens in this colour (not private
+                    // windows: they are always dark).
+                    if !self.private_windows.contains(&window) && Some(window) != self.mcp_window {
+                        crate::remember_start_background(&s("color"));
+                    }
                 }
                 false
             }
