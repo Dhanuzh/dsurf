@@ -3246,6 +3246,12 @@ END:VCALENDAR\r\n",
             && model().all_tabs().len() == tabs_before + 1
             && with_engine(|e| browser::page_tab(e, window, "start.html")).is_none()
     });
+    // …and really loads there (a page view made ahead of time once kept a
+    // site with Shields scriptlets blank).
+    let went = model().active().expect("active tab");
+    pump_until("the page loads in the New tab's place", 10, || {
+        eval_str(went, "location.href") == "https://b.test/from-start"
+    });
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
     pump_until("start page pref off", 10, || prefs::with(|p| !p.start_page));
     cmd(serde_json::json!({"cmd": "new_tab"}));

@@ -16,8 +16,8 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
     CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
     DownloadStartingEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    GetNonDefaultPermissionSettingsCompletedHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    GetNonDefaultPermissionSettingsCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SaveFileSecurityCheckStartingEventHandler, SetPermissionStateCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
@@ -342,22 +342,22 @@ pub(crate) fn attach_tab(
             let (Some(core), Some(args)) = (sender, args) else {
                 return Ok(());
             };
+            let url = string(|p| unsafe { args.Uri(p) });
+            super::trace(&format!(
+                "[nav] start tab {} gen {generation} current {} {url}",
+                tab.0,
+                s.is_current(tab, generation)
+            ));
             if !s.is_current(tab, generation) {
                 return Ok(());
             }
-            let url = string(|p| unsafe { args.Uri(p) });
             if let Some(filter) = &s.config.request_filter
                 && let Some(clean) = filter.rewrite_navigation(&url)
                 && clean != url
                 && validate_url(&clean).is_ok()
             {
                 unsafe { args.SetCancel(true)? };
-                let core2 = core.clone();
-                // Navigate after this callback returns.
-                let clean2 = clean.clone();
-                post_ui_local(move || unsafe {
-                    let _ = core2.Navigate(&HSTRING::from(clean2.as_str()));
-                });
+                renavigate(&core, &args, tab, generation, clean);
                 return Ok(());
             }
             if super::ui_host::is_ui_url(&url) {
@@ -375,19 +375,42 @@ pub(crate) fn attach_tab(
                     unsafe { a.NavigationKind(&mut kind) }.ok().map(|()| kind)
                 })
                 .is_some_and(|k| k == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT);
+            super::trace(&format!(
+                "[nav] script changed {changed} new doc {new_document}"
+            ));
             if changed && new_document {
                 unsafe { args.SetCancel(true)? };
-                let core2 = core.clone();
-                // Right away, the new load would be dropped with the
-                // cancelled one.
-                post_ui_local_delayed(30, move || unsafe {
-                    let _ = core2.Navigate(&HSTRING::from(url.as_str()));
-                });
+                renavigate(&core, &args, tab, generation, url);
             }
             Ok(())
         }));
         unsafe {
             let _ = core.add_NavigationStarting(&h, &mut token);
+        }
+        // A load cancelled above starts again once WebView2 is done with
+        // the cancelled one (see `renavigate`).
+        let h = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(core), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let mut id = 0u64;
+            let mut ok = BOOL::default();
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            let _ = unsafe { args.IsSuccess(&mut ok) };
+            let _ = unsafe { args.WebErrorStatus(&mut status) };
+            super::trace(&format!(
+                "[nav] completed tab {} gen {generation} ok {} status {}",
+                tab.0,
+                ok.as_bool(),
+                status.0
+            ));
+            if unsafe { args.NavigationId(&mut id) }.is_ok() {
+                renavigate_now(&core, (tab.0, generation), Some(id));
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_NavigationCompleted(&h, &mut token);
         }
 
         // The first page's early script, before it starts loading.
@@ -762,6 +785,62 @@ fn first_party(shared: &Arc<Shared>, tab: TabId, url: &str, kind: ResourceKind) 
         .unwrap_or_else(|| url.to_owned())
 }
 
+thread_local! {
+    /// Loads cancelled in NavigationStarting, to start again: (tab,
+    /// generation) → (cancelled navigation's id, URL).
+    static RENAV: RefCell<std::collections::HashMap<(u64, u64), (u64, String)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Load `url` again in place of the navigation `args` just cancelled.
+/// Navigating at once (or a fixed moment later) can be dropped together
+/// with the cancelled load, which left a fresh tab blank (YouTube in a new
+/// tab: its early script made dsurf cancel and reload). So the new load
+/// starts when the cancelled one completes, or after 500 ms at the latest.
+fn renavigate(
+    core: &ICoreWebView2,
+    args: &ICoreWebView2NavigationStartingEventArgs,
+    tab: TabId,
+    generation: u64,
+    url: String,
+) {
+    let mut id = 0u64;
+    let _ = unsafe { args.NavigationId(&mut id) };
+    let key = (tab.0, generation);
+    RENAV.with(|r| r.borrow_mut().insert(key, (id, url)));
+    let core = core.clone();
+    post_ui_local_delayed(500, move || renavigate_now(&core, key, None));
+}
+
+/// Start the load kept by `renavigate` (if `completed` is its cancelled
+/// navigation, or on the fallback timer).
+fn renavigate_now(core: &ICoreWebView2, key: (u64, u64), completed: Option<u64>) {
+    let url = RENAV.with(|r| {
+        let mut r = r.borrow_mut();
+        match (r.get(&key), completed) {
+            (Some((id, _)), Some(c)) if *id != c => None,
+            (Some(_), _) => r.remove(&key).map(|(_, u)| u),
+            (None, _) => None,
+        }
+    });
+    if let Some(url) = url {
+        super::trace(&format!("[nav] again {url}"));
+        let core = core.clone();
+        // Not from inside WebView2's own callback.
+        post_ui_local(move || unsafe {
+            let _ = core.Navigate(&HSTRING::from(url.as_str()));
+        });
+    }
+}
+
+/// The script's lines in a fixed order, to tell whether two scripts are
+/// the same apart from order.
+fn script_key(source: &str) -> String {
+    let mut lines: Vec<&str> = source.lines().collect();
+    lines.sort_unstable();
+    lines.join("\n")
+}
+
 /// Replace the tab's early document script.
 ///
 /// The script stays registered across navigations: removing and adding it
@@ -774,10 +853,15 @@ fn set_doc_script(core: &ICoreWebView2, shared: &Arc<Shared>, tab: TabId, source
         let Some(t) = st.tabs.get_mut(&tab) else {
             return false;
         };
-        if t.doc_source == source {
+        // Shields builds the script from a set, so the same scriptlets can
+        // come in another order each time: compare them in a fixed order,
+        // or every load of such a site (YouTube) is cancelled to be
+        // reloaded, again and again.
+        let key = script_key(source);
+        if t.doc_source == key {
             return false;
         }
-        t.doc_source = source.to_owned();
+        t.doc_source = key;
         t.doc_script.take()
     };
     if let Some(id) = old {

@@ -2352,7 +2352,9 @@ impl WebEngine {
     /// Load `page` into the window's (hidden) dock once the user is idle,
     /// so the first time the panel opens it only has to show.
     pub fn dock_prepare_soon(&self, window: WindowId, page: &str) {
-        when_idle(self.shared.clone(), 4000, 0, {
+        // Soon after start (the command bar's window is made at 1.5 s),
+        // still only while the user is not busy in dsurf.
+        when_idle(self.shared.clone(), 2000, 0, {
             let page = page.to_owned();
             move |engine| engine.dock_prepare(window, &page)
         });
@@ -2587,6 +2589,18 @@ impl WebEngine {
         let url = &t.history.get(t.index)?.url;
         let rest = url.strip_prefix(ui_origin())?.trim_start_matches('/');
         Some(rest.split(['?', '#']).next().unwrap_or("").to_owned())
+    }
+
+    /// Give the dock the keyboard right after the current work, so the
+    /// panel is drawn first (moving focus between views takes ~45 ms).
+    pub fn dock_focus_soon(&self, window: WindowId) {
+        let shared = self.shared.clone();
+        post_ui_delayed(0, move || {
+            let engine = WebEngine { shared };
+            if engine.dock_visible(window) {
+                timed("eng:dock_focus", || engine.dock_focus(window));
+            }
+        });
     }
 
     pub fn dock_focus(&self, window: WindowId) {

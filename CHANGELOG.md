@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.19 (2026-12-20)
+
+### Fixed
+- **YouTube showed a blank page in a new tab.** Shields' script for YouTube came back in a different order each time, so dsurf thought it had changed and restarted the page again and again. dsurf now compares the script by content, restarts a page at most once, and waits for the cancelled load to finish first.
+
+### Faster
+- **Agent panel opens in about 25 ms** (was about 70 ms, or half a second right after start), and **Tasks & Notes in about 18 ms**: if you have used them before, dsurf gets them ready about 2 seconds after start instead of 4.
+- The keyboard moves to the panel right after it is drawn, instead of holding up the drawing (about 45 ms saved).
+
 ## 0.0.18 (2026-12-20)
 
 ### New

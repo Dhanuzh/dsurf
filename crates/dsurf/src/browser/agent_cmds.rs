@@ -526,7 +526,7 @@ impl Browser {
                         engine.dock_show(window, "agent.html", agent_width())
                     });
                     crate::perf::time("agent:push_state", || self.push_state(engine, window));
-                    crate::perf::time("agent:focus", || engine.dock_focus(window));
+                    engine.dock_focus_soon(window);
                     engine.dock_execute(
                         window,
                         "window.dsurf && (dsurf.shown && dsurf.shown(), dsurf.focus())",

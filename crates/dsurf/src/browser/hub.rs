@@ -533,7 +533,7 @@ impl Browser {
                     self.push_hub(engine, window);
                 } else {
                     engine.dock_show(window, "hub.html", HUB_WIDTH);
-                    engine.dock_focus(window);
+                    engine.dock_focus_soon(window);
                     if !prefs::with(|p| p.hub_used) {
                         prefs::update(|p| p.hub_used = true);
                     }
