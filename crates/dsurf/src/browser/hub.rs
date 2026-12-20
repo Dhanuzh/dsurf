@@ -534,6 +534,12 @@ impl Browser {
                 } else {
                     engine.dock_show(window, "hub.html", HUB_WIDTH);
                     engine.dock_focus(window);
+                    if !prefs::with(|p| p.hub_used) {
+                        prefs::update(|p| p.hub_used = true);
+                    }
+                    // The hub keeps its view while hidden: bring it up to
+                    // date (the first time, it asks itself once loaded).
+                    self.push_hub(engine, window);
                 }
                 self.dirty.insert(window);
                 false

@@ -29,6 +29,7 @@ export default defineConfig({
         notes: "src/notes/main.ts",
         agent: "src/agent/main.ts",
         tasks: "src/tasks/main.ts",
+        whatsnew: "src/whatsnew/main.ts",
         float: "src/float/main.ts",
         app: "src/side/main.ts",
       },

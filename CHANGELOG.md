@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.18 (2026-12-20)
+
+### New
+- **What's new page**: after dsurf updates itself, the release notes open in a tab, so you can see what changed without going to GitHub. Open it any time from the command bar ("What's new"). Earlier versions are folded underneath.
+
+### Back
+- **Memory per tab**: hover a tab to see how much memory it uses (from 0.0.15, held back since). The crash on GitHub's Windows test machines is found and fixed: dsurf let go of WebView2's list of a process's frames while still reading it, which some WebView2 versions don't allow.
+
+### Faster
+- **Switching between the agent panel and Tasks & Notes is instant**: each keeps its own panel, loaded once, instead of reloading the page every time you switch (about 200 ms before).
+
+### Fixed
+- A shortcut pressed while the window frame has the keyboard (for example F5 just after a pop-up closes) could be read with a modifier held, right after the PC was unlocked, and do nothing. dsurf now reads the keys the way the frame received them.
+
+### Under the hood
+- Window, page and developer commands moved out of `browser.rs` into their own files (about 1,050 lines).
+- The README is shorter and tidier.
+
 ## 0.0.17 (2026-12-19)
 
 ### Smoother

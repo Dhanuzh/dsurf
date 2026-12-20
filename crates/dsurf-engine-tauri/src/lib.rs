@@ -341,6 +341,22 @@ fn bound_to(bind: &ViewBind) -> Option<(TabId, u64)> {
     *bind.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Dock pages kept in a view of their own (`{label}-dock-hub`), loaded
+/// once and then only shown and hidden; every other page shares
+/// `{label}-dock`.
+fn dock_label(label: &str, page: &str) -> String {
+    if page == "hub.html" {
+        format!("{label}-dock-hub")
+    } else {
+        format!("{label}-dock")
+    }
+}
+
+/// Both dock views' labels.
+fn dock_labels(label: &str) -> [String; 2] {
+    [format!("{label}-dock"), format!("{label}-dock-hub")]
+}
+
 /// How long after a tab gets its view the next spare is made.
 const SPARE_DELAY_MS: u64 = 1500;
 /// No input for this long (ms) counts as idle for making a spare.
@@ -371,6 +387,9 @@ struct WinRec {
     /// Right dock: page and width (≤ 0: fills the content area).
     dock: Option<(String, i32)>,
     dock_visible: bool,
+    /// Page loaded in the main dock view (the hub has its own view, so
+    /// switching between it and the agent panel does not reload either).
+    dock_main_page: Option<String>,
     topbar: Option<(String, i32)>,
     topbar_visible: bool,
     /// Split grid (2×2) tabs, when shown.
@@ -766,12 +785,9 @@ impl WebEngine {
             menu_loaded: Mutex::new(HashSet::new()),
             tab_mem: Mutex::new(HashMap::new()),
         });
-        // Off by default: reading WebView2's process list crashed dsurf on
-        // GitHub's Windows Server 2025 runner (access violation), though
-        // not on Windows 11. Opt in with DSURF_TAB_MEMORY=1 while that is
-        // found.
+        // Memory per tab, read every 8 s (DSURF_TAB_MEMORY=0 turns it off).
         #[cfg(windows)]
-        if !cfg!(test) && std::env::var_os("DSURF_TAB_MEMORY").is_some() {
+        if !cfg!(test) && std::env::var_os("DSURF_TAB_MEMORY").is_none_or(|v| v != "0") {
             memory_loop(Arc::downgrade(&shared), 8000);
         }
         let weak = Arc::downgrade(&shared);
@@ -1118,10 +1134,11 @@ impl WebEngine {
                 }
             }
         }
-        // Dock.
-        if let Some(v) = self.view(&format!("{label}-dock")) {
+        // Dock: the view for the shown page; the other one hides.
+        for l in dock_labels(&label) {
+            let Some(v) = self.view(&l) else { continue };
             match (&dock, dock_vis) {
-                (Some((_, width)), true) => {
+                (Some((page, width)), true) if dock_label(&label, page) == l => {
                     let r = if *width <= 0 {
                         self.card_rect(window)
                     } else {
@@ -2290,13 +2307,15 @@ impl WebEngine {
             let Some(w) = st.windows.get(&window) else {
                 return;
             };
-            (w.label.clone(), w.dock.clone())
+            (w.label.clone(), w.dock_main_page.clone())
         };
-        let dock_label = format!("{label}-dock");
+        let dock_label = dock_label(&label, page);
+        let own_view = dock_label != format!("{label}-dock");
         let url = ui_url(window, page);
         match self.view(&dock_label) {
             Some(v) => {
-                if old.as_ref().is_none_or(|(p, _)| p != page)
+                if !own_view
+                    && old.as_deref() != Some(page)
                     && let Ok(u) = Url::parse(&url)
                 {
                     let _ = v.navigate(u);
@@ -2323,6 +2342,9 @@ impl WebEngine {
         if let Some(w) = self.shared.state().windows.get_mut(&window) {
             w.dock = Some((page.to_owned(), width));
             w.dock_visible = true;
+            if !own_view {
+                w.dock_main_page = Some(page.to_owned());
+            }
         }
         self.relayout(window);
     }
@@ -2342,12 +2364,14 @@ impl WebEngine {
             let Some(w) = st.windows.get(&window) else {
                 return;
             };
-            if w.dock.is_some() || w.hidden {
+            let own_view = dock_label(&w.label, page) != format!("{}-dock", w.label);
+            if (w.dock.is_some() && !own_view) || w.hidden {
                 return;
             }
             w.label.clone()
         };
-        let dock_label = format!("{label}-dock");
+        let dock_label = dock_label(&label, page);
+        let own_view = dock_label != format!("{label}-dock");
         if self.view(&dock_label).is_some() {
             return;
         }
@@ -2365,9 +2389,12 @@ impl WebEngine {
             return;
         };
         let _ = view.hide();
-        if let Some(w) = self.shared.state().windows.get_mut(&window) {
+        // A page with its own view only gets made; the shared view is
+        // the dock (hidden) until something else is shown.
+        if !own_view && let Some(w) = self.shared.state().windows.get_mut(&window) {
             w.dock = Some((page.to_owned(), 0));
             w.dock_visible = false;
+            w.dock_main_page = Some(page.to_owned());
         }
     }
 
@@ -2534,8 +2561,9 @@ impl WebEngine {
     pub fn dock_execute(&self, window: WindowId, script: &str) {
         let labels: Vec<String> = {
             let st = self.shared.state();
-            let dock = st.windows.get(&window).map(|w| format!("{}-dock", w.label));
+            let dock = st.windows.get(&window).map(|w| dock_labels(&w.label));
             dock.into_iter()
+                .flatten()
                 .chain(
                     st.tabs
                         .iter()
@@ -2567,7 +2595,10 @@ impl WebEngine {
             .state()
             .windows
             .get(&window)
-            .map(|w| format!("{}-dock", w.label));
+            .map(|w| match &w.dock {
+                Some((page, _)) => dock_label(&w.label, page),
+                None => format!("{}-dock", w.label),
+            });
         if let Some(v) = label.and_then(|l| self.view(&l)) {
             let _ = v.set_focus();
         }
@@ -3556,6 +3587,7 @@ impl Engine for WebEngine {
                 float_height: FLOAT_HEIGHT,
                 dock: None,
                 dock_visible: false,
+                dock_main_page: None,
                 topbar: None,
                 topbar_visible: false,
                 grid: Vec::new(),

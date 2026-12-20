@@ -1,0 +1,65 @@
+name: diag tab memory
+
+# Finds where reading each tab's memory crashes on GitHub's Windows runner
+# (not on Windows 11): runs the selftest with DSURF_TAB_MEMORY=1, keeps a
+# crash dump and prints its stack. Runs only on diag/* branches.
+on:
+  push:
+    branches: ['diag/**']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tab-memory:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: bundle
+        run: cargo xtask bundle -o target/bundle
+      - name: keep crash dumps
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\dsurf.exe'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value "$PWD\dumps" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpCount -Value 5 -PropertyType DWord -Force | Out-Null
+          New-Item -ItemType Directory dumps | Out-Null
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object ProductName, DisplayVersion, CurrentBuild
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object pv
+      - name: selftest with memory per tab
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:DSURF_TAB_MEMORY = "1"
+          $env:DSURF_SELFTEST_LOG = "$PWD\target\bundle\selftest.log"
+          $env:DSURF_LOG_FILE = "$PWD\target\bundle\dsurf.log"
+          $p = Start-Process -FilePath target\bundle\dsurf.exe -ArgumentList '--selftest' -Wait -PassThru
+          if (Test-Path $env:DSURF_SELFTEST_LOG) { Get-Content $env:DSURF_SELFTEST_LOG -Tail 30 }
+          "exit code: 0x{0:X8}" -f $p.ExitCode
+          if (Test-Path $env:DSURF_LOG_FILE) { Get-Content $env:DSURF_LOG_FILE -Tail 40 }
+      - name: crash stack
+        shell: pwsh
+        run: |
+          Start-Sleep 5
+          $d = Get-ChildItem dumps -Filter *.dmp | Select-Object -First 1
+          if (-not $d) { "no crash dump"; exit 0 }
+          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue
+          if (-not $cdb) { "cdb not found"; exit 0 }
+          $sym = "$PWD\target\debug;srv*$PWD\symcache*https://msdl.microsoft.com/download/symbols"
+          & $cdb.FullName -z $d.FullName -y $sym -lines -c ".ecxr; kn 40; .echo ---; !analyze -v; q" | Select-Object -Last 200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dumps
+          path: |
+            dumps
+            target/bundle/*.log
+          if-no-files-found: ignore

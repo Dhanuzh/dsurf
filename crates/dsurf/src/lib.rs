@@ -3206,6 +3206,26 @@ END:VCALENDAR\r\n",
     pump_until("start page closed", 10, || {
         with_engine(|e| e.dock_page(window)).is_none()
     });
+    // What's new shows this version's release notes (so CHANGELOG.md's
+    // newest entry must be this version).
+    cmd(serde_json::json!({"cmd": "whats_new"}));
+    pump_until("what's new opens as a tab", 10, || {
+        with_engine(|e| browser::page_tab(e, window, "whatsnew.html")).is_some()
+    });
+    let wn = with_engine(|e| browser::page_tab(e, window, "whatsnew.html")).expect("tab");
+    pump_until("what's new shows this version's notes", 10, || {
+        eval_str(
+            wn,
+            "String(document.querySelector('#latest')?.dataset.version) + ':' + document.querySelectorAll('.wn-md li').length",
+        )
+        .split_once(':')
+        .is_some_and(|(v, n)| v == env!("CARGO_PKG_VERSION") && n.parse::<u32>().is_ok_and(|n| n > 0))
+    });
+    cmd(serde_json::json!({"cmd": "close_tab", "tab": wn.0}));
+    pump_until("what's new closed", 10, || {
+        with_engine(|e| browser::page_tab(e, window, "whatsnew.html")).is_none()
+    });
+    eprintln!("dsurf selftest: what's new shows the release notes");
     // A new tab is a real tab on the Start page; searching there puts the
     // page in that tab's place.
     let tabs_before = model().all_tabs().len();

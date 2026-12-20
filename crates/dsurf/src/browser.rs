@@ -574,6 +574,13 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "gen/start.js" => (include_bytes!("../ui/gen/start.js"), "text/javascript"),
         "gen/pick.js" => (include_bytes!("../ui/gen/pick.js"), "text/javascript"),
         "gen/menu.js" => (include_bytes!("../ui/gen/menu.js"), "text/javascript"),
+        "gen/whatsnew.js" => (include_bytes!("../ui/gen/whatsnew.js"), "text/javascript"),
+        "whatsnew.html" => (include_bytes!("../ui/whatsnew.html"), "text/html"),
+        // The release notes, shown by What's new.
+        "changelog.md" => (
+            include_bytes!("../../../CHANGELOG.md"),
+            "text/markdown; charset=utf-8",
+        ),
         "panels.css" => (include_bytes!("../ui/panels.css"), "text/css"),
         "library.html" => (include_bytes!("../ui/library.html"), "text/html"),
         "agents.html" => (include_bytes!("../ui/agents.html"), "text/html"),
@@ -2348,8 +2355,8 @@ impl Browser {
         );
     }
 
-    /// First window after an update: say so, with a link to what changed.
-    fn announce_update(&mut self, engine: &WebEngine, window: WindowId) {
+    /// First window after an update: open What's new (the release notes).
+    fn announce_update(&mut self, engine: &mut WebEngine, window: WindowId) {
         if self.update_announced {
             return;
         }
@@ -2361,14 +2368,9 @@ impl Browser {
         }
         crate::prefs::update(|p| p.seen_version = now.to_owned());
         // A fresh install (nothing seen yet) has nothing new to show.
+        // After an update, the release notes open in a tab (once).
         if !seen.is_empty() {
-            self.toast_action(
-                engine,
-                window,
-                &format!("dsurf was updated to {now}"),
-                "What's new",
-                "whats_new",
-            );
+            self.open_page_tab(engine, window, "whatsnew.html");
         }
     }
 
@@ -2974,6 +2976,9 @@ impl Browser {
     pub fn add_window(&mut self, engine: &mut WebEngine, window: WindowId, model: Model) {
         self.windows.insert(window, model);
         self.apply(engine, window);
+        if crate::prefs::with(|p| p.hub_used) {
+            engine.dock_prepare_soon(window, "hub.html");
+        }
         if crate::prefs::with(|p| p.agent_used) {
             engine.dock_prepare_soon(window, "agent.html");
         }
@@ -3049,6 +3054,9 @@ impl Browser {
         self.windows.insert(window, model);
         self.open_tab(engine, window, url, false);
         // For agent users the panel opens at once the first time too.
+        if crate::prefs::with(|p| p.hub_used) {
+            engine.dock_prepare_soon(window, "hub.html");
+        }
         if crate::prefs::with(|p| p.agent_used) {
             engine.dock_prepare_soon(window, "agent.html");
         }
@@ -4125,12 +4133,12 @@ impl Browser {
                 false
             }
             "whats_new" => {
-                let url = format!(
-                    "https://github.com/Dhanuzh/dsurf/releases/tag/v{}",
-                    env!("CARGO_PKG_VERSION")
-                );
-                self.open_tab(engine, window, &url, false);
+                self.open_page_tab(engine, window, "whatsnew.html");
                 true
+            }
+            "whatsnew_ready" => {
+                self.push_state(engine, window);
+                false
             }
             "new_tab" => {
                 // A new tab opens onto the Start page (the sky), covering the

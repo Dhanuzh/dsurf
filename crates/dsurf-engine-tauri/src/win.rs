@@ -1680,7 +1680,14 @@ fn renderer_frames(list: &ICoreWebView2ProcessExtendedInfoCollection, out: &mut 
             {
                 continue;
             }
-            let Ok(it) = info.AssociatedFrameInfos().and_then(|f| f.GetIterator()) else {
+            // Keep the collection alive while its iterator runs: on some
+            // WebView2 runtimes (158 on Windows Server 2025) the iterator
+            // does not hold it, and reading it after the collection was
+            // released crashed dsurf.
+            let Ok(frames) = info.AssociatedFrameInfos() else {
+                continue;
+            };
+            let Ok(it) = frames.GetIterator() else {
                 continue;
             };
             let mut has = BOOL::default();
@@ -1698,6 +1705,8 @@ fn renderer_frames(list: &ICoreWebView2ProcessExtendedInfoCollection, out: &mut 
                     break;
                 }
             }
+            drop(it);
+            drop(frames);
         }
     }
 }

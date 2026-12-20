@@ -75,6 +75,9 @@ pub struct Prefs {
     /// of time in each window so it opens at once (it costs some memory).
     #[serde(default)]
     pub agent_used: bool,
+    /// Tasks & Notes was opened once (its panel is then made ahead of time).
+    #[serde(default)]
+    pub hub_used: bool,
     /// Reader view: text size (px), line width (px) and "serif" | "sans".
     pub reader_size: u32,
     pub reader_width: u32,
@@ -190,6 +193,7 @@ impl Default for Prefs {
             dark_style: "night".into(),
             black_look: true,
             agent_used: false,
+            hub_used: false,
             reader_size: 19,
             reader_width: 680,
             reader_font: "serif".into(),
