@@ -32,12 +32,14 @@ use crate::{ENGINE, log};
 mod agent_cmds;
 mod calendar;
 pub(crate) use calendar::ics_utc;
+mod debug_cmds;
 mod extensions;
 mod extras;
 mod hub;
 mod icons;
 mod import;
 mod notes;
+mod page_cmds;
 mod pagetext;
 mod panels;
 mod passwords;
@@ -47,6 +49,7 @@ mod suggest;
 mod sync;
 mod tab_cmds;
 mod translate;
+mod window_cmds;
 mod work;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -4129,25 +4132,6 @@ impl Browser {
                 self.open_tab(engine, window, &url, false);
                 true
             }
-            "navigate" => {
-                let Some(url) = omnibox::resolve_input(text, &search_template()) else {
-                    return false;
-                };
-                let new_tab = v.get("new_tab").and_then(Value::as_bool).unwrap_or(false);
-                match tab.filter(|_| !new_tab) {
-                    Some(tab) => {
-                        let _ = engine.navigate(tab, &url);
-                        engine.focus_tab(tab);
-                    }
-                    None => {
-                        if let Some(tab) = self.open_tab(engine, window, &url, false) {
-                            engine.focus_tab(tab);
-                        }
-                    }
-                }
-                self.end_peek(engine, window);
-                true
-            }
             "new_tab" => {
                 // A new tab opens onto the Start page (the sky), covering the
                 // page area; typing hands off to the command bar, Escape goes
@@ -4174,191 +4158,6 @@ impl Browser {
             }
             // A link dragged onto the sidebar from a page: a new tab (in a
             // folder if dropped on one), offered as a bookmark.
-            "drop_link" => {
-                let url = vs(v, "url");
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    return false;
-                }
-                let folder = v
-                    .get("folder")
-                    .and_then(Value::as_u64)
-                    .and_then(|f| u32::try_from(f).ok());
-                if let Some(t) = self.open_tab(engine, window, &url, true)
-                    && let Some(f) = folder
-                {
-                    model(self, window).move_to_folder(t, f);
-                }
-                let t = Value::String("Opened the link in a new tab".into());
-                let a = json!({"label": "Bookmark it", "cmd": "bookmark_url",
-                    "args": {"url": url, "title": vs(v, "title")}});
-                engine.ui_execute(window, &format!("window.dsurf && dsurf.toast({t}, {a})"));
-                true
-            }
-            // An image dragged onto the sidebar: saved to Downloads.
-            "drop_image" => {
-                let url = vs(v, "url");
-                let page = self.windows.get(&window).and_then(Model::active);
-                if (url.starts_with("https://") || url.starts_with("http://"))
-                    && let Some(t) = page
-                    && engine.start_download(t, &url).is_ok()
-                {
-                    self.toast(engine, window, "Saving the image to Downloads");
-                }
-                false
-            }
-            "bookmark_url" => {
-                let url = vs(v, "url");
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    let key = self.win_profile(window);
-                    let store = self.stores.get(&key);
-                    if store.bookmarks.find_url(&url).is_none() {
-                        let title = if vs(v, "title").trim().is_empty() {
-                            url.clone()
-                        } else {
-                            vs(v, "title")
-                        };
-                        store.bookmarks.add(&title, &url, now_secs());
-                        store.bookmarks_dirty += 1;
-                        store.save();
-                    }
-                    self.toast(engine, window, "Bookmarked");
-                    self.dirty.insert(window);
-                    self.refresh_library(engine, window);
-                }
-                false
-            }
-            // Ctrl+K › Paste copied files: files copied in File Explorer go
-            // into the page as a paste (or into a focused upload box).
-            "paste_files" => {
-                let Some(t) = self.windows.get(&window).and_then(Model::active) else {
-                    return false;
-                };
-                match clipboard_files() {
-                    Ok(files) if !files.is_empty() => {
-                        let n = files.len();
-                        let js = paste_files_js(&files);
-                        let _ = engine.devtools_call(
-                            t,
-                            "Runtime.evaluate",
-                            json!({"expression": js, "userGesture": true}),
-                        );
-                        engine.focus_tab(t);
-                        self.toast(
-                            engine,
-                            window,
-                            &if n == 1 {
-                                "Pasted 1 file".to_owned()
-                            } else {
-                                format!("Pasted {n} files")
-                            },
-                        );
-                    }
-                    Ok(_) => self.toast(engine, window, "Copy files in File Explorer first"),
-                    Err(e) => self.toast(engine, window, &e),
-                }
-                false
-            }
-            "pip" => {
-                if let Some(t) = self.windows.get(&window).and_then(Model::active)
-                    && let Ok(call) =
-                        engine.devtools_call(t, "Runtime.evaluate", extras::pip_toggle_params())
-                {
-                    self.pip_toggle_calls.insert(call, window);
-                }
-                false
-            }
-            // Casting: WebView2 has no Cast (no Chromecast for tabs), so
-            // Windows casts the whole screen to a wireless display.
-            "cast_screen" => {
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("explorer")
-                        .arg("ms-settings-connectabledevices:devicediscovery")
-                        .spawn();
-                    self.toast(
-                        engine,
-                        window,
-                        "Pick your TV or wireless display to cast the screen (Win+K also opens Cast). Casting single tabs to Chromecast is not possible in dsurf.",
-                    );
-                }
-                #[cfg(not(windows))]
-                self.toast(
-                    engine,
-                    window,
-                    "Casting is not available in dsurf on this system",
-                );
-                false
-            }
-            // Developers: see the page at phone, tablet or laptop size
-            // (Ctrl+Shift+M steps through them; "device": "off" etc. picks).
-            "device_preview" => {
-                let Some(t) = tab.or_else(|| self.windows.get(&window).and_then(Model::active))
-                else {
-                    return false;
-                };
-                let cur = self.device_mode.get(&t).copied().unwrap_or(0);
-                let next = match v.get("device").and_then(Value::as_str) {
-                    Some("phone") => 1,
-                    Some("tablet") => 2,
-                    Some("laptop") => 3,
-                    Some("off") => 0,
-                    _ => (cur + 1) % DEVICES.len(),
-                };
-                let (name, w, h, dpr, mobile) = DEVICES[next];
-                if next == 0 {
-                    self.device_mode.remove(&t);
-                    let _ =
-                        engine.devtools_call(t, "Emulation.clearDeviceMetricsOverride", json!({}));
-                    let _ = engine.devtools_call(
-                        t,
-                        "Emulation.setTouchEmulationEnabled",
-                        json!({"enabled": false}),
-                    );
-                    let _ = engine.devtools_call(
-                        t,
-                        "Emulation.setUserAgentOverride",
-                        json!({"userAgent": ""}),
-                    );
-                } else {
-                    self.device_mode.insert(t, next);
-                    let _ = engine.devtools_call(
-                        t,
-                        "Emulation.setDeviceMetricsOverride",
-                        json!({"width": w, "height": h, "deviceScaleFactor": dpr, "mobile": mobile}),
-                    );
-                    let _ = engine.devtools_call(
-                        t,
-                        "Emulation.setTouchEmulationEnabled",
-                        json!({"enabled": mobile, "maxTouchPoints": 5}),
-                    );
-                    let ua = if mobile {
-                        if w < 600 {
-                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                        } else {
-                            "Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                        }
-                    } else {
-                        ""
-                    };
-                    let _ = engine.devtools_call(
-                        t,
-                        "Emulation.setUserAgentOverride",
-                        json!({"userAgent": ua}),
-                    );
-                }
-                // After the DevTools calls above have landed.
-                let e = engine.clone();
-                dsurf_engine_tauri::post_ui_delayed(200, move || {
-                    let _ = e.reload(t, false);
-                });
-                let msg = if next == 0 {
-                    "Back to the normal page size".to_owned()
-                } else {
-                    format!("Previewing as {name} ({w}×{h}) · Ctrl+Shift+M for the next size")
-                };
-                self.toast(engine, window, &msg);
-                false
-            }
             "open_crash_notes" => {
                 if let (_, Some(dir)) = crate::crash_notes::new_since(0) {
                     open_folder(&dir);
@@ -4389,29 +4188,6 @@ impl Browser {
             }
             // Settings › Privacy › Site permissions (profile of the most
             // recent web tab: Settings itself is a tab).
-            "site_permissions_get" | "site_permission_set" => {
-                let web = self.windows.get(&window).and_then(|m| {
-                    m.recent_order()
-                        .into_iter()
-                        .find(|t| !self.page_tabs.contains(t) && engine.ui_tab_page(*t).is_none())
-                });
-                match web {
-                    Some(t) if cmd == "site_permissions_get" => engine.site_permissions(t),
-                    Some(t) => engine.set_site_permission(
-                        t,
-                        &vs(v, "origin"),
-                        &vs(v, "kind"),
-                        &vs(v, "state"),
-                    ),
-                    None => engine.dock_execute(
-                        window,
-                        "window.dsurf && dsurf.sitePermissions && dsurf.sitePermissions([])",
-                    ),
-                }
-                false
-            }
-            // Gather up to six live tabs' text in this space for "Compare
-            // my open tabs" (then the panel asks; see agent_run).
             "agent_compare_tabs" => {
                 let tabs: Vec<TabId> = self
                     .windows
@@ -4457,56 +4233,12 @@ impl Browser {
                 }
                 false
             }
-            "toggle_narrow" => {
-                let on = !crate::prefs::with(|p| p.sidebar_narrow);
-                crate::prefs::update(|p| p.sidebar_narrow = on);
-                self.apply_prefs(engine, &["sidebar_narrow".to_owned()]);
-                true
-            }
             "tab_new_window" => {
                 if let Some(t) = v.get("tab").and_then(Value::as_u64).map(TabId).or(tab) {
                     self.tab_to_new_window(engine, window, t, None);
                 }
                 true
             }
-            "new_window" => {
-                self.new_window(engine, crate::DEFAULT_URL);
-                true
-            }
-            "little_window" => {
-                // A link (or the current page with "page": true) in a little
-                // window; otherwise an empty one with the address bar open.
-                let url = v["url"].as_str().map(str::to_owned).or_else(|| {
-                    v["page"]
-                        .as_bool()
-                        .filter(|p| *p)
-                        .and(tab)
-                        .and_then(|t| engine.tab_state(t).ok())
-                        .map(|s| s.current().url.clone())
-                });
-                let empty = url.is_none();
-                if let Some(w) =
-                    self.open_little(engine, url.as_deref().unwrap_or(crate::DEFAULT_URL))
-                    && empty
-                {
-                    self.focus_address(engine, w, false);
-                }
-                false
-            }
-            "little_expand" => {
-                if self.little.contains(&window) {
-                    self.expand_little(engine, window);
-                } else if let Some(t) = tab
-                    && let Ok(s) = engine.tab_state(t)
-                {
-                    // From a normal window: pop the page out into a little one.
-                    let url = s.current().url.clone();
-                    self.close_tab(engine, t);
-                    self.open_little(engine, &url);
-                }
-                true
-            }
-            // A sidebar menu closed with Esc: the keyboard goes back to the page.
             "focus_page" => {
                 // Only for the window in front (focusing one behind is slow
                 // and pointless).
@@ -4628,38 +4360,6 @@ impl Browser {
             }
             // Debug builds: the switcher without the Ctrl watch (screenshots).
             #[cfg(debug_assertions)]
-            "debug_switcher" => {
-                let list = model(self, window).recent_order();
-                if list.len() >= 2 {
-                    let cards: Vec<Value> =
-                        list.iter().map(|t| self.tab_json(engine, *t)).collect();
-                    self.switching.insert(window, (list, 1));
-                    engine.float_show(window);
-                    engine.float_execute(
-                        window,
-                        &format!(
-                            "window.dsurf && dsurf.switcher && dsurf.switcher({}, 1)",
-                            Value::from(cards)
-                        ),
-                    );
-                }
-                false
-            }
-            "switch_poll" => {
-                if self.switching.contains_key(&window) {
-                    if ctrl_down() {
-                        schedule_switch_poll(window);
-                    } else {
-                        self.switch_commit(engine, window, None);
-                    }
-                }
-                false
-            }
-            "switch_commit" => {
-                let i = v.get("index").and_then(Value::as_u64).map(|x| x as usize);
-                self.switch_commit(engine, window, i);
-                false
-            }
             "next_tab" | "prev_tab" => {
                 let mru = crate::prefs::with(|p| p.ctrl_tab_mru);
                 let m = model(self, window);
@@ -4697,157 +4397,6 @@ impl Browser {
                 }
                 false
             }
-            "back" => {
-                if let Some(t) = tab {
-                    let at_start = engine.tab_state(t).is_ok_and(|s| s.history_index == 0);
-                    let enabled = crate::prefs::with(|p| p.close_on_back);
-                    match self.openers.get(&t).copied() {
-                        Some(opener)
-                            if enabled && at_start && self.window_of(opener) == Some(window) =>
-                        {
-                            self.close_tab(engine, t);
-                            model(self, window).activate(opener);
-                            self.apply(engine, window);
-                            engine.focus_tab(opener);
-                            return true;
-                        }
-                        _ => {
-                            let _ = engine.go_back(t);
-                        }
-                    }
-                }
-                false
-            }
-            "forward" => {
-                if let Some(tab) = tab {
-                    let _ = engine.go_forward(tab);
-                }
-                false
-            }
-            "menu_pick" | "menu_close" => {
-                let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
-                if let Some((_, _, page)) = self.open_menu.filter(|(_, open, _)| *open == id) {
-                    self.open_menu = None;
-                    engine.menu_hide(window);
-                    let cmd = (cmd == "menu_pick")
-                        .then(|| v.get("item").and_then(Value::as_i64))
-                        .flatten()
-                        .and_then(|c| i32::try_from(c).ok());
-                    // Back, Forward and Reload: dsurf does them itself (no
-                    // race with the page taking the focus back).
-                    let name = v.get("name").and_then(Value::as_str).unwrap_or("");
-                    if cmd.is_some() && matches!(name, "back" | "forward" | "reload") {
-                        engine.context_menu_answer(id, None);
-                        let _ = match name {
-                            "back" => engine.go_back(page).map(|_| ()),
-                            "forward" => engine.go_forward(page).map(|_| ()),
-                            _ => engine.reload(page, false),
-                        };
-                        engine.focus_tab(page);
-                        return false;
-                    }
-                    // The page takes the keyboard back first: Chromium
-                    // drops a menu pick for a page without the focus.
-                    engine.focus_tab(page);
-                    let e = engine.clone();
-                    dsurf_engine_tauri::post_ui_delayed(60, move || {
-                        e.context_menu_answer(id, cmd);
-                    });
-                }
-                false
-            }
-            // Profiling (DSURF_PROF): timings reported by dsurf's pages.
-            "prof" => {
-                if crate::perf::prof_on() {
-                    let what = v
-                        .get("what")
-                        .and_then(Value::as_str)
-                        .unwrap_or("js")
-                        .to_owned();
-                    let ms = v.get("ms").and_then(Value::as_f64).unwrap_or(0.0);
-                    crate::perf::prof(
-                        what,
-                        std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0),
-                    );
-                }
-                false
-            }
-            // Debug builds: evaluate $DSURF_DEBUG_JS in the active page and
-            // log the answer.
-            #[cfg(debug_assertions)]
-            "debug_eval" => {
-                let js = std::env::var("DSURF_DEBUG_JS").unwrap_or_else(|_| "location.href".into());
-                if let Some(t) = self.windows.get(&window).and_then(Model::active)
-                    && let Ok(call) = engine.devtools_call(
-                        t,
-                        "Runtime.evaluate",
-                        json!({"expression": js, "awaitPromise": true, "returnByValue": true, "userGesture": true}),
-                    )
-                {
-                    self.debug_calls.insert(call);
-                }
-                false
-            }
-            // Debug builds: log each tab's memory as last read.
-            #[cfg(debug_assertions)]
-            "debug_mem" => {
-                let all: Vec<String> = self
-                    .windows
-                    .values()
-                    .flat_map(|m| m.all_tabs())
-                    .map(|t| format!("{}={:?}", t.0, engine.tab_memory(t).map(|b| b >> 20)))
-                    .collect();
-                log(&format!("dsurf: tab memory MB {}", all.join(" ")));
-                false
-            }
-            // Debug builds: run `DSURF_DEBUG_SIDE_JS` in the sidebar (tests
-            // of its drag and drop without a real mouse).
-            #[cfg(debug_assertions)]
-            "debug_side_eval" => {
-                if let Ok(js) = std::env::var("DSURF_DEBUG_SIDE_JS") {
-                    engine.ui_execute(window, &js);
-                }
-                false
-            }
-            // Debug builds: run `DSURF_DEBUG_DOCK_JS` in the side panel
-            // (screenshots of panel content).
-            #[cfg(debug_assertions)]
-            "debug_dock_eval" => {
-                if let Ok(js) = std::env::var("DSURF_DEBUG_DOCK_JS") {
-                    engine.dock_execute(window, &js);
-                }
-                false
-            }
-            // Debug builds: right-click the middle of the active page (tests).
-            #[cfg(debug_assertions)]
-            "debug_right_click" => {
-                if let Some(t) = self.windows.get(&window).and_then(Model::active) {
-                    for kind in ["mousePressed", "mouseReleased"] {
-                        let _ = engine.devtools_call(
-                            t,
-                            "Input.dispatchMouseEvent",
-                            json!({"type": kind, "x": 200, "y": 200, "button": "right", "clickCount": 1}),
-                        );
-                    }
-                }
-                false
-            }
-            "menu_ready" => {
-                self.push_state(engine, window);
-                engine.menu_ready(window);
-                false
-            }
-            "menu_resize" => {
-                let num = |k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-                if self.open_menu.is_some() {
-                    engine.menu_resize(
-                        window,
-                        num("w").clamp(160.0, 420.0),
-                        num("h").clamp(40.0, 700.0),
-                    );
-                }
-                false
-            }
             "download_keep" | "download_drop" => {
                 let id = v.get("check").and_then(Value::as_u64).unwrap_or(0);
                 if let Some(name) = self.save_checks.remove(&id) {
@@ -4861,18 +4410,6 @@ impl Browser {
                         };
                         self.toast(engine, window, &format!("Deleted {name}{why}"));
                     }
-                }
-                false
-            }
-            "reload" | "hard_reload" => {
-                if let Some(tab) = tab {
-                    let _ = engine.reload(tab, cmd == "hard_reload");
-                }
-                false
-            }
-            "stop" => {
-                if let Some(tab) = tab {
-                    let _ = engine.stop(tab);
                 }
                 false
             }
@@ -4902,81 +4439,6 @@ impl Browser {
                 }
                 true
             }
-            "swap_split" => {
-                model(self, window).swap_split();
-                self.apply(engine, window);
-                true
-            }
-            "move_tab" => {
-                if let (Some(tab), Some(i)) = (tab, v.get("index").and_then(Value::as_u64)) {
-                    model(self, window).move_tab(tab, usize::try_from(i).unwrap_or(0));
-                    self.apply(engine, window);
-                    self.dirty.insert(window);
-                }
-                true
-            }
-            "move_to_workspace" => {
-                if let (Some(tab), Some(ws)) = (tab, v.get("workspace").and_then(Value::as_u64)) {
-                    let ws = u32::try_from(ws).unwrap_or(0);
-                    let m = model(self, window);
-                    let from = m
-                        .workspaces
-                        .iter()
-                        .find(|w| {
-                            w.pinned.contains(&tab)
-                                || w.tabs.contains(&tab)
-                                || w.folders.iter().any(|f| f.tabs.contains(&tab))
-                        })
-                        .map(|w| w.profile.clone());
-                    let to = m
-                        .workspaces
-                        .iter()
-                        .find(|w| w.id == ws)
-                        .map(|w| w.profile.clone());
-                    m.move_to_workspace(tab, ws);
-                    // Another space, another profile: reopen it in that jar.
-                    if let (Some(from), Some(to)) = (from, to)
-                        && from != to
-                    {
-                        let p = self.profile_named(engine, &to);
-                        self.reprofile_tab(engine, window, tab, p);
-                    }
-                    self.apply(engine, window);
-                }
-                true
-            }
-            "split" => {
-                let tabs: Vec<TabId> = v
-                    .get("tabs")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .map(TabId)
-                    .collect();
-                if model(self, window).split(&tabs) {
-                    self.apply(engine, window);
-                }
-                true
-            }
-            "toggle_split" => {
-                if model(self, window).split.is_empty() {
-                    // The other side asks which tab to show ("pick a tab").
-                    self.open_split_picker(engine, window);
-                } else {
-                    model(self, window).unsplit();
-                    self.drop_split_picker(engine, window);
-                }
-                self.apply(engine, window);
-                true
-            }
-            "unsplit" => {
-                model(self, window).unsplit();
-                self.drop_split_picker(engine, window);
-                self.apply(engine, window);
-                true
-            }
-            // The split picker: a tab, or an address / search, for its side.
             "pick_tab" | "pick_url" => {
                 let chosen = if cmd == "pick_tab" {
                     v.get("tab").and_then(Value::as_u64).map(TabId)
@@ -5008,231 +4470,8 @@ impl Browser {
                 engine.focus_tab(chosen);
                 true
             }
-            "new_workspace" => {
-                let name = if text.is_empty() { "Space" } else { text };
-                let n = model(self, window).workspaces.len();
-                let first = space_icon_for(name, n);
-                let icon = v
-                    .get("icon")
-                    .and_then(Value::as_str)
-                    .and_then(crate::prefs::icon_value)
-                    .unwrap_or(first);
-                let id = model(self, window).add_workspace(name, &icon);
-                model(self, window).switch_workspace(id);
-                self.apply(engine, window);
-                true
-            }
-            "switch_workspace" => {
-                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
-                    model(self, window).switch_workspace(u32::try_from(id).unwrap_or(0));
-                    self.apply(engine, window);
-                }
-                true
-            }
-            // Alt+1…Alt+0: the space at that place in the switcher.
-            c if c.starts_with("workspace_") => {
-                let n = c["workspace_".len()..].parse::<usize>().unwrap_or(0);
-                let m = model(self, window);
-                if let Some(id) = n
-                    .checked_sub(1)
-                    .and_then(|i| m.workspaces.get(i))
-                    .map(|w| w.id)
-                {
-                    m.switch_workspace(id);
-                    self.apply(engine, window);
-                }
-                true
-            }
-            "next_workspace" | "prev_workspace" => {
-                model(self, window).cycle_workspace(cmd == "next_workspace");
-                self.apply(engine, window);
-                true
-            }
-            "rename_workspace" => {
-                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
-                    let icon = v.get("icon").and_then(Value::as_str);
-                    model(self, window).rename_workspace(
-                        u32::try_from(id).unwrap_or(0),
-                        text,
-                        icon,
-                    );
-                    self.dirty.insert(window);
-                }
-                true
-            }
-            "delete_workspace" => {
-                if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
-                    let tabs = model(self, window).remove_workspace(u32::try_from(id).unwrap_or(0));
-                    for t in tabs {
-                        self.meta.remove(&t);
-                        let _ = engine.close_tab(t);
-                    }
-                    self.apply(engine, window);
-                }
-                true
-            }
-            "toggle_compact" => {
-                let m = model(self, window);
-                m.compact = !m.compact;
-                let compact = m.compact;
-                self.peeking.remove(&window);
-                engine.animate_sidebar_width(
-                    window,
-                    if compact { EDGE_WIDTH } else { sidebar_width() },
-                );
-                self.apply(engine, window);
-                true
-            }
             "focus_address" => {
                 self.focus_address(engine, window, false);
-                false
-            }
-            "split_drag" => {
-                let n = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f.round() as i32);
-                if let (Some(i), Some(x), Some(y)) = (
-                    v.get("i")
-                        .and_then(Value::as_u64)
-                        .and_then(|i| usize::try_from(i).ok()),
-                    n("x"),
-                    n("y"),
-                ) {
-                    engine.split_drag(window, i, x, y);
-                }
-                false
-            }
-            "translate_page" => {
-                if let Some(t) = tab {
-                    self.translate_page(engine, t);
-                }
-                false
-            }
-            "translate_done" => {
-                self.on_translate_done(engine, window, v);
-                false
-            }
-            "split_ready" => {
-                engine.place_splitters(window);
-                false
-            }
-            "split_reset" => {
-                engine.split_reset(window);
-                false
-            }
-            "drop_tab_at" => {
-                // The sidebar saw its tab dropped outside itself: if that
-                // point is over a page, split with it. (Pages see the drop
-                // too, but not on every platform.)
-                let at = |k: &str| v.get(k).and_then(Value::as_f64).map(|f| f.round() as i32);
-                let dragged = v.get("tab").and_then(Value::as_u64).map(TabId);
-                if let (Some(dragged), Some(x), Some(y)) = (dragged, at("x"), at("y")) {
-                    if let Some(onto) = engine.tab_at_screen(window, x, y) {
-                        self.drop_tab_on(engine, onto, dragged);
-                    } else if engine.outside_window(window, x, y) {
-                        // Dragged out of dsurf: the page opens in a window of
-                        // its own there (not for private tabs: that window
-                        // would not be private).
-                        self.tab_to_new_window(engine, window, dragged, Some((x, y)));
-                    }
-                }
-                false
-            }
-            "open_start" => {
-                self.show_start(engine, window);
-                false
-            }
-            // The Start page's search: open what was typed. From a New tab
-            // (Start page tab) the page takes that tab's place.
-            "start_go" => {
-                if text.trim().is_empty() {
-                    return false;
-                }
-                let active = self.windows.get(&window).and_then(Model::active);
-                let start_tab = tab
-                    .or(active)
-                    .filter(|t| engine.ui_tab_page(*t).as_deref() == Some("start.html"));
-                engine.dock_hide(window);
-                self.run(
-                    engine,
-                    window,
-                    "navigate",
-                    &json!({"cmd": "navigate", "text": text, "new_tab": true}),
-                );
-                if let Some(t) = start_tab {
-                    // Gone without a trace (not a "recently closed" tab).
-                    if let Some(m) = self.windows.get_mut(&window) {
-                        m.remove_tab(t);
-                    }
-                    self.meta.remove(&t);
-                    self.page_tabs.remove(&t);
-                    let _ = engine.close_tab(t);
-                    self.apply(engine, window);
-                }
-                true
-            }
-            // Suggestions under the Start page's search field.
-            "start_suggest" => {
-                let q = Value::String(text.to_owned());
-                let key = self.win_profile(window);
-                let store = self.stores.get(&key);
-                let off = crate::prefs::with(|p| !p.search_suggestions);
-                // Empty field: the sites visited last.
-                let (hits, marks) = if off {
-                    (Vec::new(), Vec::new())
-                } else if text.trim().is_empty() {
-                    (store.history.recent(6), Vec::new())
-                } else {
-                    let mut hits = store.history.search(text, now_secs(), 6);
-                    with_page_text(store, text, &mut hits, 8);
-                    (hits, store.bookmarks.search(text, 3))
-                };
-                let list = serde_json::to_value(&hits).unwrap_or(Value::Null);
-                let marks = serde_json::to_value(&marks).unwrap_or(Value::Null);
-                engine.dock_execute(
-                    window,
-                    &format!("window.dsurf && dsurf.startSuggest && dsurf.startSuggest({q}, {list}, {marks})"),
-                );
-                self.web_suggest(window, text, false);
-                false
-            }
-            "start_search" => {
-                // Typing on the Start page moves to the command bar, which
-                // has suggestions; the Start page closes.
-                engine.dock_hide(window);
-                self.open_float_with(engine, window, "new", text.to_owned());
-                false
-            }
-            "palette" => {
-                self.open_float(engine, window, "command");
-                false
-            }
-            "peek" => {
-                let compact = self.windows.get(&window).is_some_and(|m| m.compact);
-                if compact && self.peeking.insert(window) {
-                    engine.animate_sidebar_width(window, sidebar_width());
-                    self.dirty.insert(window);
-                }
-                false
-            }
-            // Ctrl+Alt+S: show or hide the sidebar while in compact mode.
-            "toggle_peek" => {
-                if self.peeking.contains(&window) {
-                    self.end_peek(engine, window);
-                } else if self.windows.get(&window).is_some_and(|m| m.compact) {
-                    self.peeking.insert(window);
-                    engine.animate_sidebar_width(window, sidebar_width());
-                    self.dirty.insert(window);
-                }
-                false
-            }
-            "end_peek" => {
-                self.end_peek(engine, window);
-                false
-            }
-            "focus_content" => {
-                if let Some(tab) = tab {
-                    engine.focus_tab(tab);
-                }
-                self.end_peek(engine, window);
                 false
             }
             "sleep_tab" => {
@@ -5244,292 +4483,11 @@ impl Browser {
                 }
                 false
             }
-            "find" => {
-                if text.is_empty() && v.get("text").is_none() {
-                    // Shortcut: the find field in the sidebar (not the
-                    // address popup). A compact sidebar slides out for it.
-                    let compact = self.windows.get(&window).is_some_and(|m| m.compact);
-                    if compact && self.peeking.insert(window) {
-                        engine.animate_sidebar_width(window, sidebar_width());
-                        self.dirty.insert(window);
-                    }
-                    engine.float_hide(window);
-                    FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
-                    engine.focus_sidebar(window);
-                    engine.ui_execute(window, "window.dsurf && dsurf.find()");
-                } else if let Some(tab) = tab {
-                    let forward = v.get("forward").and_then(Value::as_bool).unwrap_or(true);
-                    let next = v.get("next").and_then(Value::as_bool).unwrap_or(false);
-                    let _ = engine.find(tab, text, forward, next);
-                }
-                false
-            }
-            "zoom_in" | "zoom_out" | "zoom_reset" => {
-                if let Some(tab) = tab {
-                    let z = engine.zoom(tab).unwrap_or(0.0);
-                    let level = match cmd {
-                        "zoom_in" => z + ZOOM_STEP,
-                        "zoom_out" => z - ZOOM_STEP,
-                        _ => 0.0,
-                    };
-                    let _ = engine.set_zoom(tab, level.clamp(-4.0, 5.0));
-                    self.dirty.insert(window);
-                }
-                false
-            }
-            "devtools" => {
-                if let Some(tab) = tab {
-                    let _ = engine.show_devtools(tab);
-                }
-                false
-            }
-            "shields_site" => {
-                let host = tab
-                    .and_then(|t| engine.tab_state(t).ok())
-                    .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned));
-                if let (Some(shields), Some(host)) = (&self.shields, host) {
-                    let mode = match v.get("mode").and_then(Value::as_str) {
-                        Some("off") => Some(dsurf_shields::Mode::Off),
-                        Some("aggressive") => Some(dsurf_shields::Mode::Aggressive),
-                        Some("standard") => Some(dsurf_shields::Mode::Standard),
-                        _ => None,
-                    };
-                    let host = host.trim_start_matches("www.").to_owned();
-                    match mode {
-                        Some(m) => shields.set_site_mode(&host, m),
-                        None => shields.clear_site_mode(&host),
-                    }
-                    if let Err(e) = shields.save_site_modes(&self.shields_sites) {
-                        log(&format!("dsurf shields: cannot save site settings: {e}"));
-                    }
-                    if let Some(tab) = tab {
-                        let _ = engine.reload(tab, false);
-                    }
-                    self.dirty.insert(window);
-                }
-                false
-            }
-            "float_ready" => {
-                FLOAT_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
-                self.push_state(engine, window);
-                if engine.float_visible(window)
-                    && let Some((m, u)) = self.float_pending.get(&window).cloned()
-                {
-                    let (m, u) = (Value::String(m), Value::String(u));
-                    engine.float_execute(window, &format!("window.dsurf && dsurf.open({m}, {u})"));
-                    engine.float_focus(window);
-                }
-                false
-            }
-            "ask" => {
-                // Labelled text input in the floating bar; Enter runs `then`.
-                let then = v.get("then").and_then(Value::as_str).unwrap_or("");
-                const ALLOWED: &[&str] = &[
-                    "vault_ask_password",
-                    "new_live_folder",
-                    "rename_tab",
-                    "new_folder",
-                    "rename_folder",
-                    "new_workspace",
-                    "rename_workspace",
-                    "set_workspace_icon",
-                ];
-                if ALLOWED.contains(&then) {
-                    let payload = json!({
-                        "label": v.get("label").and_then(Value::as_str).unwrap_or(""),
-                        "value": v.get("value").and_then(Value::as_str).unwrap_or(""),
-                        "cmd": then,
-                        "args": v.get("args").cloned().unwrap_or(json!({})),
-                    });
-                    engine.float_show(window);
-                    self.push_state(engine, window);
-                    engine.float_execute(
-                        window,
-                        &format!("window.dsurf && dsurf.open('ask', {payload})"),
-                    );
-                    engine.float_focus(window);
-                }
-                false
-            }
-            "set_workspace_icon" => {
-                if let Some(id) = v
-                    .get("workspace")
-                    .and_then(Value::as_u64)
-                    .and_then(|i| u32::try_from(i).ok())
-                    && let Some(icon) = crate::prefs::icon_value(text)
-                {
-                    let m = model(self, window);
-                    if let Some(w) = m.workspaces.iter_mut().find(|w| w.id == id) {
-                        w.icon = icon;
-                    }
-                    self.dirty.insert(window);
-                }
-                true
-            }
-            "float_size" => {
-                if let Some(h) = v.get("height").and_then(Value::as_i64) {
-                    engine.float_resize(window, i32::try_from(h).unwrap_or(120));
-                }
-                false
-            }
-            // A blur while dsurf is in the background (another app, a
-            // locked screen) or while the bar is still opening keeps it.
             "float_close"
                 if v.get("blur").and_then(Value::as_bool).unwrap_or(false)
                     && (!engine.window_focused(window) || engine.float_settling(window)) =>
             {
                 false
-            }
-            "float_keys" => {
-                let on = v.get("on").and_then(Value::as_bool).unwrap_or(false);
-                let from = if v.get("from").and_then(Value::as_str) == Some("start") {
-                    2
-                } else {
-                    1
-                };
-                FLOAT_KEYS.store(
-                    if on { from } else { 0 },
-                    std::sync::atomic::Ordering::SeqCst,
-                );
-                false
-            }
-            "bar_next" | "bar_prev" => {
-                let step = if cmd == "bar_next" { 1 } else { -1 };
-                let js = format!("window.dsurf && dsurf.barMove && dsurf.barMove({step})");
-                match FLOAT_KEYS.load(std::sync::atomic::Ordering::SeqCst) {
-                    1 => engine.float_execute(window, &js),
-                    2 => engine.dock_execute(window, &js),
-                    _ => {}
-                }
-                false
-            }
-            "float_close" => {
-                FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
-                self.switching.remove(&window);
-                engine.float_hide(window);
-                FLOAT_KEYS.store(0, std::sync::atomic::Ordering::SeqCst);
-                if v.get("focus_content")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true)
-                    && let Some(t) = tab
-                {
-                    engine.focus_tab(t);
-                }
-                self.end_peek(engine, window);
-                false
-            }
-            "glance_close" | "escape" => {
-                self.close_glance(engine, window);
-                false
-            }
-            "glance_expand" | "glance_split" => {
-                if let Some(url) = self.close_glance(engine, window) {
-                    let prev = self.windows.get(&window).and_then(Model::active);
-                    if let Some(new) = self.open_tab(engine, window, &url, false)
-                        && cmd == "glance_split"
-                        && let Some(p) = prev
-                    {
-                        model(self, window).split(&[p, new]);
-                        self.apply(engine, window);
-                    }
-                }
-                true
-            }
-            "share_email" => {
-                if let Some(st) = tab.and_then(|t| engine.tab_state(t).ok()) {
-                    let cur = st.current();
-                    let enc = |x: &str| -> String {
-                        x.bytes()
-                            .map(|b| {
-                                if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-                                    (b as char).to_string()
-                                } else {
-                                    format!("%{b:02X}")
-                                }
-                            })
-                            .collect()
-                    };
-                    let mailto =
-                        format!("mailto:?subject={}&body={}", enc(&cur.title), enc(&cur.url));
-                    open_external(&mailto);
-                }
-                false
-            }
-            "copy_url" | "copy_url_markdown" => {
-                if let Some(s) = tab.and_then(|t| engine.tab_state(t).ok()) {
-                    let cur = s.current();
-                    // Copied links leave their tracking parameters behind.
-                    let url = dsurf_shields::rewrite::clean_link(&cur.url);
-                    if cmd == "copy_url" {
-                        self.copy_to_clipboard(engine, window, &url, "Copied link");
-                    } else {
-                        let title = cur.title.replace(['[', ']'], "");
-                        let md = format!(
-                            "[{}]({})",
-                            if title.is_empty() { &url } else { &title },
-                            url
-                        );
-                        self.copy_to_clipboard(engine, window, &md, "Copied Markdown link");
-                    }
-                }
-                false
-            }
-            "split_layout_grid" => {
-                // Up to four tabs from the active one onwards, in sidebar order.
-                let m = model(self, window);
-                let order: Vec<TabId> = m.workspace().ordered().collect();
-                let start = m
-                    .active()
-                    .and_then(|a| order.iter().position(|t| *t == a))
-                    .unwrap_or(0);
-                let mut pick: Vec<TabId> = order.iter().copied().skip(start).take(4).collect();
-                if pick.len() < 4 {
-                    for t in order.iter().copied().take(start).rev() {
-                        if pick.len() == 4 {
-                            break;
-                        }
-                        pick.insert(0, t);
-                    }
-                }
-                if pick.len() < 3 {
-                    self.toast(
-                        engine,
-                        window,
-                        "A grid needs at least 3 tabs in this workspace",
-                    );
-                    return false;
-                }
-                m.split_layout = dsurf_tabs::model::SplitLayout::Grid;
-                m.split(&pick);
-                self.apply(engine, window);
-                true
-            }
-            "split_layout_vertical" | "split_layout_horizontal" => {
-                let m = model(self, window);
-                m.split_layout = if cmd == "split_layout_vertical" {
-                    dsurf_tabs::model::SplitLayout::Vertical
-                } else {
-                    dsurf_tabs::model::SplitLayout::Horizontal
-                };
-                if m.split.is_empty() {
-                    let order: Vec<TabId> = m.workspace().ordered().collect();
-                    if let Some(a) = m.active()
-                        && let Some(i) = order.iter().position(|t| *t == a)
-                        && let Some(&o) = order
-                            .get(i + 1)
-                            .or_else(|| i.checked_sub(1).and_then(|j| order.get(j)))
-                    {
-                        m.split(&[a, o]);
-                    }
-                }
-                self.apply(engine, window);
-                true
-            }
-            "toggle_sidebar_side" => {
-                let m = model(self, window);
-                m.sidebar_right = !m.sidebar_right;
-                self.apply(engine, window);
-                true
             }
             "reset_pinned" => {
                 if let Some(t) = tab
@@ -5669,19 +4627,16 @@ impl Browser {
                 }
                 true
             }
-            "window_minimize" => {
-                engine.window_minimize(window);
-                false
-            }
-            "window_maximize" => {
-                engine.window_toggle_maximize(window);
-                false
-            }
-            "window_close" => {
-                engine.window_close(window);
-                false
-            }
             c => {
+                if let Some(changed) = self.run_window(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_page(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_debug(engine, window, c, v) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_tabs(engine, window, c, v, tab) {
                     return changed;
                 }

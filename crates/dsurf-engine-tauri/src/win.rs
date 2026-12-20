@@ -84,6 +84,17 @@ fn key_press(vk: u32) -> KeyPress {
     // page's process a moment late; the live state covers that.
     let down =
         |k: u16| unsafe { GetKeyState(i32::from(k)) < 0 || GetAsyncKeyState(i32::from(k)) < 0 };
+    press_with(vk, down)
+}
+
+/// A key that came through the frame's own message queue: the queued
+/// state is in step with it. (The live state can still read a modifier as
+/// held just after the PC unlocks, which can turn F5 into Alt+F5.)
+fn key_press_queued(vk: u32) -> KeyPress {
+    press_with(vk, |k: u16| unsafe { GetKeyState(i32::from(k)) < 0 })
+}
+
+fn press_with(vk: u32, down: impl Fn(u16) -> bool) -> KeyPress {
     KeyPress {
         key_code: i32::try_from(vk).unwrap_or(0),
         ctrl: down(VK_CONTROL.0),
@@ -122,7 +133,7 @@ pub(crate) fn hook_frame(hwnd: HWND, shared: Arc<Shared>, window: WindowId) {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp.0 as u32;
                 if !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
-                    && shared.accelerator(*window, key_press(vk))
+                    && shared.accelerator(*window, key_press_queued(vk))
                 {
                     return LRESULT(0);
                 }
