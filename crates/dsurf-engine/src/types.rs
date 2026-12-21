@@ -102,6 +102,11 @@ pub struct TabOptions {
     /// own context and cannot navigate away from dsurf's pages.
     #[serde(default)]
     pub ui: bool,
+    /// A page's popup window (sign-in): the view is handed to the opener
+    /// as its `window.open` result (see `PopupWindowRequested`) instead of
+    /// loading the URL itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<u64>,
 }
 
 /// Tab lifecycle, mirroring the Page Lifecycle API plus a visibility state.
@@ -302,6 +307,22 @@ pub enum EngineEvent {
     Accelerator {
         window: WindowId,
         command: String,
+    },
+    /// A page asked for a popup window (`window.open` with a size, or a
+    /// blank window it fills in: sign-in and payment flows). The shell opens
+    /// a window with a tab made with `TabOptions::popup = Some(popup)`, in
+    /// the opener's profile; if none comes within a few seconds the engine
+    /// shows WebView2's own popup window instead.
+    PopupWindowRequested {
+        tab: TabId,
+        popup: u64,
+        url: String,
+        /// Requested inner size (CSS pixels).
+        size: Option<(u32, u32)>,
+    },
+    /// The page called `window.close()` (only pages opened by a script may).
+    CloseRequested {
+        tab: TabId,
     },
     /// Renderer crashed; the tab keeps its state and can be reloaded.
     TabCrashed {

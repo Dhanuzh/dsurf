@@ -67,6 +67,7 @@ fn run_demo() -> ExitCode {
                 overlay: false,
                 profile: None,
                 ui: false,
+                popup: None,
             },
         )?;
 

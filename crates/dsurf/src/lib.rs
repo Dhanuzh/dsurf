@@ -3320,19 +3320,25 @@ END:VCALENDAR\r\n",
         // their link to the page: the page gets the handle and the popup's
         // message back, and no dsurf tab is made for it.
         let tabs_before = model().all_tabs().len();
-        assert_eq!(
-            eval_str(
-                went,
-                r#"(addEventListener('message', e => { window.__auth = e.data }), (function () {
-                    var w = open('', 'auth', 'width=420,height=520');
-                    if (!w) return 'blocked';
-                    w.document.write('<script>opener.postMessage("signed-in", "*"); setTimeout(close, 300)<\/script>');
-                    return 'opened';
-                })())"#
-            ),
-            "opened",
-            "a sign-in popup must open with a handle"
+        let little_before = browser::little_windows().len();
+        let handed_before = dsurf_engine_tauri::popups_handed();
+        // Async: window.open waits until dsurf hands over the popup's view,
+        // which needs the engine this evaluate call is holding.
+        eval_str(
+            went,
+            r#"(addEventListener('message', e => { window.__auth = e.data }), setTimeout(function () {
+                var w = open('', 'auth', 'width=420,height=520');
+                window.__open = w ? 'opened' : 'blocked';
+                if (w) w.document.write('<script>opener.postMessage("signed-in", "*"); setTimeout(close, 300)<\/script>');
+            }, 0), 'queued')"#,
         );
+        // No evaluate calls while the page waits in window.open.
+        pump_until("the popup runs in a dsurf page view", 10, || {
+            dsurf_engine_tauri::popups_handed() > handed_before
+        });
+        pump_until("the sign-in popup opens with a handle", 10, || {
+            eval_str(went, "window.__open || ''") == "opened"
+        });
         pump_until("the sign-in popup answers its opener", 15, || {
             eval_str(went, "window.__auth || ''") == "signed-in"
         });
@@ -3341,6 +3347,10 @@ END:VCALENDAR\r\n",
             tabs_before,
             "a sign-in popup is a window, not a tab"
         );
+        // window.close() takes its dsurf window away.
+        pump_until("the popup closes itself", 10, || {
+            browser::little_windows().len() == little_before
+        });
         eprintln!("dsurf selftest: sign-in popups keep window.opener");
     }
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
@@ -3607,6 +3617,10 @@ END:VCALENDAR\r\n",
         panic!("crash page did not open; tabs: {urls:?}");
     }
     let crashy = find_crashy().expect("crash tab");
+    cmd(serde_json::json!({"cmd": "activate", "tab": crashy.0}));
+    pump_until("crash page in front", 10, || {
+        life(crashy) == Lifecycle::Active
+    });
     let crashes = crash_notes::PAGE_CRASHES.load(std::sync::atomic::Ordering::Relaxed);
     with_engine(|e| {
         let _ = e.devtools_call(crashy, "Page.crash", serde_json::json!({}));

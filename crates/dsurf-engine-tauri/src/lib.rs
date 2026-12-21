@@ -126,9 +126,11 @@ const PAGE_MENU: [(&str, &str); 1] = [("Translate page", "translate_page")];
 const MIN_PANE: f64 = 160.0;
 /// Command bar size.
 const FLOAT_WIDTH: f64 = 720.0;
-/// How long a tab stays hidden before WebView2 trims its memory.
+/// How long a tab stays hidden before WebView2 trims its memory. Trimmed
+/// views drop their drawn page and must paint again when shown, so tabs
+/// you go back and forth between stay as they are for a while.
 #[cfg(windows)]
-const MEMORY_LOW_AFTER_MS: u64 = 3000;
+const MEMORY_LOW_AFTER_MS: u64 = 5 * 60 * 1000;
 const FLOAT_TOP: f64 = 72.0;
 const FLOAT_HEIGHT: i32 = 460;
 const SIDEBAR_GLIDE_MS: f64 = 220.0;
@@ -284,6 +286,13 @@ pub fn suspend_count() -> u64 {
     SUSPENDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static POPUPS_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many page popups opened in a dsurf page view (self-test).
+pub fn popups_handed() -> u64 {
+    POPUPS_HANDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[allow(dead_code)]
 fn trace(msg: &str) {
     if std::env::var_os("DSURF_TRACE").is_some() {
@@ -342,6 +351,8 @@ struct State {
     /// When a page last started loading (any tab): spares are let go once
     /// browsing has been quiet for [`SPARE_QUIET_MS`].
     last_browse: Option<std::time::Instant>,
+    /// Tabs made as a page's popup window, not yet handed over.
+    popups: HashMap<TabId, u64>,
 }
 
 /// The tab (and its generation) a page view's events belong to; `None`
@@ -441,6 +452,9 @@ struct TabRec {
     /// WebView2 was asked to keep this view's memory low.
     #[cfg_attr(not(windows), allow(dead_code))]
     memory_low: bool,
+    /// When the tab was last hidden (None while shown).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    hidden_at: Option<std::time::Instant>,
     /// Bumped whenever the web view is replaced.
     generation: u64,
     live: bool,
@@ -1531,13 +1545,14 @@ impl WebEngine {
             (w, p, ui, g, dir, prof.is_some_and(|p| p.data_dir.is_none()))
         };
         let parsed = Url::parse(url).map_err(|_| EngineError::InvalidUrl(url.to_owned()))?;
+        let popup = self.shared.state().popups.remove(&tab);
         // A page view made ahead of time for this window and profile:
         // making one takes WebView2 a good part of a second's frame budget
         // (~150 ms), so a new tab takes the spare and a new spare is made
         // when the browser is idle. dsurf's own pages (the Start page of a
         // new tab) get spares of their own.
         let spares = !ephemeral && !cfg!(test);
-        let spare = spares
+        let spare = (spares && popup.is_none())
             .then(|| self.take_spare(window, profile, ui))
             .flatten();
         let view = if let Some((view, bind)) = spare {
@@ -1546,8 +1561,15 @@ impl WebEngine {
         } else {
             let label = format!("t{}-{generation}", tab.0);
             let bind: ViewBind = Arc::new(Mutex::new(Some((tab, generation))));
-            let view =
-                self.make_page_view(window, &label, ui, data_dir.as_ref(), ephemeral, &bind)?;
+            let view = self.make_page_view(
+                window,
+                &label,
+                ui,
+                data_dir.as_ref(),
+                ephemeral,
+                &bind,
+                popup,
+            )?;
             let _ = view.hide();
             view
         };
@@ -1560,6 +1582,15 @@ impl WebEngine {
                 win::note_ui_tab(view.label());
             }
             win::attach_tab(&view, self.shared.clone(), window, tab, generation, ui);
+            if let Some(id) = popup {
+                // The opener's window.open gets this view; WebView2 loads
+                // the popup's page into it. Too late: load it as a page.
+                win::hand_popup(&view, id, parsed.to_string());
+                if spares {
+                    self.spare_soon(window, profile, ui);
+                }
+                return Ok(());
+            }
         }
         let _ = view.navigate(parsed);
         if spares {
@@ -1720,7 +1751,7 @@ fn spare_when_idle(
         let label = format!("spare{n}");
         let bind: ViewBind = Arc::new(Mutex::new(None));
         if let Ok(view) = timed("eng:make_spare", || {
-            engine.make_page_view(window, &label, ui, data_dir.as_ref(), false, &bind)
+            engine.make_page_view(window, &label, ui, data_dir.as_ref(), false, &bind, None)
         }) {
             let _ = view.hide();
             engine
@@ -1765,6 +1796,7 @@ fn release_spare_when_quiet(shared: Arc<Shared>, key: (WindowId, ProfileId, bool
 impl WebEngine {
     /// A new (blank, hidden-to-be) page view in `window`. Its events go to
     /// the tab `bind` names (none yet for a spare).
+    #[allow(clippy::too_many_arguments)]
     fn make_page_view(
         &self,
         window: WindowId,
@@ -1773,6 +1805,7 @@ impl WebEngine {
         data_dir: Option<&PathBuf>,
         ephemeral: bool,
         bind: &ViewBind,
+        popup: Option<u64>,
     ) -> Result<tauri::Webview> {
         let native = self
             .native(window)
@@ -1806,6 +1839,13 @@ impl WebEngine {
         } else if ui {
             b = b.data_directory(self.shared.config.root_cache_path.join("UI"));
         }
+        // A popup's view shares its opener's WebView2 environment.
+        #[cfg(windows)]
+        if let Some(env) = popup.and_then(win::popup_env) {
+            b = b.with_environment(env);
+        }
+        #[cfg(not(windows))]
+        let _ = popup;
         let (s, bound) = (self.shared.clone(), bind.clone());
         b = b.on_document_title_changed(move |_, title| {
             if let Some((tab, generation)) = bound_to(&bound)
@@ -3732,6 +3772,7 @@ impl Engine for WebEngine {
                     lifecycle,
                     visible: !opts.background,
                     memory_low: false,
+                    hidden_at: None,
                     view_label: None,
                     generation: 0,
                     live: false,
@@ -3756,6 +3797,9 @@ impl Engine for WebEngine {
         }
         if !opts.background && !opts.overlay {
             self.hide_siblings(window, tab);
+        }
+        if let Some(id) = opts.popup {
+            self.shared.state().popups.insert(tab, id);
         }
         self.shared.emit(EngineEvent::TabOpened { tab, window });
         if let Err(e) = self.spawn_view(tab, url) {
@@ -3793,6 +3837,7 @@ impl Engine for WebEngine {
                     lifecycle: Lifecycle::Discarded,
                     visible: true,
                     memory_low: false,
+                    hidden_at: None,
                     view_label: None,
                     generation: 0,
                     live: false,
@@ -3924,16 +3969,28 @@ impl Engine for WebEngine {
             Lifecycle::Hidden | Lifecycle::Frozen => {
                 if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
                     t.visible = false;
+                    t.hidden_at.get_or_insert_with(std::time::Instant::now);
                 }
                 #[cfg(windows)]
                 if let Some(v) = &view {
+                    // Whatever WebView2 shows before the page paints again
+                    // (switching back) is the page's own colour, not white.
+                    if current == Lifecycle::Active {
+                        win::match_background(v);
+                    }
                     // Memory goes low a little later, still hidden: asking
                     // right away made every tab switch wait for WebView2.
                     let (s, v2) = (self.shared.clone(), v.clone());
                     post_ui_delayed(MEMORY_LOW_AFTER_MS, move || {
                         let hidden = s.state().tabs.get_mut(&tab).is_some_and(|t| {
-                            let go =
-                                !t.visible && t.lifecycle != Lifecycle::Active && !t.memory_low;
+                            // Hidden all along (not shown and hidden again).
+                            let long = t.hidden_at.is_some_and(|h| {
+                                h.elapsed().as_millis() + 50 >= u128::from(MEMORY_LOW_AFTER_MS)
+                            });
+                            let go = long
+                                && !t.visible
+                                && t.lifecycle != Lifecycle::Active
+                                && !t.memory_low;
                             t.memory_low |= go;
                             go
                         });
@@ -3996,6 +4053,7 @@ impl Engine for WebEngine {
                 }
                 if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
                     t.visible = true;
+                    t.hidden_at = None;
                 }
             }
         }

@@ -486,6 +486,7 @@ mod tests {
                     overlay: false,
                     profile: None,
                     ui: false,
+                    popup: None,
                 },
             )
             .unwrap();
@@ -499,6 +500,7 @@ mod tests {
                     overlay: false,
                     profile: None,
                     ui: false,
+                    popup: None,
                 },
             )
             .unwrap();

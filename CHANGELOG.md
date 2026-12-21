@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.22 (2026-12-21)
+
+### Sign-in popups in a dsurf window
+- "Sign in with Google / Microsoft / GitHub" and payment popups now open in a small dsurf window, sized as the site asks, instead of WebView2's plain one. Shields and saved-password fill work inside it, and it closes itself when the site is done. If that window cannot be made in time, the plain popup opens instead, so sign-in always works.
+
+### Smoother tab switching
+- **Recent tabs stay ready**: a background tab keeps its drawn page and full memory for 5 minutes (it was 3 seconds), so going back and forth between tabs no longer has to repaint the page.
+- **No white flash on dark sites**: when you leave a tab, dsurf remembers the page's background colour, so any frame shown before it paints again is that colour, not white.
+
 ## 0.0.21 (2026-12-21)
 
 ### Tabs stay awake

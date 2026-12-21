@@ -20,6 +20,7 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SaveFileSecurityCheckStartingEventHandler, SetPermissionStateCompletedHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -431,7 +432,7 @@ pub(crate) fn attach_tab(
 
         // Popups: dsurf page messages, Glance, or new tabs.
         let s = shared.clone();
-        let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        let h = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             unsafe { args.SetHandled(true)? };
             if !s.is_current(tab, generation) {
@@ -455,10 +456,11 @@ pub(crate) fn attach_tab(
                 // A sign-in popup (window.open with a size, or a blank
                 // window the opener fills in): it needs `window.opener`
                 // and the returned handle, which a fresh tab would lose
-                // (sites then say "popup blocked"). WebView2 opens it as
-                // a small window of its own, like Chrome does.
+                // (sites then say "popup blocked"). dsurf opens a small
+                // window whose page view becomes the popup (Shields,
+                // passwords and dsurf's look included).
                 super::trace(&format!("[popup] window {url}"));
-                unsafe { args.SetHandled(false)? };
+                defer_popup(&s, tab, sender.as_ref(), &args, url);
                 return Ok(());
             }
             if validate_url(&url).is_ok() {
@@ -473,6 +475,19 @@ pub(crate) fn attach_tab(
         }));
         unsafe {
             let _ = core.add_NewWindowRequested(&h, &mut token);
+        }
+
+        // window.close() (a popup done signing in).
+        let s = shared.clone();
+        let h = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            if s.is_current(tab, generation) {
+                let s2 = s.clone();
+                super::post_ui(move || s2.emit(EngineEvent::CloseRequested { tab }));
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_WindowCloseRequested(&h, &mut token);
         }
 
         // Network: offline test hosts, Shields, agent lite mode.
@@ -658,6 +673,7 @@ pub(crate) fn attach_tab(
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             unsafe { args.ProcessFailedKind(&mut kind)? };
+            super::trace(&format!("[crash] tab {} kind {}", tab.0, kind.0));
             if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                 || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
                 || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED)
@@ -1149,6 +1165,49 @@ pub(crate) fn set_memory_low(view: &tauri::Webview, low: bool) {
             });
         }
     });
+}
+
+/// Give `view` the page's background colour as its own, so a frame drawn
+/// before the page paints (showing the tab again) is that colour, not
+/// white: no flash on dark sites.
+pub(crate) fn match_background(view: &tauri::Webview) {
+    const JS: &str = "(() => { for (const e of [document.body, document.documentElement]) { \
+        if (!e) continue; const c = getComputedStyle(e).backgroundColor; \
+        const m = c.match(/rgba?\\(([\\d.]+),\\s*([\\d.]+),\\s*([\\d.]+)(?:,\\s*([\\d.]+))?/); \
+        if (m && (m[4] === undefined || +m[4] > 0.9)) return [+m[1], +m[2], +m[3]].join(','); } \
+        return matchMedia('(prefers-color-scheme: dark)').matches && getComputedStyle(document.documentElement).colorScheme.includes('dark') ? '18,18,18' : '255,255,255'; })()";
+    let v = view.clone();
+    devtools(
+        view,
+        "Runtime.evaluate",
+        &json!({"expression": JS, "returnByValue": true}).to_string(),
+        move |r| {
+            let Some(rgb) = r
+                .ok()
+                .and_then(|j| j["result"]["value"].as_str().map(str::to_owned))
+            else {
+                return;
+            };
+            let parts: Vec<u8> = rgb
+                .split(',')
+                .filter_map(|p| p.trim().parse().ok())
+                .collect();
+            let [r, g, b] = parts[..] else { return };
+            super::trace(&format!("[switch] page colour {r},{g},{b}"));
+            super::post_ui(move || {
+                let _ = v.with_webview(move |pw| unsafe {
+                    if let Ok(c2) = pw.controller().cast::<ICoreWebView2Controller2>() {
+                        let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                            A: 255,
+                            R: r,
+                            G: g,
+                            B: b,
+                        });
+                    }
+                });
+            });
+        },
+    );
 }
 
 /// Pause a hidden tab the way Edge's sleeping tabs do: WebView2 suspends
@@ -1658,6 +1717,130 @@ pub(crate) fn set_cloak(hwnd: HWND, on: bool) {
 /// `hwnd` is the window in front (has the keyboard).
 pub(crate) fn is_foreground(hwnd: HWND) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd }
+}
+
+/// A popup the shell is making a window for: WebView2 waits (deferral)
+/// until the new page view is handed over.
+struct PendingPopup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    env: ICoreWebView2Environment,
+}
+
+thread_local! {
+    static POPUPS: RefCell<std::collections::HashMap<u64, PendingPopup>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// How long the shell has to hand over a popup view before WebView2's own
+/// popup window is used instead.
+const POPUP_WAIT_MS: u64 = 5000;
+
+fn defer_popup(
+    s: &Arc<Shared>,
+    tab: TabId,
+    sender: Option<&ICoreWebView2>,
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+    url: String,
+) {
+    let env = sender
+        .and_then(|c| c.cast::<ICoreWebView2_2>().ok())
+        .and_then(|c| unsafe { c.Environment() }.ok());
+    let (Some(env), Ok(deferral)) = (env, unsafe { args.GetDeferral() }) else {
+        // WebView2's own popup window.
+        let _ = unsafe { args.SetHandled(false) };
+        return;
+    };
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let size = unsafe { args.WindowFeatures() }.ok().and_then(|f| {
+        let mut has = BOOL::default();
+        let (mut w, mut h) = (0u32, 0u32);
+        unsafe {
+            let _ = f.HasSize(&mut has);
+            let _ = f.Width(&mut w);
+            let _ = f.Height(&mut h);
+        }
+        (has.as_bool() && w > 0 && h > 0).then_some((w, h))
+    });
+    POPUPS.with(|p| {
+        p.borrow_mut().insert(
+            id,
+            PendingPopup {
+                args: args.clone(),
+                deferral,
+                env,
+            },
+        );
+    });
+    // After this handler returns: making a view inside it deadlocks.
+    let s2 = s.clone();
+    let url = if url.is_empty() {
+        "about:blank".to_owned()
+    } else {
+        url
+    };
+    super::post_ui(move || {
+        s2.emit(EngineEvent::PopupWindowRequested {
+            tab,
+            popup: id,
+            url,
+            size,
+        });
+    });
+    post_ui_local_delayed(POPUP_WAIT_MS, move || cancel_popup(id));
+}
+
+/// The opener's environment, for the popup's view (it must share it).
+pub(crate) fn popup_env(id: u64) -> Option<ICoreWebView2Environment> {
+    POPUPS.with(|p| p.borrow().get(&id).map(|p| p.env.clone()))
+}
+
+/// Hand the popup's new view to the page that opened it. False if the
+/// popup is gone (it waited too long and WebView2 showed its own).
+pub(crate) fn finish_popup(id: u64, core: &ICoreWebView2) -> bool {
+    let Some(p) = POPUPS.with(|p| p.borrow_mut().remove(&id)) else {
+        return false;
+    };
+    let ok = unsafe { p.args.SetNewWindow(core) }.is_ok();
+    unsafe {
+        let _ = p.args.SetHandled(true);
+        let _ = p.deferral.Complete();
+    }
+    super::trace(&format!("[popup] handed over {id} ok {ok}"));
+    if ok {
+        super::POPUPS_HANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok
+}
+
+/// Give `view` to the popup `id` once WebView2 has made it; if the popup
+/// already went to WebView2's own window, load `url` as a page instead.
+pub(crate) fn hand_popup(view: &tauri::Webview, id: u64, url: String) {
+    super::trace(&format!("[popup] view made for {id}"));
+    let r = view.with_webview(move |pw| {
+        let Ok(core) = (unsafe { pw.controller().CoreWebView2() }) else {
+            super::trace(&format!("[popup] no core for {id}"));
+            return;
+        };
+        if !finish_popup(id, &core) {
+            let _ = unsafe { core.Navigate(&HSTRING::from(url.as_str())) };
+        }
+    });
+    if let Err(e) = r {
+        super::trace(&format!("[popup] with_webview {id}: {e}"));
+    }
+}
+
+/// No dsurf window came: WebView2's own popup window opens.
+pub(crate) fn cancel_popup(id: u64) {
+    if let Some(p) = POPUPS.with(|p| p.borrow_mut().remove(&id)) {
+        super::trace(&format!("[popup] fallback {id}"));
+        unsafe {
+            let _ = p.args.SetHandled(false);
+            let _ = p.deferral.Complete();
+        }
+    }
 }
 
 /// Whether `window.open` asked for a popup window rather than a tab: it

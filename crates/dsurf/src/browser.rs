@@ -3100,6 +3100,51 @@ impl Browser {
         Some(window)
     }
 
+    /// A page's popup (sign-in, payment): a little window in the opener's
+    /// profile, sized as asked, whose page view the opener gets back from
+    /// `window.open`. If this fails the engine shows WebView2's own popup.
+    fn open_popup_window(
+        &mut self,
+        engine: &mut WebEngine,
+        opener: TabId,
+        popup: u64,
+        url: &str,
+        size: Option<(u32, u32)>,
+    ) -> Option<WindowId> {
+        log(&format!("dsurf: popup {popup} from tab {}", opener.0));
+        let profile = engine.tab_state(opener).ok()?.profile;
+        let window = engine
+            .open_window(profile)
+            .map_err(|e| log(&format!("dsurf: popup window: {e}")))
+            .ok()?;
+        let mut model = Model::default();
+        model.compact = true;
+        self.windows.insert(window, model);
+        self.little.insert(window);
+        let (w, h) = size.unwrap_or((500, 640));
+        let clamp = |v: u32, lo: i32, hi: i32| i32::try_from(v).unwrap_or(hi).clamp(lo, hi);
+        engine.window_center(window, clamp(w, 360, 1400) + 16, clamp(h, 320, 1000) + 40);
+        let tab = engine
+            .open_tab(
+                window,
+                url,
+                TabOptions {
+                    profile: Some(profile),
+                    popup: Some(popup),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| log(&format!("dsurf: popup window: {e}")))
+            .ok()?;
+        self.meta.insert(tab, Meta::default());
+        self.openers.insert(tab, opener);
+        if let Some(m) = self.windows.get_mut(&window) {
+            m.add_tab(tab, false);
+        }
+        self.apply(engine, window);
+        Some(window)
+    }
+
     /// Move a little window's page to the main window and close it.
     fn expand_little(&mut self, engine: &mut WebEngine, window: WindowId) {
         let url = self
@@ -3718,6 +3763,36 @@ impl Browser {
                     }
                     if let Some(new) = self.open_tab(engine, w, &url, background) {
                         self.openers.insert(new, tab);
+                    }
+                }
+                true
+            }
+            EngineEvent::PopupWindowRequested {
+                tab,
+                popup,
+                url,
+                size,
+            } => {
+                self.open_popup_window(engine, tab, popup, &url, size);
+                true
+            }
+            EngineEvent::CloseRequested { tab } => {
+                // A popup closing itself (window.close after signing in):
+                // its little window goes with it.
+                if let Some(w) = self.window_of(tab) {
+                    let alone = self
+                        .windows
+                        .get(&w)
+                        .is_some_and(|m| m.all_tabs().len() <= 1);
+                    if alone && self.little.contains(&w) {
+                        engine.window_close(w);
+                    } else {
+                        self.run(
+                            engine,
+                            w,
+                            "close_tab",
+                            &json!({"cmd": "close_tab", "tab": tab.0}),
+                        );
                     }
                 }
                 true
