@@ -29,12 +29,33 @@ impl Browser {
                         engine.focus_tab(tab);
                     }
                     None => {
+                        let twin = self.open_twin(engine, &url);
                         if let Some(tab) = self.open_tab(engine, window, &url, false) {
                             engine.focus_tab(tab);
+                            if let Some(old) = twin {
+                                self.offer_twin(engine, window, tab, old);
+                            }
                         }
                     }
                 }
                 self.end_peek(engine, window);
+                true
+            }
+            "twin_switch" => {
+                // "Already open": back to the first tab, the new one closes.
+                let to = v["to"].as_u64().map(TabId);
+                if let (Some(new), Some(old)) = (tab, to)
+                    && let Some(w) = self.window_of(old)
+                {
+                    self.close_tab(engine, new);
+                    if let Some(m) = self.windows.get_mut(&w) {
+                        m.activate(old);
+                    }
+                    self.apply(engine, w);
+                    engine.window_show(w);
+                    engine.focus_tab(old);
+                    self.dirty.insert(w);
+                }
                 true
             }
             "drop_link" => {
@@ -422,7 +443,14 @@ impl Browser {
                         _ => 0.0,
                     };
                     let _ = engine.set_zoom(tab, level.clamp(-4.0, 5.0));
+                    self.remember_zoom(engine, tab);
                     self.dirty.insert(window);
+                }
+                false
+            }
+            "dark_site_toggle" => {
+                if let Some(tab) = tab {
+                    self.toggle_dark_site(engine, window, tab);
                 }
                 false
             }

@@ -3190,6 +3190,23 @@ impl WebEngine {
         let _ = url;
     }
 
+    /// Pause (or resume) a running download; false if it cannot.
+    pub fn pause_download(&self, id: u32, pause: bool) -> bool {
+        let url = self
+            .shared
+            .state()
+            .downloads
+            .get(&id)
+            .map(|(_, u)| u.clone());
+        #[cfg(windows)]
+        return url.is_some_and(|u| win::pause_download(&u, pause));
+        #[cfg(not(windows))]
+        {
+            let _ = (url, pause);
+            false
+        }
+    }
+
     pub fn start_download(&self, tab: TabId, url: &str) -> Result<()> {
         validate_url(url)?;
         let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
@@ -3224,6 +3241,26 @@ impl WebEngine {
             .get(&tab)
             .map(|t| t.zoom)
             .ok_or(EngineError::UnknownTab(tab))
+    }
+
+    /// Delete the cookies of `tab`'s profile except those of `keep` sites
+    /// (Settings › Privacy › Clear cookies when dsurf closes). `done` runs
+    /// with the number deleted (0 where the backend cannot).
+    pub fn clear_cookies(
+        &self,
+        tab: TabId,
+        keep: Vec<String>,
+        done: impl FnOnce(usize) + Send + 'static,
+    ) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        #[cfg(windows)]
+        win::clear_cookies(&v, keep, done);
+        #[cfg(not(windows))]
+        {
+            let _ = (v, keep);
+            done(0);
+        }
+        Ok(())
     }
 
     pub fn show_devtools(&self, tab: TabId) -> Result<()> {

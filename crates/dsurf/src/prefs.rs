@@ -121,6 +121,14 @@ pub struct Prefs {
     pub memory_mode: String,
     /// Sites (hosts) whose tabs are never paused or unloaded.
     pub awake_sites: Vec<String>,
+    /// Sites shown dark by dsurf (their own design has no dark mode).
+    pub dark_sites: Vec<String>,
+    /// Zoom remembered per site (Chromium zoom level; 0 = 100%).
+    pub site_zoom: BTreeMap<String, f64>,
+    /// Delete cookies (sign-ins) when dsurf closes, except `keep_cookies`.
+    pub clear_cookies_on_exit: bool,
+    /// Sites whose cookies stay when `clear_cookies_on_exit` is on.
+    pub keep_cookies: Vec<String>,
     // ---- Glance
     pub glance: bool,
     /// "alt" | "ctrl" | "shift" | "meta".
@@ -222,6 +230,10 @@ impl Default for Prefs {
             sleep_after_minutes: 30,
             memory_mode: "balanced".into(),
             awake_sites: Vec::new(),
+            dark_sites: Vec::new(),
+            site_zoom: BTreeMap::new(),
+            clear_cookies_on_exit: false,
+            keep_cookies: Vec::new(),
             sleep_30_migrated: true,
             glance: true,
             glance_trigger: "alt".into(),
@@ -431,6 +443,24 @@ impl Prefs {
             .filter(|h| !h.is_empty() && seen.insert(h.clone()))
             .take(200)
             .collect();
+        for list in [&mut self.dark_sites, &mut self.keep_cookies] {
+            let mut seen = std::collections::HashSet::new();
+            *list = list
+                .iter()
+                .map(|s| site_host(s))
+                .filter(|h| !h.is_empty() && seen.insert(h.clone()))
+                .take(500)
+                .collect();
+        }
+        self.site_zoom
+            .retain(|h, z| !h.is_empty() && z.is_finite() && *z != 0.0);
+        for z in self.site_zoom.values_mut() {
+            *z = z.clamp(-4.0, 5.0);
+        }
+        while self.site_zoom.len() > 500 {
+            let first = self.site_zoom.keys().next().cloned().unwrap_or_default();
+            self.site_zoom.remove(&first);
+        }
         if !(self.home_url.starts_with("https://") || self.home_url.starts_with("http://")) {
             self.home_url = "https://duckduckgo.com/".into();
         }
@@ -518,6 +548,9 @@ impl Prefs {
             "memory_mode": self.memory_mode,
             "tab_sleep": self.tab_sleep,
             "awake_sites": self.awake_sites,
+            "dark_sites": self.dark_sites,
+            "clear_cookies_on_exit": self.clear_cookies_on_exit,
+            "keep_cookies": self.keep_cookies,
             "motion": self.motion,
             "passwords_never": self.passwords_never,
             "archive_after_hours": self.archive_after_hours,
@@ -1079,6 +1112,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ),
     ("toggle_split", "Toggle split view", "Ctrl+Shift+S"),
     ("pip", "Picture in picture (video)", "Ctrl+Shift+]"),
+    (
+        "agent_summarize",
+        "Summarize this page (agent)",
+        "Ctrl+Shift+U",
+    ),
     ("shortcut_sheet", "All keyboard shortcuts", "Ctrl+/"),
     (
         "device_preview",

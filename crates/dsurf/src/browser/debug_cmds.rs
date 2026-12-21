@@ -34,7 +34,9 @@ impl Browser {
             // log the answer.
             #[cfg(debug_assertions)]
             "debug_eval" => {
-                let js = std::env::var("DSURF_DEBUG_JS").unwrap_or_else(|_| "location.href".into());
+                let js = v["js"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                    std::env::var("DSURF_DEBUG_JS").unwrap_or_else(|_| "location.href".into())
+                });
                 if let Some(t) = self.windows.get(&window).and_then(Model::active)
                     && let Ok(call) = engine.devtools_call(
                         t,

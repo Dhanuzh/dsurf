@@ -31,6 +31,12 @@ use crate::{ENGINE, log};
 
 mod agent_cmds;
 mod calendar;
+
+/// `YYYY-MM-DD` of the day `days` after 1970-01-01 (backup file names).
+pub(crate) fn backup_day(days: i64) -> String {
+    let n = calendar::ymd(days);
+    format!("{:04}-{:02}-{:02}", n / 10_000, n / 100 % 100, n % 100)
+}
 pub(crate) use calendar::ics_utc;
 mod debug_cmds;
 mod extensions;
@@ -44,6 +50,7 @@ mod pagetext;
 mod panels;
 mod passwords;
 mod shared;
+mod site_prefs;
 mod stores;
 mod suggest;
 mod sync;
@@ -153,7 +160,7 @@ struct Schedule {
     next_at: u64,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -268,6 +275,9 @@ struct Download {
     /// When it started (Unix secs).
     #[serde(default)]
     at: u64,
+    /// Paused by the user (in progress, not receiving).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
 }
 
 /// The desktop's "open with the default app" command.
@@ -334,6 +344,12 @@ pub struct Browser {
     last_gesture: HashMap<TabId, std::time::Instant>,
     /// Page-text captures for full-text history: call → (profile, url).
     text_calls: HashMap<dsurf_engine::CallId, (String, String)>,
+    /// http password checks waiting for their page's answer.
+    http_pw_calls: HashMap<dsurf_engine::CallId, (TabId, String)>,
+    /// http pages already warned about (once per page and run).
+    http_pw_warned: HashSet<String>,
+    /// Cookies left from a close that did not clear them were looked at.
+    cookies_checked: bool,
     /// The last site-permission list (Settings; the selftest reads it).
     site_perms_last: String,
     /// "Compare my open tabs": page-text calls, gathering, and the result.
@@ -738,7 +754,7 @@ pub(crate) fn open_folder(dir: &std::path::Path) {
 }
 
 /// Reveal a downloaded file in the system file manager.
-fn show_in_folder(path: &str) {
+pub(crate) fn show_in_folder(path: &str) {
     let p = std::path::Path::new(path);
     if !p.exists() {
         return;
@@ -1659,6 +1675,9 @@ impl Browser {
             pip_toggle_calls: HashMap::new(),
             last_gesture: HashMap::new(),
             text_calls: HashMap::new(),
+            http_pw_calls: HashMap::new(),
+            http_pw_warned: HashSet::new(),
+            cookies_checked: false,
             site_perms_last: String::new(),
             compare_calls: HashMap::new(),
             compare_pending: HashMap::new(),
@@ -3497,6 +3516,9 @@ impl Browser {
     /// Returns true if the session should be saved.
     fn on_engine_event(&mut self, engine: &mut WebEngine, event: EngineEvent) -> bool {
         let is_commit = matches!(event, EngineEvent::NavigationCommitted { .. });
+        if let EngineEvent::NavigationCommitted { tab, url } = &event {
+            self.site_on_commit(engine, *tab, url);
+        }
         if let EngineEvent::LoadingChanged {
             tab,
             loading: false,
@@ -3600,6 +3622,13 @@ impl Browser {
                         .ok()
                         .and_then(|r| r["result"]["value"].as_str().map(str::to_owned));
                     self.compare_part(engine, window, i, text.map(|t| (title, url, t)));
+                    return false;
+                }
+                if let Some((t, url)) = self.http_pw_calls.remove(&call) {
+                    let has = result
+                        .ok()
+                        .is_some_and(|r| r["result"]["value"].as_bool() == Some(true));
+                    self.http_pw_answer(engine, t, url, has);
                     return false;
                 }
                 if let Some((key, url)) = self.text_calls.remove(&call) {
@@ -3875,6 +3904,9 @@ impl Browser {
                         d.received = received;
                         d.total = total;
                         d.state.clone_from(&state);
+                        if settled {
+                            d.paused = false;
+                        }
                         if !path.is_empty() {
                             d.path.clone_from(&path);
                             d.name.clone_from(&name);
@@ -3892,6 +3924,7 @@ impl Browser {
                                 state,
                                 url,
                                 at: now_secs(),
+                                paused: false,
                             },
                         );
                         self.downloads.truncate(100);
@@ -3974,6 +4007,7 @@ impl Browser {
                 if !loading {
                     crate::perf::page_loaded();
                     self.capture_page_text(engine, tab);
+                    self.site_on_load(engine, tab);
                 }
                 // A Chrome Web Store page learns what is installed.
                 if !loading
@@ -4278,6 +4312,10 @@ impl Browser {
                 {
                     self.announce_update(engine, window);
                     self.announce_crash_notes(engine, window);
+                    if !self.cookies_checked {
+                        self.cookies_checked = true;
+                        self.clear_cookies_missed(engine);
+                    }
                 }
                 false
             }
@@ -4332,7 +4370,12 @@ impl Browser {
                 let Some(url) = omnibox::resolve_input(text, &search_template()) else {
                     return false;
                 };
-                self.open_tab(engine, window, &url, false);
+                let twin = self.open_twin(engine, &url);
+                if let Some(new) = self.open_tab(engine, window, &url, false)
+                    && let Some(old) = twin
+                {
+                    self.offer_twin(engine, window, new, old);
+                }
                 true
             }
             // A link dragged onto the sidebar from a page: a new tab (in a

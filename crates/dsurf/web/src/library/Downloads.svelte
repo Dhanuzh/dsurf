@@ -57,6 +57,7 @@
         </div>
         <div class="acts">
           {#if d.state === "in_progress"}
+            <button class="btn" onclick={() => { api(d.paused ? "download_resume" : "download_pause", { id: d.id }); refresh(300); }}><Icon name={d.paused ? "play" : "pause"} cls="sm" />{d.paused ? "Resume" : "Pause"}</button>
             <button class="btn" title="Remove from list" onclick={() => api("download_cancel", { id: d.id })}><Icon name="x" cls="sm" />Cancel</button>
           {:else}
             {#if d.state === "complete"}

@@ -22,6 +22,12 @@
     I.result = null;
     api("import_run", { browser: src.id, profile: prof ? prof.id : "", ...I.what });
   }
+  let backupFile: HTMLInputElement;
+  function restorePicked() {
+    const f = backupFile.files && backupFile.files[0];
+    if (!f) return;
+    f.text().then((t) => { api("backup_restore", { text: t }); backupFile.value = ""; });
+  }
 </script>
 
 <p class="lead">Bring your bookmarks, history and pinned sites from the browser you used before. They go into {into ? `the “${into.name}” profile` : "the default profile"} (the profile of the current space). Passwords and cookies are never read.</p>
@@ -87,3 +93,14 @@
     <button class="btn" onclick={() => api("open_library")}>Open Library</button>
   </div>
 {/if}
+
+<h2>Back up dsurf</h2>
+<div class="group">
+  <Row title="Back up everything" desc="Settings, bookmarks, spaces and open tabs, notes, tasks, chats and history in one file in Downloads. Passwords are not included: they stay in your system keychain." k="backup export everything settings bookmarks">
+    <button class="btn" onclick={() => api("backup_export")}>Back up…</button>
+  </Row>
+  <Row title="Restore a backup" desc="Puts a dsurf backup file back. It takes effect when dsurf next starts, and replaces what is there now." k="restore backup import everything">
+    <input type="file" accept=".json,application/json" hidden bind:this={backupFile} onchange={restorePicked} />
+    <button class="btn" onclick={() => backupFile.click()}>Restore…</button>
+  </Row>
+</div>

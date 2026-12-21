@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.23 (2026-12-22)
+
+### Sites remember how you like them
+- **Zoom per site**: zoom a site in or out once and dsurf uses that zoom whenever you open it again; reset it to go back to 100%.
+- **Dark mode for any site**: command bar › *Dark mode for this site* shows a site without its own dark theme dark, with pictures and video left as they are. Turn it off the same way, or remove the site in Settings › Privacy › Dark sites.
+
+### Tabs
+- **Find a tab by what is on its page**: the Ctrl+L search also matches the text of your open tabs, not only their titles and addresses.
+- **Already open**: opening a page that is open in another tab offers *Switch to it*.
+- **Mute other tabs** (tab menu and command bar) silences every other tab playing sound.
+- **Group this site's tabs in a folder** (tab menu and command bar) gathers the loose tabs of a site into one folder named after it.
+
+### Privacy and safety
+- **Clear cookies when dsurf closes** (Settings › Privacy › Cookies), with a list of sites that stay signed in. If dsurf could not do it while closing (Alt+F4, shutdown), it does it as it next starts.
+- **Password on a page that is not secure**: on a plain `http` page with a password field, dsurf warns that what is typed there can be read on the network.
+
+### Downloads
+- **Pause and resume** a download from the sidebar or the Downloads page.
+
+### Agent
+- **Summarize this page** (Ctrl+Shift+U) and **Ask about this page…** in the command bar.
+
+### Back up and restore
+- Settings › Import › **Back up dsurf** puts your settings, bookmarks, spaces and open tabs, notes, tasks, chats and history in one file in Downloads; **Restore** puts a backup back when dsurf next starts. Passwords are not in it (they stay in your system keychain).
+
+### Already there
+- Hover a tab for a preview, picture in picture (Ctrl+Shift+]), copy a clean link, full-page screenshots, PDF and image viewing, and site permissions (Settings › Privacy) were already in dsurf.
+
 ## 0.0.22 (2026-12-21)
 
 ### Sign-in popups in a dsurf window

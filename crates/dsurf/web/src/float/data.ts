@@ -84,6 +84,11 @@ export const COMMANDS: [string, string, string][] = [
   ["Close unpinned tabs in this workspace", "close_unpinned", "Ctrl+Shift+K"],
   ["Tidy up: close tabs untouched for 30 minutes", "tidy_up", "Ctrl+Alt+K"],
   ["Close duplicate tabs", "close_duplicates", ""],
+  ["Mute other tabs", "mute_others", ""],
+  ["Summarize this page", "agent_summarize", "Ctrl+Shift+U"],
+  ["Ask about this page…", "agent_ask", ""],
+  ["Dark mode for this site (on/off)", "dark_site_toggle", ""],
+  ["Group this site's tabs in a folder", "group_site", ""],
   ["Unload (sleep) this workspace", "unload_workspace", ""],
   ["Unload all other workspaces", "unload_other_workspaces", ""],
   ["Zap an element (hide it on this site)", "zap", ""],
@@ -221,6 +226,7 @@ export const ASK: Record<string, [string, string]> = {
   shared_folder_new: ["Name for the shared folder", "Team links"],
   shared_folder_join: ["Path of the shared .dsurf.json file (or its folder)", ""],
   rename_tab: ["Tab name (empty = page title)", ""],
+  agent_ask: ["Ask about this page (for example: where does it mention pricing?)", ""],
 };
 export const TARGET_ICON: Record<string, string> = {
   email: "envelope-simple", x: "x-logo", bluesky: "butterfly", reddit: "reddit-logo", linkedin: "linkedin-logo",

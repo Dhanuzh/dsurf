@@ -331,7 +331,13 @@ impl Browser {
                 false
             }
             "window_close" => {
-                engine.window_close(window);
+                self.close_window_clearing(engine, window);
+                false
+            }
+            "window_close_now" => {
+                if self.windows.contains_key(&window) {
+                    engine.window_close(window);
+                }
                 false
             }
             _ => return None,

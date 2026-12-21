@@ -412,6 +412,49 @@ impl Browser {
                 self.refresh_settings(engine);
                 false
             }
+            "backup_export" => {
+                let Some(root) = crate::profile_root() else {
+                    return Some(false);
+                };
+                // Settings and bookmarks on disk first: some are written
+                // in the background.
+                self.save_history();
+                crate::bgwrite::flush(3);
+                match crate::backup::export(root, &crate::downloads_dir()) {
+                    Ok((path, n)) => {
+                        crate::browser::show_in_folder(&path.to_string_lossy());
+                        self.toast(
+                            engine,
+                            window,
+                            &format!(
+                                "Backed up {n} files to Downloads (passwords stay in the keychain)"
+                            ),
+                        );
+                    }
+                    Err(e) => self.toast(engine, window, &format!("Backup failed: {e}")),
+                }
+                false
+            }
+            "backup_restore" => {
+                let Some(root) = crate::profile_root() else {
+                    return Some(false);
+                };
+                match crate::backup::stage(root, text) {
+                    Ok(n) => self.toast_action(
+                        engine,
+                        window,
+                        &format!("{n} files will be restored when dsurf next starts"),
+                        "Quit dsurf now",
+                        "quit_app",
+                    ),
+                    Err(e) => self.toast(engine, window, &e),
+                }
+                false
+            }
+            "quit_app" => {
+                dsurf_engine_tauri::quit();
+                false
+            }
             "mods_export" => {
                 let mine: Vec<Mod> =
                     prefs::with(|p| p.mods.iter().filter(|m| !m.builtin).cloned().collect());

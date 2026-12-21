@@ -545,9 +545,13 @@ impl Browser {
                 }
                 false
             }
-            "agent_ask" => {
+            "agent_ask" | "agent_summarize" => {
                 // Command bar: "Ask the agent: …" opens the panel and asks.
-                let q = text.trim().to_owned();
+                let q = if cmd == "agent_summarize" {
+                    "Summarize this page in a few short bullet points: what it is about and anything I should know.".to_owned()
+                } else {
+                    text.trim().to_owned()
+                };
                 if q.is_empty() {
                     return Some(false);
                 }

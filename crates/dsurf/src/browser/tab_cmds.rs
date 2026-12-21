@@ -162,6 +162,61 @@ impl Browser {
                 self.toast(engine, window, &msg);
                 true
             }
+            "mute_others" => {
+                // Every tab but this one (or the one in front) goes quiet.
+                let keep = tab.or_else(|| self.windows.get(&window).and_then(Model::active));
+                let mut n = 0;
+                let all: Vec<TabId> = self.windows.values().flat_map(Model::all_tabs).collect();
+                for t in all {
+                    if Some(t) != keep && !engine.is_audio_muted(t) && self.playing.contains(&t) {
+                        let _ = engine.set_audio_muted(t, true);
+                        n += 1;
+                    }
+                }
+                let msg = match n {
+                    0 => "No other tab is playing sound".to_owned(),
+                    1 => "Muted 1 tab".to_owned(),
+                    n => format!("Muted {n} tabs"),
+                };
+                self.toast(engine, window, &msg);
+                self.dirty
+                    .extend(self.windows.keys().copied().collect::<Vec<_>>());
+                true
+            }
+            "group_site" => {
+                // This tab and the other loose tabs of its site go into a
+                // folder named after the site.
+                let Some(t) = tab else { return Some(false) };
+                let host_of = |x: TabId| {
+                    engine
+                        .tab_state(x)
+                        .ok()
+                        .and_then(|s| omnibox::host_of(&s.current().url).map(str::to_owned))
+                        .map(|h| h.trim_start_matches("www.").to_owned())
+                };
+                let Some(host) = host_of(t) else {
+                    self.toast(engine, window, "This tab has no site to group by");
+                    return Some(false);
+                };
+                let m = self.windows.get_mut(&window).expect("window");
+                let same: Vec<TabId> = m
+                    .unpinned()
+                    .into_iter()
+                    .filter(|x| host_of(*x).as_deref() == Some(host.as_str()))
+                    .collect();
+                if same.len() < 2 {
+                    self.toast(engine, window, &format!("No other {host} tabs to group"));
+                    return Some(false);
+                }
+                let n = same.len();
+                self.windows
+                    .get_mut(&window)
+                    .expect("window")
+                    .add_folder(&host, &same);
+                self.toast(engine, window, &format!("Grouped {n} {host} tabs"));
+                self.dirty.insert(window);
+                true
+            }
             "close_duplicates" => {
                 let m = self.windows.get_mut(&window).expect("window");
                 let visible = m.visible();
@@ -283,6 +338,21 @@ impl Browser {
                 }
                 false
             }
+            "download_pause" | "download_resume" => {
+                let pause = cmd == "download_pause";
+                if let Some(id) = v
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|i| u32::try_from(i).ok())
+                    && engine.pause_download(id, pause)
+                    && let Some(d) = self.downloads.iter_mut().find(|d| d.id == id)
+                {
+                    d.paused = pause;
+                    let all: Vec<WindowId> = self.windows.keys().copied().collect();
+                    self.dirty.extend(all);
+                }
+                true
+            }
             "download_cancel" | "download_show" | "downloads_clear" | "download_open"
             | "download_remove" | "download_retry" => {
                 let id = v
@@ -385,11 +455,18 @@ impl Browser {
                 } else {
                     store.bookmarks.search(text, 5)
                 };
+                // Open tabs found by the text on their page.
+                let texts = if cmd == "history_search" && text.trim().len() > 1 {
+                    store.page_text.search(text, 40)
+                } else {
+                    Vec::new()
+                };
                 let list = serde_json::to_value(&hits).unwrap_or(Value::Null);
                 let marks = serde_json::to_value(&marks).unwrap_or(Value::Null);
+                let texts = serde_json::to_value(&texts).unwrap_or(Value::Null);
                 engine.float_execute(
                     window,
-                    &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks})"),
+                    &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks}, {texts})"),
                 );
                 if cmd == "history_search" {
                     self.web_suggest(window, text, true);

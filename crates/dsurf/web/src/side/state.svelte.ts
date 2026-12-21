@@ -194,6 +194,7 @@ export function tabMenu(tab: Json, section: string, x: number, y: number): void 
   items.push("-");
   items.push(["Reload tab", () => api("reload", { tab: tab.id }), "arrow-clockwise", { kbd: tab.id === S.active ? "Ctrl+R" : "" }]);
   items.push([tab.muted ? "Unmute tab" : "Mute tab", () => api("media_mute", { tab: tab.id }), tab.muted ? "speaker-high" : "speaker-slash"]);
+  items.push(["Mute other tabs", () => api("mute_others", { tab: tab.id }), "speaker-slash"]);
   items.push([section === "essential" ? "Remove from Essentials" : `Add to Essentials (${essCount}/12)`, () => api("toggle_essential", { tab: tab.id }), "star",
     { disabled: section !== "essential" && essCount >= 12 }]);
   items.push("-");
@@ -208,6 +209,7 @@ export function tabMenu(tab: Json, section: string, x: number, y: number): void 
   if (folders.length) { move.push({ head: "Folder" }); for (const f of folders) move.push([f.name, () => api("move_to_folder", { tab: tab.id, folder: f.id }), "folder-simple"]); }
   if (move.length) move.push("-");
   move.push(["New folder with this tab", () => ask("Folder name", "Folder", "new_folder", { tab: tab.id }), "folder-open"]);
+  if (section === "tabs" || section === "") move.push(["Group this site's tabs in a folder", () => api("group_site", { tab: tab.id }), "folder-simple"]);
   items.push(["Move tab", null, "arrows-left-right", { sub: move }]);
   items.push(["Share", null, "export", { sub: [
     ["Share…", () => api("share", { tab: tab.id }), "share-network"],

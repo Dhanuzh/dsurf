@@ -40,6 +40,8 @@ export const bar = new Bar();
 let S: Json = null;
 let ask: Json = null; // {label, cmd, args, secret} in ask mode
 let historyHits: Json[] = [];
+/** Open pages whose text holds the query (switch to them by content). */
+let textHits = new Set<string>();
 let bookmarkHits: Json[] = [];
 let bmFolder: Json = null;
 let historyFor: string | null = null;
@@ -240,9 +242,11 @@ export function build(): void {
       const m = score(t.title || "", q);
       const inUrl = q && (t.url || "").toLowerCase().includes(q.toLowerCase());
       const clear = m.s && (!q || (t.title || "").toLowerCase().includes(q.toLowerCase()) || wordMatch(t.title || "", q));
-      if (clear || inUrl) {
+      const inText = !!q && historyFor === q && textHits.has(t.url);
+      if (clear || inUrl || inText) {
         tabs.push({ group: "Switch to tab", text: t.title || t.url, host: shortUrl(t.url), action: "Switch to Tab", fav: t, key: "tab:" + t.id,
-          rank: m.s + (inUrl ? 4 : 0), run: () => api("activate", { tab: t.id }) });
+          sub: !clear && !inUrl ? "Text on the page" : undefined,
+          rank: m.s + (inUrl ? 4 : 0) + (inText && !clear && !inUrl ? 1 : 0), run: () => api("activate", { tab: t.id }) });
       }
     }
     if (q) tabs.sort((a, b) => b.rank! - a.rank!);
@@ -532,12 +536,13 @@ export const bridge = {
     build();
     bar.q.focus();
   },
-  historyResults(q: string, list: Json, marks: Json) {
+  historyResults(q: string, list: Json, marks: Json, textUrls?: Json) {
     const now = rawValue().trim().replace(/^[*^%]\s*/, "");
     if (bar.mode !== "history" && q !== now) return; // stale
     historyFor = q;
     historyHits = Array.isArray(list) ? list : [];
     bookmarkHits = Array.isArray(marks) ? marks : [];
+    textHits = new Set(Array.isArray(textUrls) ? textUrls : []);
     if (filled === null) tryFill();
     updateSiteHint();
     build();

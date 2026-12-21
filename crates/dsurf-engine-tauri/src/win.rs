@@ -1232,6 +1232,54 @@ pub(crate) fn suspend(view: &tauri::Webview) {
     });
 }
 
+/// Delete the cookies of `view`'s profile except those of `keep` sites
+/// (a host or any of its subdomains); `done` gets how many went.
+pub(crate) fn clear_cookies(
+    view: &tauri::Webview,
+    keep: Vec<String>,
+    done: impl FnOnce(usize) + Send + 'static,
+) {
+    let _ = view.with_webview(move |pw| unsafe {
+        let Some(manager) = pw
+            .controller()
+            .CoreWebView2()
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_2>().ok())
+            .and_then(|c| c.CookieManager().ok())
+        else {
+            done(0);
+            return;
+        };
+        let m2 = manager.clone();
+        let h = webview2_com::GetCookiesCompletedHandler::create(Box::new(move |_, list| {
+            let mut gone = 0;
+            if let Some(list) = list {
+                let mut n = 0u32;
+                let _ = list.Count(&mut n);
+                for i in 0..n {
+                    let Ok(c) = list.GetValueAtIndex(i) else {
+                        continue;
+                    };
+                    let domain = string(|p| c.Domain(p))
+                        .trim_start_matches('.')
+                        .to_ascii_lowercase();
+                    let kept = keep
+                        .iter()
+                        .any(|k| domain == *k || domain.ends_with(&format!(".{k}")));
+                    if !kept && m2.DeleteCookie(&c).is_ok() {
+                        gone += 1;
+                    }
+                }
+                super::trace(&format!("[cookies] {n} found, {gone} deleted"));
+            }
+            done(gone);
+            Ok(())
+        }));
+        // An empty URI lists every cookie of the profile.
+        let _ = manager.GetCookies(windows_core::w!(""), &h);
+    });
+}
+
 /// Wake a tab paused by [`suspend`] (nothing if it was not).
 pub(crate) fn resume(view: &tauri::Webview) {
     let _ = view.with_webview(move |pw| unsafe {
@@ -1461,6 +1509,17 @@ pub(crate) fn cancel_download(url: &str) {
     if let Some(op) = op {
         let _ = unsafe { op.Cancel() };
     }
+}
+
+/// Pause or resume a running download.
+pub(crate) fn pause_download(url: &str, pause: bool) -> bool {
+    let op = DOWNLOADS.with(|d| {
+        d.borrow()
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, op)| op.clone())
+    });
+    op.is_some_and(|op| unsafe { if pause { op.Pause() } else { op.Resume() }.is_ok() })
 }
 
 /// Bring a child view to the front of its siblings.

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod acp;
 mod agent_host;
 mod agent_log;
+mod backup;
 mod bgwrite;
 mod browser;
 mod control;
@@ -4015,6 +4016,7 @@ fn start_shields(root_cache_path: &std::path::Path) -> Arc<dsurf_shields::Shield
 /// Interactive mode with dsurf's own Zen-style UI (Alloy-style views:
 /// several tabs per window, split view, sidebar).
 fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool) {
+    backup::apply_pending(&root_cache_path);
     prefs::init(root_cache_path.join("prefs.json"));
     let _ = PROFILE_ROOT.set(root_cache_path.clone());
     remove_orphan_profiles(&root_cache_path);

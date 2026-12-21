@@ -470,6 +470,7 @@
         {#if failed}
           <button class="mini" title="Retry" aria-label="Retry" onclick={(e) => { e.stopPropagation(); api("download_retry", { id: d.id }); }}><Icon name="arrow-clockwise" cls="sm" /></button><button class="mini" title="Remove from the list" aria-label="Remove from the list" onclick={(e) => { e.stopPropagation(); api("download_remove", { id: d.id }); }}><Icon name="x" cls="sm" /></button>
         {:else}
+          {#if inProg}<button class="mini" title={d.paused ? "Resume" : "Pause"} aria-label={d.paused ? "Resume" : "Pause"} onclick={(e) => { e.stopPropagation(); api(d.paused ? "download_resume" : "download_pause", { id: d.id }); }}><Icon name={d.paused ? "play" : "pause"} cls="sm" /></button>{/if}
           <button class="mini" title={inProg ? "Cancel" : "Show in folder"} aria-label={inProg ? "Cancel" : "Show in folder"} onclick={(e) => { e.stopPropagation(); api(inProg ? "download_cancel" : "download_show", { id: d.id }); }}><Icon name={inProg ? "x" : "folder-open"} cls="sm" /></button>
         {/if}
       </div>

@@ -85,7 +85,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
 }
 
 /// `YYYYMMDD` as a number for the day `days` after 1970-01-01.
-fn ymd(days: i64) -> u32 {
+pub(crate) fn ymd(days: i64) -> u32 {
     let (y, m, d) = civil(days);
     (y.clamp(0, 9999) as u32) * 10_000 + m * 100 + d
 }

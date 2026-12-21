@@ -3,13 +3,23 @@
   import Toggle from "../ui/Toggle.svelte";
   import Seg from "../ui/Seg.svelte";
   import { app } from "../state.svelte";
-  import { api } from "../../lib/bridge";
+  import { api, setPref } from "../../lib/bridge";
   import { words } from "../../lib/actions";
   import { onMount } from "svelte";
 
   // Camera, microphone, location, notifications… sites were allowed or blocked.
   onMount(() => api("site_permissions_get"));
   const MODES: [string, string][] = [["off", "Off"], ["standard", "Standard"], ["aggressive", "Aggressive"]];
+  const keep = $derived((app.D.prefs.keep_cookies || []) as string[]);
+  const dark = $derived((app.D.prefs.dark_sites || []) as string[]);
+  let keepSite = $state("");
+  function addKeep(e: Event) {
+    e.preventDefault();
+    const s = keepSite.trim();
+    if (!s) return;
+    setPref({ keep_cookies: [...keep, s] });
+    keepSite = "";
+  }
 </script>
 
 <h2>Shields</h2>
@@ -46,6 +56,33 @@
     {/each}
   {/if}
 </div>
+<h2>Cookies</h2>
+<div class="group">
+  <Toggle key="clear_cookies_on_exit" title="Clear cookies when dsurf closes" desc="Signs you out of sites and forgets what they stored in cookies, except the sites below. If dsurf could not do it while closing (Alt+F4, shutdown), it does it as it next starts." />
+  {#if app.D.prefs.clear_cookies_on_exit}
+    <Row title="Keep cookies for" desc="These sites (and their subdomains) stay signed in." k="keep cookies sites signed in">
+      <form class="keep-add" onsubmit={addKeep}>
+        <input class="input" style="width: 200px" aria-label="Site to keep signed in" placeholder="github.com" bind:value={keepSite} />
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </Row>
+    {#each keep as s (s)}
+      <Row title={s} desc="Stays signed in" k="keep cookies site">
+        <button class="btn" onclick={() => setPref({ keep_cookies: keep.filter((x) => x !== s) })}>Remove</button>
+      </Row>
+    {/each}
+  {/if}
+</div>
+{#if dark.length}
+  <h2>Dark sites</h2>
+  <div class="group">
+    {#each dark as s (s)}
+      <Row title={s} desc="Shown dark by dsurf (command bar: Dark mode for this site)" k="dark mode site">
+        <button class="btn" onclick={() => setPref({ dark_sites: dark.filter((x) => x !== s) })}>Remove</button>
+      </Row>
+    {/each}
+  </div>
+{/if}
 <h2>History</h2>
 <div class="group">
   <Row title="Clear history" desc="Forget pages visited in the last…" k="clear history forget browsing data">
@@ -55,3 +92,7 @@
   </Row>
   <Toggle key="clear_history_on_exit" title="Clear history when dsurf closes" />
 </div>
+
+<style>
+  .keep-add { display: flex; gap: var(--space-2, 8px); align-items: center; }
+</style>
