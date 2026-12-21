@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.20 (2026-12-21)
+
+### Fixed
+- **YouTube is no longer blank with the full uBlock lists.** 0.0.19 fixed it for the scripts coming back in a different order, but with uBlock's lists the ad blocker also returns a slightly different *set* of YouTube scripts on each call, so dsurf still restarted the page again and again. Each site's script is now worked out once and kept, and a page is restarted at most once every 5 seconds whatever happens.
+
+### Tabs: paused before unloaded
+- **Background tabs are paused first** after your "Pause background tabs after" time (never sooner than you chose; 30 minutes by default). Pausing uses the same feature as Edge's sleeping tabs: most of the tab's memory is freed and it comes back instantly, without a reload.
+- **Unloaded only much later**: a paused tab is unloaded (reloads when opened) after three times that time, or sooner only when the PC is low on memory.
+- **Your two most recent background tabs always stay ready**, along with tabs showing picture-in-picture and sites you allow to send notifications (mail, chat), so they keep notifying.
+- **Background tab memory** in Settings › Tabs: Save memory, Balanced or Keep ready.
+- **Always keep awake**: a list of sites in Settings › Tabs whose tabs are never paused or unloaded.
+- dsurf now also listens to Windows' own low-memory signal.
+- A background tab whose page crashed (often Windows taking memory back) goes quietly to sleep and reloads when you open it, instead of showing an error.
+- Paused tabs have a slightly quieter icon in the sidebar; hovering says whether a tab is paused or asleep.
+
+### Lighter
+- The page view dsurf keeps ready for your next new tab is let go after 3 minutes without browsing (it holds a web process); the next new tab makes another.
+
 ## 0.0.19 (2026-12-20)
 
 ### Fixed

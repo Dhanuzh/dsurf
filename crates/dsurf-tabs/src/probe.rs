@@ -1,5 +1,5 @@
-//! Page probe: ask a live page whether it is playing audio or holds unsaved
-//! form input, so the governor never freezes or sleeps it.
+//! Page probe: ask a live page whether it is playing audio, showing
+//! picture in picture, allowed to notify, or holds unsaved form input, so the governor never freezes or sleeps it.
 //!
 //! Sent as `Runtime.evaluate` over the engine's in-process DevTools channel.
 //! Frozen pages cannot run it, so the governor probes hidden tabs before the
@@ -13,6 +13,10 @@ use crate::Protection;
 pub const EXPRESSION: &str = r#"(() => {
   const media = [...document.querySelectorAll('audio, video')];
   const audio = media.some(m => !m.paused && !m.ended && !m.muted && m.volume > 0 && m.readyState > 2);
+  // Picture in picture, and sites allowed to notify (mail, chat): pausing
+  // them would stop the video or the notifications.
+  const live = !!document.pictureInPictureElement
+    || (typeof Notification !== 'undefined' && Notification.permission === 'granted');
   const fields = [...document.querySelectorAll('input, textarea')];
   const edited = fields.some(f => {
     if (f.type === 'checkbox' || f.type === 'radio') return f.checked !== f.defaultChecked;
@@ -25,7 +29,7 @@ pub const EXPRESSION: &str = r#"(() => {
   const art = md && md.artwork && md.artwork.length ? String(md.artwork[md.artwork.length - 1].src || '') : '';
   const meta = md ? { title: String(md.title || '').slice(0, 200), artist: String(md.artist || '').slice(0, 200),
     art: /^https:/.test(art) ? art.slice(0, 2000) : '' } : null;
-  return { audio, form: edited || !!editable, meta };
+  return { audio, form: edited || !!editable, live, meta };
 })()"#;
 
 /// `Runtime.evaluate` parameters for the probe.
@@ -44,6 +48,9 @@ pub fn apply(reply: &Value, mut current: Protection) -> Protection {
     }
     if let Some(f) = v.get("form").and_then(Value::as_bool) {
         current.unsaved_form = f;
+    }
+    if let Some(l) = v.get("live").and_then(Value::as_bool) {
+        current.live = l;
     }
     current
 }

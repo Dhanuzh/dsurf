@@ -551,8 +551,15 @@ pub(crate) fn profile_root() -> Option<&'static PathBuf> {
     PROFILE_ROOT.get()
 }
 
-/// Settings › Tabs: put hidden tabs to sleep after `minutes` (0 = never).
-pub(crate) fn set_sleep_after(minutes: u32) {
+/// Settings › Tabs: pause hidden tabs after `minutes` (0 = never); they
+/// are unloaded after a multiple of that, which the memory mode sets
+/// along with how many recent tabs stay ready.
+pub(crate) fn set_sleep_after(minutes: u32, mode: &str) {
+    let (warm, factor) = match mode {
+        "save" => (1, 2),
+        "ready" => (5, 8),
+        _ => (dsurf_tabs::WARM_TABS, dsurf_tabs::SLEEP_FACTOR),
+    };
     let after = if minutes == 0 {
         // Effectively never (memory pressure still discards).
         std::time::Duration::from_secs(10 * 365 * 24 * 3600)
@@ -561,8 +568,9 @@ pub(crate) fn set_sleep_after(minutes: u32) {
     };
     GOVERNOR.with(|g| {
         let mut g = g.borrow_mut();
-        g.policy.sleep_after = after;
         g.policy.freeze_after = after;
+        g.policy.sleep_after = after.saturating_mul(factor as u32);
+        g.policy.warm = warm;
     });
 }
 
@@ -3252,6 +3260,29 @@ END:VCALENDAR\r\n",
     pump_until("the page loads in the New tab's place", 10, || {
         eval_str(went, "location.href") == "https://b.test/from-start"
     });
+    // A paused background tab frees its memory (WebView2 suspends it) and
+    // comes back as it was, without a reload.
+    #[cfg(windows)]
+    {
+        assert_eq!(eval_str(went, "(window.__kept = 'yes')"), "yes");
+        let other = model()
+            .all_tabs()
+            .into_iter()
+            .find(|t| *t != went && with_engine(|e| e.ui_tab_page(*t)).is_none())
+            .expect("another page tab");
+        cmd(serde_json::json!({"cmd": "activate", "tab": other.0}));
+        pump_until("switched away", 10, || model().active() == Some(other));
+        let before = dsurf_engine_tauri::suspend_count();
+        with_engine(|e| e.set_lifecycle(went, dsurf_engine::Lifecycle::Frozen)).expect("pause");
+        pump_until("WebView2 suspends the paused tab", 10, || {
+            dsurf_engine_tauri::suspend_count() > before
+        });
+        cmd(serde_json::json!({"cmd": "activate", "tab": went.0}));
+        pump_until("the paused tab wakes as it was", 10, || {
+            eval_str(went, "window.__kept || 'reloaded'") == "yes"
+        });
+        eprintln!("dsurf selftest: a paused tab is suspended and wakes without a reload");
+    }
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
     pump_until("start page pref off", 10, || prefs::with(|p| !p.start_page));
     cmd(serde_json::json!({"cmd": "new_tab"}));
@@ -4095,6 +4126,20 @@ fn governor_tick() {
                 }
             }
             let tabs = g.known_tabs();
+            // Settings › Tabs › Always keep awake.
+            let awake = prefs::with(|p| p.awake_sites.clone());
+            for &tab in &tabs {
+                let on = engine.tab_state(tab).is_ok_and(|st| {
+                    st.history
+                        .get(st.history_index)
+                        .is_some_and(|h| awake.iter().any(|s| prefs::url_on_site(&h.url, s)))
+                });
+                let mut p = g.protection(tab);
+                if p.keep_awake != on {
+                    p.keep_awake = on;
+                    g.set_protection(tab, p);
+                }
+            }
             let actions = g.tick(engine, &tabs, now, pressure);
             // Probe hidden tabs for audio / edited forms before their freeze
             // deadline. Frozen and asleep tabs cannot run scripts.

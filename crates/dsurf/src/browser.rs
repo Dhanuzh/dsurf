@@ -3983,6 +3983,19 @@ impl Browser {
                 }
                 true
             }
+            // A background tab whose renderer died (often Windows taking
+            // memory back) just goes to sleep: it reloads when opened,
+            // instead of showing an error page.
+            EngineEvent::TabCrashed { tab }
+                if engine
+                    .tab_state(tab)
+                    .is_ok_and(|st| st.lifecycle != Lifecycle::Active) =>
+            {
+                log(&format!("dsurf: background tab {} crashed; asleep", tab.0));
+                let _ = engine.set_lifecycle(tab, Lifecycle::Discarded);
+                self.mark(tab);
+                false
+            }
             EngineEvent::LifecycleChanged { tab, .. } | EngineEvent::TabCrashed { tab } => {
                 self.mark(tab);
                 false

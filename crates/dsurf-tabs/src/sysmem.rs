@@ -44,11 +44,22 @@ pub fn current_pressure() -> Option<Pressure> {
         return None;
     }
     let used = 1.0 - available as f64 / total as f64;
-    Some(Pressure::from_used_fraction(used))
+    let from_use = Pressure::from_used_fraction(used);
+    // Windows' own low-memory signal (what Edge and Zephium listen to):
+    // when it is up, renderers are about to be trimmed or killed anyway.
+    Some(if imp::os_says_low() {
+        Pressure::Critical
+    } else {
+        from_use
+    })
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
+    pub fn os_says_low() -> bool {
+        false
+    }
+
     pub fn physical_memory() -> Option<(u64, u64)> {
         parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
     }
@@ -93,10 +104,35 @@ mod imp {
         }
         Some((status.ullTotalPhys, status.ullAvailPhys))
     }
+
+    /// Windows' low-memory resource notification is signalled.
+    pub fn os_says_low() -> bool {
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::Memory::{
+            CreateMemoryResourceNotification, LowMemoryResourceNotification,
+            QueryMemoryResourceNotification,
+        };
+        // The handle lives for the whole process (kept as an integer).
+        static LOW: OnceLock<usize> = OnceLock::new();
+        let h = *LOW.get_or_init(|| {
+            // SAFETY: plain call; a null handle means unavailable.
+            unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) as usize }
+        });
+        if h == 0 {
+            return false;
+        }
+        let mut state = 0;
+        // SAFETY: a live notification handle and a valid out pointer.
+        unsafe { QueryMemoryResourceNotification(h as _, &mut state) != 0 && state != 0 }
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
+    pub fn os_says_low() -> bool {
+        false
+    }
+
     pub fn physical_memory() -> Option<(u64, u64)> {
         None
     }

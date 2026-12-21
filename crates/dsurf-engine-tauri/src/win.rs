@@ -351,6 +351,7 @@ pub(crate) fn attach_tab(
             if !s.is_current(tab, generation) {
                 return Ok(());
             }
+            s.state().last_browse = Some(std::time::Instant::now());
             if let Some(filter) = &s.config.request_filter
                 && let Some(clean) = filter.rewrite_navigation(&url)
                 && clean != url
@@ -378,7 +379,9 @@ pub(crate) fn attach_tab(
             super::trace(&format!(
                 "[nav] script changed {changed} new doc {new_document}"
             ));
-            if changed && new_document {
+            // Never loop: a page restarted for its script a moment ago
+            // loads with whatever script it has now.
+            if changed && new_document && !renavigated_lately(tab.0, &url) {
                 unsafe { args.SetCancel(true)? };
                 renavigate(&core, &args, tab, generation, url);
             }
@@ -833,6 +836,28 @@ fn renavigate_now(core: &ICoreWebView2, key: (u64, u64), completed: Option<u64>)
     }
 }
 
+thread_local! {
+    /// Tab → (URL, when) of its last restart for a changed script.
+    static RESTARTED: RefCell<std::collections::HashMap<u64, (String, std::time::Instant)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Whether `tab` was restarted for its script on `url` in the last few
+/// seconds; if not, notes this restart.
+fn renavigated_lately(tab: u64, url: &str) -> bool {
+    RESTARTED.with(|r| {
+        let mut r = r.borrow_mut();
+        let now = std::time::Instant::now();
+        r.retain(|_, (_, at)| now.duration_since(*at).as_secs() < 5);
+        if r.get(&tab).is_some_and(|(u, _)| u == url) {
+            super::trace(&format!("[nav] script changed again, loading anyway {url}"));
+            return true;
+        }
+        r.insert(tab, (url.to_owned(), now));
+        false
+    })
+}
+
 /// The script's lines in a fixed order, to tell whether two scripts are
 /// the same apart from order.
 fn script_key(source: &str) -> String {
@@ -1101,6 +1126,40 @@ pub(crate) fn set_memory_low(view: &tauri::Webview, low: bool) {
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
             });
+        }
+    });
+}
+
+/// Pause a hidden tab the way Edge's sleeping tabs do: WebView2 suspends
+/// its renderer (timers and scripts stop, most memory is freed) and it
+/// wakes, without a reload, on [`resume`] or when shown. WebView2 refuses
+/// pages that play sound or hold a camera or microphone.
+pub(crate) fn suspend(view: &tauri::Webview) {
+    let _ = view.with_webview(move |pw| unsafe {
+        if let Ok(core) = pw.controller().CoreWebView2()
+            && let Ok(c3) =
+                core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3>()
+        {
+            let h = webview2_com::TrySuspendCompletedHandler::create(Box::new(|r, done| {
+                super::trace(&format!("[life] suspend {} {}", r.is_ok(), done));
+                if r.is_ok() && done {
+                    super::SUSPENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            }));
+            let _ = c3.TrySuspend(&h);
+        }
+    });
+}
+
+/// Wake a tab paused by [`suspend`] (nothing if it was not).
+pub(crate) fn resume(view: &tauri::Webview) {
+    let _ = view.with_webview(move |pw| unsafe {
+        if let Ok(core) = pw.controller().CoreWebView2()
+            && let Ok(c3) =
+                core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3>()
+        {
+            let _ = c3.Resume();
         }
     });
 }

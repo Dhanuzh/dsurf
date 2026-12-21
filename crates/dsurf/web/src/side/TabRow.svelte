@@ -16,8 +16,9 @@
     const t = (S.essentials || []).concat(...S.workspaces.map((w: Json) => (w.tabs || []).concat(w.pinned || [], ...(w.folders || []).map((f: Json) => f.tabs || []))))
       .find((x: Json) => x && x.id === tab.id) || tab;
     tip = `${label(t)}\n${t.url}` + (t.blocked ? `\n${t.blocked} requests blocked` : "") +
-      (t.mem && t.lifecycle !== "discarded" ? `\n${t.mem} MB memory` : "") +
-      (t.lifecycle !== "active" ? `\n(${t.lifecycle === "discarded" ? "asleep" : t.lifecycle})` : "");
+      (t.mem && (t.lifecycle === "active" || t.lifecycle === "hidden") ? `\n${t.mem} MB memory` : "") +
+      (t.lifecycle === "frozen" ? "\nPaused: memory freed, wakes instantly"
+        : t.lifecycle === "discarded" ? "\nAsleep: unloaded, reloads when opened" : "");
   }
   function click(e: MouseEvent) {
     if ((e.ctrlKey || e.metaKey) && S.active && S.active !== tab.id) api("split", { tabs: [S.active, tab.id] });

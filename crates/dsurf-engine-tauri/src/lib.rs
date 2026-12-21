@@ -276,6 +276,14 @@ pub fn engine_version() -> String {
     }
 }
 
+/// Background tabs WebView2 has suspended (paused) so far.
+static SUSPENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times a paused tab was suspended by WebView2 (self-test).
+pub fn suspend_count() -> u64 {
+    SUSPENDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[allow(dead_code)]
 fn trace(msg: &str) {
     if std::env::var_os("DSURF_TRACE").is_some() {
@@ -331,6 +339,9 @@ struct State {
     /// A ready page view per window and profile: (label, its binding).
     /// Spare views made ahead: (window, profile, dsurf's own page?).
     spares: HashMap<(WindowId, ProfileId, bool), (String, ViewBind)>,
+    /// When a page last started loading (any tab): spares are let go once
+    /// browsing has been quiet for [`SPARE_QUIET_MS`].
+    last_browse: Option<std::time::Instant>,
 }
 
 /// The tab (and its generation) a page view's events belong to; `None`
@@ -359,6 +370,10 @@ fn dock_labels(label: &str) -> [String; 2] {
 
 /// How long after a tab gets its view the next spare is made.
 const SPARE_DELAY_MS: u64 = 1500;
+/// A spare no tab took is let go once no page has started loading for
+/// this long (it holds a renderer process); the next new tab makes one.
+const SPARE_QUIET_MS: u64 = 3 * 60 * 1000;
+
 /// No input for this long (ms) counts as idle for making a spare.
 #[cfg(windows)]
 const SPARE_IDLE_MS: u32 = 900;
@@ -1712,7 +1727,37 @@ fn spare_when_idle(
                 .shared
                 .state()
                 .spares
-                .insert((window, profile, ui), (label, bind));
+                .insert((window, profile, ui), (label.clone(), bind));
+            release_spare_when_quiet(engine.shared, (window, profile, ui), label);
+        }
+    });
+}
+
+/// Close the spare `label` once browsing has been quiet for
+/// [`SPARE_QUIET_MS`], unless a tab took it first.
+fn release_spare_when_quiet(shared: Arc<Shared>, key: (WindowId, ProfileId, bool), label: String) {
+    post_ui_delayed(SPARE_QUIET_MS, move || {
+        let quiet = {
+            let mut st = shared.state();
+            if st.spares.get(&key).is_none_or(|(l, _)| *l != label) {
+                return; // taken or replaced
+            }
+            let quiet = st
+                .last_browse
+                .is_none_or(|t| t.elapsed().as_millis() >= u128::from(SPARE_QUIET_MS));
+            if quiet {
+                st.spares.remove(&key);
+            }
+            quiet
+        };
+        if !quiet {
+            release_spare_when_quiet(shared, key, label);
+            return;
+        }
+        let engine = WebEngine { shared };
+        if let Some(v) = engine.view(&label) {
+            trace(&format!("[spare] let go {label}"));
+            let _ = v.close();
         }
     });
 }
@@ -3895,12 +3940,26 @@ impl Engine for WebEngine {
                     } else {
                         "active"
                     };
+                    if current == Lifecycle::Frozen {
+                        win::resume(v);
+                    }
                     if target == Lifecycle::Frozen || current == Lifecycle::Frozen {
+                        let (v2, s2) = (v.clone(), self.shared.clone());
+                        let freeze = target == Lifecycle::Frozen;
                         win::devtools(
                             v,
                             "Page.setWebLifecycleState",
                             &json!({"state": state}).to_string(),
-                            |_| {},
+                            // Then free its memory too (still hidden and
+                            // still meant to be paused).
+                            move |_| {
+                                let paused = s2.state().tabs.get(&tab).is_some_and(|t| {
+                                    !t.visible && t.lifecycle == Lifecycle::Frozen
+                                });
+                                if freeze && paused {
+                                    win::suspend(&v2);
+                                }
+                            },
                         );
                     }
                 }
@@ -3921,6 +3980,7 @@ impl Engine for WebEngine {
                 if current == Lifecycle::Frozen
                     && let Some(v) = &view
                 {
+                    win::resume(v);
                     win::devtools(
                         v,
                         "Page.setWebLifecycleState",

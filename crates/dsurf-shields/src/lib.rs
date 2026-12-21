@@ -74,6 +74,10 @@ pub struct Shields {
     resources: RwLock<Vec<adblock::resources::Resource>>,
     /// Elements the user zapped: site → CSS selectors.
     user_hides: RwLock<HashMap<String, Vec<String>>>,
+    /// Page scripts by host, for the current engine. adblock-rust can
+    /// return a different set of scriptlets for the same page on each call;
+    /// a stable script lets the browser tell when it really changed.
+    page_scripts: RwLock<HashMap<String, Option<String>>>,
 }
 
 impl std::fmt::Debug for Shields {
@@ -139,6 +143,7 @@ impl Shields {
             stats: Stats::default(),
             resources: RwLock::new(Vec::new()),
             user_hides: RwLock::new(HashMap::new()),
+            page_scripts: RwLock::new(HashMap::new()),
         }
     }
 
@@ -150,6 +155,7 @@ impl Shields {
             engine.use_resources(resources);
         }
         *self.engine.write().expect("engine lock") = Arc::new(engine);
+        self.page_scripts.write().expect("scripts lock").clear();
         self.rule_count.store(lists, Ordering::Relaxed);
     }
 
@@ -234,6 +240,8 @@ impl Shields {
                 *guard = Arc::new(fresh);
             }
         }
+        drop(guard);
+        self.page_scripts.write().expect("scripts lock").clear();
         Ok(n)
     }
 
@@ -292,9 +300,18 @@ impl Shields {
         if self.mode_for_host(host_of(url)) == Mode::Off {
             return None;
         }
+        let host = host_of(url).to_ascii_lowercase();
+        if let Some(script) = self.page_scripts.read().expect("scripts lock").get(&host) {
+            return script.clone();
+        }
         let engine = Arc::clone(&self.engine.read().expect("engine lock"));
         let script = engine.url_cosmetic_resources(url).injected_script;
-        (!script.trim().is_empty()).then_some(script)
+        let script = (!script.trim().is_empty()).then_some(script);
+        let mut cache = self.page_scripts.write().expect("scripts lock");
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.entry(host).or_insert(script).clone()
     }
 
     /// Number of lists compiled into the current engine.

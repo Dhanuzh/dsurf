@@ -112,6 +112,11 @@ pub struct Prefs {
     pub sleep_after_minutes: u32,
     /// Set once the 0.1.3 move from 10 to 30 minutes has been applied.
     pub sleep_30_migrated: bool,
+    /// Background tab memory: "save" | "balanced" | "ready" (how many
+    /// recent tabs stay ready and how long paused tabs stay loaded).
+    pub memory_mode: String,
+    /// Sites (hosts) whose tabs are never paused or unloaded.
+    pub awake_sites: Vec<String>,
     // ---- Glance
     pub glance: bool,
     /// "alt" | "ctrl" | "shift" | "meta".
@@ -210,6 +215,8 @@ impl Default for Prefs {
             restore_pinned_on_start: false,
             ctrl_tab_mru: false,
             sleep_after_minutes: 30,
+            memory_mode: "balanced".into(),
+            awake_sites: Vec::new(),
             sleep_30_migrated: true,
             glance: true,
             glance_trigger: "alt".into(),
@@ -404,6 +411,17 @@ impl Prefs {
             .retain(|s| !s.host.is_empty() && matches!(s.rule.as_str(), "allow" | "ask" | "block"));
         self.agent_sites.truncate(200);
         self.sleep_after_minutes = self.sleep_after_minutes.min(24 * 60);
+        if !matches!(self.memory_mode.as_str(), "save" | "balanced" | "ready") {
+            self.memory_mode = "balanced".into();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.awake_sites = self
+            .awake_sites
+            .iter()
+            .map(|s| site_host(s))
+            .filter(|h| !h.is_empty() && seen.insert(h.clone()))
+            .take(200)
+            .collect();
         if !(self.home_url.starts_with("https://") || self.home_url.starts_with("http://")) {
             self.home_url = "https://duckduckgo.com/".into();
         }
@@ -488,6 +506,8 @@ impl Prefs {
             "agent_sites": self.agent_sites,
             "passwords_offer": self.passwords_offer,
             "naps": self.naps,
+            "memory_mode": self.memory_mode,
+            "awake_sites": self.awake_sites,
             "motion": self.motion,
             "passwords_never": self.passwords_never,
             "archive_after_hours": self.archive_after_hours,
@@ -949,6 +969,25 @@ b.style.cssText='position:fixed;right:28px;bottom:28px;z-index:2147483647;paddin
 b.onclick=act;document.body.appendChild(b);}
 paint();};
 document.addEventListener('DOMContentLoaded',sync);setInterval(sync,700);})();"#;
+
+/// A site as typed in Settings (`https://mail.google.com/x`, `www.x.com`)
+/// as a bare lowercase host.
+pub fn site_host(raw: &str) -> String {
+    let raw = raw.trim();
+    let host = dsurf_tabs::omnibox::host_of(raw).map_or_else(
+        || raw.split('/').next().unwrap_or("").to_owned(),
+        str::to_owned,
+    );
+    host.trim_start_matches("www.").to_ascii_lowercase()
+}
+
+/// Whether `url`'s host is `site` or one of its subdomains.
+pub fn url_on_site(url: &str, site: &str) -> bool {
+    dsurf_tabs::omnibox::host_of(url).is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        h == site || h.ends_with(&format!(".{site}"))
+    })
+}
 
 /// Early document script for a navigation (engine page hook): Glance with
 /// the chosen modifier, plus the site's boost.

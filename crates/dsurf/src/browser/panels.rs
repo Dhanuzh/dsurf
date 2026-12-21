@@ -931,8 +931,8 @@ impl Browser {
             };
             engine.set_download_dir(dir);
         }
-        if has("sleep_after_minutes") {
-            crate::set_sleep_after(p.sleep_after_minutes);
+        if has("sleep_after_minutes") || has("memory_mode") {
+            crate::set_sleep_after(p.sleep_after_minutes, &p.memory_mode);
         }
         if has("naps") {
             crate::set_naps(p.naps);

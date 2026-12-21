@@ -41,6 +41,10 @@ pub struct Policy {
     /// Naps: only this many background tabs keep running; older hidden
     /// tabs are frozen after [`NAP_AFTER`]. 0 = off.
     pub keep_running: usize,
+    /// The most recently used background tabs stay ready for instant
+    /// switching: timers never pause or unload them (critical memory
+    /// pressure still may).
+    pub warm: usize,
 }
 
 /// Under high memory pressure a background tab is frozen (kept loaded, not
@@ -48,17 +52,25 @@ pub struct Policy {
 /// nothing: on small machines it is the normal state.
 pub const PRESSURE_GRACE: Duration = Duration::from_secs(5 * 60);
 
+/// A paused tab is unloaded after this many times the pause delay.
+pub const SLEEP_FACTOR: u64 = 3;
+
+/// Background tabs kept ready by default (see [`Policy::warm`]).
+pub const WARM_TABS: usize = 2;
+
 /// How long a background tab past [`Policy::keep_running`] runs before its nap.
 pub const NAP_AFTER: Duration = Duration::from_secs(60);
 
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            // Like Zen/Firefox: no early freeze step (a background tab keeps
-            // running until it is unloaded); memory pressure still freezes.
+            // No early step: a background tab keeps running for 30 min. Then
+            // it is paused (WebView2 suspends it: memory freed, wakes
+            // instantly without a reload) and unloaded only much later.
             freeze_after: Duration::from_secs(30 * 60),
-            sleep_after: Duration::from_secs(30 * 60),
+            sleep_after: Duration::from_secs(SLEEP_FACTOR * 30 * 60),
             keep_running: 0,
+            warm: WARM_TABS,
         }
     }
 }
@@ -72,6 +84,8 @@ pub struct Protection {
     pub in_split_view: bool,
     /// User chose "keep awake" for this tab or its site.
     pub keep_awake: bool,
+    /// Picture in picture, or a site allowed to send notifications.
+    pub live: bool,
 }
 
 impl Protection {
@@ -81,6 +95,7 @@ impl Protection {
             || self.agent_active
             || self.in_split_view
             || self.keep_awake
+            || self.live
     }
 }
 
@@ -115,10 +130,20 @@ pub fn plan(now: Instant, tabs: &[TabInfo], pressure: Pressure, policy: &Policy)
     idle.sort_by_key(|t| t.last_active);
 
     let idle_for = |t: &TabInfo| now.saturating_duration_since(t.last_active);
+    // The most recent few background tabs stay ready (not under critical
+    // pressure, where the alternative is Windows killing renderers).
+    let warm: Vec<TabId> = idle
+        .iter()
+        .rev()
+        .filter(|t| t.lifecycle == Lifecycle::Hidden)
+        .take(policy.warm)
+        .map(|t| t.tab)
+        .collect();
+    let timers = |t: &TabInfo| !warm.contains(&t.tab);
 
     let mut sleep: Vec<TabId> = idle
         .iter()
-        .filter(|t| idle_for(t) >= policy.sleep_after)
+        .filter(|t| timers(t) && idle_for(t) >= policy.sleep_after)
         .map(|t| t.tab)
         .collect();
     if pressure == Pressure::Critical {
@@ -145,6 +170,7 @@ pub fn plan(now: Instant, tabs: &[TabInfo], pressure: Pressure, policy: &Policy)
         .iter()
         .filter(|t| t.lifecycle == Lifecycle::Hidden)
         .filter(|t| !sleep.contains(&t.tab))
+        .filter(|t| timers(t))
         .filter(|t| {
             (pressure >= Pressure::High && idle_for(t) >= PRESSURE_GRACE)
                 || idle_for(t) >= policy.freeze_after
@@ -274,7 +300,31 @@ mod tests {
             freeze_after: Duration::from_secs(2 * 60),
             sleep_after: Duration::from_secs(10 * 60),
             keep_running: 0,
+            warm: 0,
         }
+    }
+
+    #[test]
+    fn the_most_recent_background_tabs_stay_ready() {
+        let now = Instant::now() + MIN * 600;
+        let p = Policy::default();
+        let tabs = [
+            tab(1, Lifecycle::Hidden, 40, now),  // warm (most recent)
+            tab(2, Lifecycle::Hidden, 50, now),  // warm
+            tab(3, Lifecycle::Hidden, 60, now),  // paused
+            tab(4, Lifecycle::Frozen, 80, now),  // stays paused
+            tab(5, Lifecycle::Frozen, 200, now), // unloaded
+        ];
+        assert_eq!(
+            plan(now, &tabs, Pressure::None, &p),
+            vec![Action::Freeze(TabId(3)), Action::Sleep(TabId(5))]
+        );
+        // High memory pressure keeps them ready too.
+        assert!(
+            !plan(now, &tabs, Pressure::High, &p)
+                .iter()
+                .any(|a| matches!(a, Action::Freeze(TabId(1 | 2))))
+        );
     }
 
     #[test]
@@ -300,9 +350,10 @@ mod tests {
     }
 
     #[test]
-    fn default_has_no_early_freeze() {
+    fn default_pauses_at_30_min_and_unloads_later() {
         let p = Policy::default();
-        assert_eq!(p.freeze_after, p.sleep_after);
+        assert_eq!(p.freeze_after, Duration::from_secs(30 * 60));
+        assert_eq!(p.sleep_after, p.freeze_after * SLEEP_FACTOR as u32);
     }
 
     #[test]
@@ -350,6 +401,10 @@ mod tests {
             },
             Protection {
                 keep_awake: true,
+                ..Default::default()
+            },
+            Protection {
+                live: true,
                 ..Default::default()
             },
         ] {
