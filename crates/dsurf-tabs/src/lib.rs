@@ -45,6 +45,10 @@ pub struct Policy {
     /// switching: timers never pause or unload them (critical memory
     /// pressure still may).
     pub warm: usize,
+    /// Tab sleep on: idle timers and high memory pressure pause and unload
+    /// background tabs. Off (the default, like Firefox and Safari): tabs
+    /// keep running; only critical memory pressure unloads any.
+    pub timers: bool,
 }
 
 /// Under high memory pressure a background tab is frozen (kept loaded, not
@@ -71,6 +75,7 @@ impl Default for Policy {
             sleep_after: Duration::from_secs(SLEEP_FACTOR * 30 * 60),
             keep_running: 0,
             warm: WARM_TABS,
+            timers: false,
         }
     }
 }
@@ -139,7 +144,7 @@ pub fn plan(now: Instant, tabs: &[TabInfo], pressure: Pressure, policy: &Policy)
         .take(policy.warm)
         .map(|t| t.tab)
         .collect();
-    let timers = |t: &TabInfo| !warm.contains(&t.tab);
+    let timers = |t: &TabInfo| policy.timers && !warm.contains(&t.tab);
 
     let mut sleep: Vec<TabId> = idle
         .iter()
@@ -170,11 +175,12 @@ pub fn plan(now: Instant, tabs: &[TabInfo], pressure: Pressure, policy: &Policy)
         .iter()
         .filter(|t| t.lifecycle == Lifecycle::Hidden)
         .filter(|t| !sleep.contains(&t.tab))
-        .filter(|t| timers(t))
         .filter(|t| {
-            (pressure >= Pressure::High && idle_for(t) >= PRESSURE_GRACE)
-                || idle_for(t) >= policy.freeze_after
-                || napping(t)
+            // Naps are their own opt-in, so they work with tab sleep off.
+            napping(t)
+                || (timers(t)
+                    && ((pressure >= Pressure::High && idle_for(t) >= PRESSURE_GRACE)
+                        || idle_for(t) >= policy.freeze_after))
         })
         .map(|t| t.tab)
         .collect();
@@ -301,13 +307,17 @@ mod tests {
             sleep_after: Duration::from_secs(10 * 60),
             keep_running: 0,
             warm: 0,
+            timers: true,
         }
     }
 
     #[test]
     fn the_most_recent_background_tabs_stay_ready() {
         let now = Instant::now() + MIN * 600;
-        let p = Policy::default();
+        let p = Policy {
+            timers: true,
+            ..Policy::default()
+        };
         let tabs = [
             tab(1, Lifecycle::Hidden, 40, now),  // warm (most recent)
             tab(2, Lifecycle::Hidden, 50, now),  // warm
@@ -354,6 +364,22 @@ mod tests {
         let p = Policy::default();
         assert_eq!(p.freeze_after, Duration::from_secs(30 * 60));
         assert_eq!(p.sleep_after, p.freeze_after * SLEEP_FACTOR as u32);
+        assert!(!p.timers, "tab sleep is off unless the user turns it on");
+    }
+
+    #[test]
+    fn sleep_off_only_critical_pressure_unloads() {
+        let now = Instant::now() + MIN * 6000;
+        let p = Policy::default();
+        let tabs: Vec<_> = (1..=4)
+            .map(|i| tab(i, Lifecycle::Hidden, 500 * i, now))
+            .collect();
+        assert!(plan(now, &tabs, Pressure::None, &p).is_empty());
+        assert!(plan(now, &tabs, Pressure::High, &p).is_empty());
+        assert_eq!(
+            plan(now, &tabs, Pressure::Critical, &p),
+            vec![Action::Sleep(TabId(4)), Action::Sleep(TabId(3))]
+        );
     }
 
     #[test]
@@ -419,7 +445,10 @@ mod tests {
     #[test]
     fn pressure_escalates() {
         let now = Instant::now() + MIN * 60;
-        let p = Policy::default();
+        let p = Policy {
+            timers: true,
+            ..Policy::default()
+        };
         let tabs: Vec<_> = (1..=4)
             .map(|i| tab(i, Lifecycle::Hidden, 2 * i, now))
             .collect();

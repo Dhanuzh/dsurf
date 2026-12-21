@@ -13,6 +13,9 @@
   import { api } from "../lib/bridge";
   import { droppedImage, droppedTitle, droppedUrl, outside } from "./drops";
   import { appMenu, ask, curSpace, domainOf, hideMenu, hideToast, label, profileItems, profileOf, sd, showMenu, splitMenu, tabMenu, wsMenu, type Json } from "./state.svelte";
+  // Pointer on the agent button: its panel loads before the click.
+  let agentWarmed = false;
+  function warmAgent() { if (!agentWarmed) { agentWarmed = true; api("agent_warm"); } }
 
   let lists = $state<HTMLDivElement>();
   const S = $derived(sd.S);
@@ -353,7 +356,7 @@
     <span class="grow drag"><span class="private-chip"><Icon name="eye-slash" cls="xs" />Private</span></span>
     <button id="split" class="tb" class:on={S.split.length > 0} title="Split view (Ctrl+Shift+S)" aria-label="Split view" onclick={(e) => splitMenu(e.currentTarget)}><Icon name="columns" /></button>
     <button id="little-expand" class="tb" title="Open in main window" aria-label="Open in main window" hidden={!S.little} onclick={() => api("little_expand")}><Icon name="corners-out" /></button>
-    <button id="agent-toggle" class="tb" title="Agent (Ctrl+Shift+E)" aria-label="Agent" onclick={() => api("toggle_agent")}><Icon name="sparkle" /><span id="agent-badge" class="badge" hidden={!S.inbox_unread}>{S.inbox_unread || 0}</span></button>
+    <button id="agent-toggle" class="tb" title="Agent (Ctrl+Shift+E)" aria-label="Agent" onpointerenter={warmAgent} onclick={() => api("toggle_agent")}><Icon name="sparkle" /><span id="agent-badge" class="badge" hidden={!S.inbox_unread}>{S.inbox_unread || 0}</span></button>
     <span class="wc-sep"></span>
     <button id="win-min" class="wc" title="Minimize" aria-label="Minimize" onclick={() => api("window_minimize")}><Icon name="minus" cls="sm" /></button>
     <button id="win-max" class="wc" title="Maximize" aria-label="Maximize" onclick={() => api("window_maximize")}><Icon name="square" cls="xs" /></button>

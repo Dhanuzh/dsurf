@@ -306,6 +306,8 @@ pub enum EngineEvent {
     /// Renderer crashed; the tab keeps its state and can be reloaded.
     TabCrashed {
         tab: TabId,
+        /// "exited", "unresponsive" or "browser" (all of WebView2 went).
+        reason: String,
     },
     DevToolsResult {
         call: CallId,

@@ -192,6 +192,8 @@ pub struct Update {
     pub page: String,
     pub asset: String,
     pub setup: Option<(String, String)>,
+    /// The release notes (Markdown), shown before the update installs.
+    pub notes: String,
 }
 
 pub fn check_update() -> Result<Option<Update>, String> {
@@ -245,6 +247,12 @@ pub fn check_update() -> Result<Option<Update>, String> {
         page,
         asset,
         setup,
+        notes: v["body"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(32_000)
+            .collect(),
     }))
 }
 
@@ -342,6 +350,7 @@ pub fn start_auto_update() {
                         Ok(Some(Update {
                             version,
                             setup: Some((url, sum)),
+                            notes,
                             ..
                         })) if ready.as_deref() != Some(version.as_str()) => {
                             match download_update(&url, &sum) {
@@ -350,6 +359,7 @@ pub fn start_auto_update() {
                                     ready = Some(version.clone());
                                     crate::agent_host::post(crate::agent_host::Op::UpdateReady {
                                         version,
+                                        notes,
                                         path: path.display().to_string(),
                                     });
                                 }

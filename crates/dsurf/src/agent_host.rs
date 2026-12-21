@@ -73,6 +73,7 @@ pub enum Op {
     UpdateReady {
         version: String,
         path: String,
+        notes: String,
     },
     /// A Chrome Web Store package was downloaded, verified and unpacked
     /// (the folder), or failed.

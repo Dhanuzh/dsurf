@@ -36,23 +36,26 @@
 <h2>Switching and memory</h2>
 <div class="group">
   <Toggle key="ctrl_tab_mru" title="Ctrl+Tab cycles by recent use" desc="Off follows the sidebar order." />
-  <Select key="sleep_after_minutes" title="Pause background tabs after" desc="Paused tabs free most of their memory and come back instantly. After three times as long they unload and reload when you open them. Your two most recent background tabs, playing media, picture-in-picture, sites that send you notifications and unsaved forms stay awake." options={[
-    [0, "Never (only under memory pressure)"], [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"],
-  ]} />
-  <Select key="memory_mode" title="Background tab memory" desc="Save memory: one recent tab stays ready; paused tabs unload after twice the pause time. Balanced: two stay ready; unload after three times. Keep ready: five stay ready; unload after eight times. Low memory on the PC always comes first." options={[
-    ["save", "Save memory"], ["balanced", "Balanced"], ["ready", "Keep ready"],
-  ]} />
-  <Row title="Always keep awake" desc="Tabs on these sites are never paused or unloaded (and their subdomains)." k="keep awake sleep exceptions sites">
-    <form class="awake-add" onsubmit={add}>
-      <input class="input" style="width: 200px" aria-label="Site to keep awake" placeholder="mail.google.com" bind:value={site} />
-      <button class="btn" type="submit">Add</button>
-    </form>
-  </Row>
-  {#each awake as s (s)}
-    <Row title={s} desc="Kept awake" k="keep awake site">
-      <button class="btn" onclick={() => setPref({ awake_sites: awake.filter((x) => x !== s) })}>Remove</button>
+  <Toggle key="tab_sleep" title="Put background tabs to sleep" desc="Off: every tab keeps running, like Firefox and Safari (meetings, chats and music never stop). dsurf only unloads tabs you have not used when Windows is very low on memory. On: tabs you leave alone are paused, then unloaded." />
+  {#if app.D.prefs.tab_sleep}
+    <Select key="sleep_after_minutes" title="Pause background tabs after" desc="Paused tabs free most of their memory and come back instantly. After longer they unload and reload when you open them. Your most recent background tabs, calls, playing media, picture-in-picture, sites that send you notifications and unsaved forms stay awake." options={[
+      [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"],
+    ]} />
+    <Select key="memory_mode" title="Background tab memory" desc="Save memory: one recent tab stays ready; paused tabs unload after twice the pause time. Balanced: two stay ready; unload after three times. Keep ready: five stay ready; unload after eight times. Low memory on the PC always comes first." options={[
+      ["save", "Save memory"], ["balanced", "Balanced"], ["ready", "Keep ready"],
+    ]} />
+    <Row title="Always keep awake" desc="Tabs on these sites are never paused or unloaded (and their subdomains)." k="keep awake sleep exceptions sites">
+      <form class="awake-add" onsubmit={add}>
+        <input class="input" style="width: 200px" aria-label="Site to keep awake" placeholder="mail.google.com" bind:value={site} />
+        <button class="btn" type="submit">Add</button>
+      </form>
     </Row>
-  {/each}
+    {#each awake as s (s)}
+      <Row title={s} desc="Kept awake" k="keep awake site">
+        <button class="btn" onclick={() => setPref({ awake_sites: awake.filter((x) => x !== s) })}>Remove</button>
+      </Row>
+    {/each}
+  {/if}
   <Toggle key="naps" title="Naps: pause background tabs beyond the five most recent" desc="Older background tabs stop running scripts after a minute (they keep their place and wake instantly). Saves CPU and battery; chat and mail tabs may miss notifications until you open them." />
   <Select key="archive_after_hours" title="Close tabs you have not looked at for" desc="Like Arc's auto-archive: pinned tabs, Essentials and folders stay. Closed tabs can be reopened from Library › Recently closed." options={[
     [0, "Never"], [12, "12 hours"], [24, "1 day"], [72, "3 days"], [168, "1 week"], [720, "30 days"],

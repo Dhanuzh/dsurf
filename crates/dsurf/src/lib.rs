@@ -554,7 +554,7 @@ pub(crate) fn profile_root() -> Option<&'static PathBuf> {
 /// Settings › Tabs: pause hidden tabs after `minutes` (0 = never); they
 /// are unloaded after a multiple of that, which the memory mode sets
 /// along with how many recent tabs stay ready.
-pub(crate) fn set_sleep_after(minutes: u32, mode: &str) {
+pub(crate) fn set_sleep_after(on: bool, minutes: u32, mode: &str) {
     let (warm, factor) = match mode {
         "save" => (1, 2),
         "ready" => (5, 8),
@@ -571,6 +571,7 @@ pub(crate) fn set_sleep_after(minutes: u32, mode: &str) {
         g.policy.freeze_after = after;
         g.policy.sleep_after = after.saturating_mul(factor as u32);
         g.policy.warm = warm;
+        g.policy.timers = on;
     });
 }
 
@@ -643,6 +644,8 @@ pub(crate) mod crash_notes {
     use std::sync::OnceLock;
 
     static DIR: OnceLock<PathBuf> = OnceLock::new();
+    /// Page crashes seen this run (the selftest checks it).
+    pub static PAGE_CRASHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     /// Kept notes (the oldest go first).
     const KEEP: usize = 20;
 
@@ -671,6 +674,10 @@ pub(crate) mod crash_notes {
     }
 
     fn prune(dir: &std::path::Path) {
+        prune_prefix(dir, "crash-");
+    }
+
+    fn prune_prefix(dir: &std::path::Path, prefix: &str) {
         let mut notes: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -678,13 +685,39 @@ pub(crate) mod crash_notes {
             .map(|e| e.path())
             .filter(|p| {
                 p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("crash-"))
+                    .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
             })
             .collect();
         notes.sort();
         while notes.len() > KEEP {
             let _ = std::fs::remove_file(notes.remove(0));
         }
+    }
+
+    /// A page (not dsurf) crashed or hung: a short note with the site and
+    /// reason, kept with the others. Pages crash for their own reasons, so
+    /// these do not trigger the "dsurf closed because of a problem" notice.
+    pub fn page(url: &str, reason: &str) {
+        PAGE_CRASHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(dir) = DIR.get() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // The site only: a full address can hold private details.
+        let site = url::Url::parse(url)
+            .ok()
+            .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")))
+            .unwrap_or_default();
+        let note = format!(
+            "dsurf {} - a page {reason} (unix time {secs}).\nSite: {site}\nEngine: {}\n",
+            env!("CARGO_PKG_VERSION"),
+            dsurf_engine_tauri::engine_version(),
+        );
+        let _ = std::fs::write(dir.join(format!("page-{secs}.txt")), note);
+        prune_prefix(dir, "page-");
     }
 
     /// Notes written since `since` (unix seconds), and the folder.
@@ -3282,6 +3315,33 @@ END:VCALENDAR\r\n",
             eval_str(went, "window.__kept || 'reloaded'") == "yes"
         });
         eprintln!("dsurf selftest: a paused tab is suspended and wakes without a reload");
+
+        // Sign-in popups (window.open with a size, filled in later) keep
+        // their link to the page: the page gets the handle and the popup's
+        // message back, and no dsurf tab is made for it.
+        let tabs_before = model().all_tabs().len();
+        assert_eq!(
+            eval_str(
+                went,
+                r#"(addEventListener('message', e => { window.__auth = e.data }), (function () {
+                    var w = open('', 'auth', 'width=420,height=520');
+                    if (!w) return 'blocked';
+                    w.document.write('<script>opener.postMessage("signed-in", "*"); setTimeout(close, 300)<\/script>');
+                    return 'opened';
+                })())"#
+            ),
+            "opened",
+            "a sign-in popup must open with a handle"
+        );
+        pump_until("the sign-in popup answers its opener", 15, || {
+            eval_str(went, "window.__auth || ''") == "signed-in"
+        });
+        assert_eq!(
+            model().all_tabs().len(),
+            tabs_before,
+            "a sign-in popup is a window, not a tab"
+        );
+        eprintln!("dsurf selftest: sign-in popups keep window.opener");
     }
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
     pump_until("start page pref off", 10, || prefs::with(|p| !p.start_page));
@@ -3526,6 +3586,45 @@ END:VCALENDAR\r\n",
         .expect("imported space");
     assert_eq!(ws.pinned.len(), 2);
     assert_eq!(m.workspace().id, home, "still on the space the user was in");
+    // A page in front that crashes offers Reload, which brings it back.
+    cmd(serde_json::json!({"cmd": "new_tab", "text": "d.test/crash"}));
+    let find_crashy = || {
+        browser::window_ids()
+            .into_iter()
+            .flat_map(browser::window_tabs)
+            .find(|t| url_of(*t) == "https://d.test/crash")
+    };
+    let found = (0..30).any(|_| {
+        pump_for_ms(500);
+        find_crashy().is_some()
+    });
+    if !found {
+        let urls: Vec<String> = browser::window_ids()
+            .into_iter()
+            .flat_map(browser::window_tabs)
+            .map(url_of)
+            .collect();
+        panic!("crash page did not open; tabs: {urls:?}");
+    }
+    let crashy = find_crashy().expect("crash tab");
+    let crashes = crash_notes::PAGE_CRASHES.load(std::sync::atomic::Ordering::Relaxed);
+    with_engine(|e| {
+        let _ = e.devtools_call(crashy, "Page.crash", serde_json::json!({}));
+    });
+    pump_until("the crash is noticed", 15, || {
+        crash_notes::PAGE_CRASHES.load(std::sync::atomic::Ordering::Relaxed) > crashes
+    });
+    // As a person would: the toast shows, then Reload is clicked.
+    pump_for_ms(1500);
+    cmd(serde_json::json!({"cmd": "crash_reload", "tab": crashy.0}));
+    // The fresh view needs a moment before it answers DevTools.
+    pump_for_ms(4000);
+    pump_until("Reload brings the crashed page back", 20, || {
+        eval_str(crashy, "document.readyState") == "complete"
+    });
+    eprintln!("dsurf selftest: a crashed page is noticed and reloads");
+    cmd(serde_json::json!({"cmd": "close_tab", "tab": crashy.0}));
+
     println!(
         "dsurf selftest: zen UI ok (sidebar ready, new tab, split, popup→tab, reopen, workspaces, agent typed + denied off-site navigation, vault fill, background task → inbox, Agent Center + retry, OpenAI-compatible provider, MCP doorbell + agent window + click, float bar, glance, zap, folders, rename, pinned reset, stacked split, 2×2 grid, sidebar side, close-on-back, space routing, live folder, history, uBO scriptlet conversion, download, mute, window maximize/restore, settings, custom search, boosts, profile cookie isolation, shortcut rebinding, mods, space theme, library/boost/welcome pages, Chrome extension, per-profile history, bookmarks, browser import, bookmarks bar, screenshot, Work canvas, share sheet, private window, tasks (lists, tags, repeat, steps, page), notes (folders, history, trash, page), focus, save page, reader, tab archive, start page, links from other apps, desktop launcher, drop-to-split, floating compact sidebar, close duplicates, drop-to-group, tidy up, link menu, little window, session layout)"
     );

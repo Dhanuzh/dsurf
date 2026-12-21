@@ -2405,6 +2405,12 @@ impl WebEngine {
         });
     }
 
+    /// Load `page` into the hidden dock right away (the pointer is on its
+    /// button: the click that follows only has to show it).
+    pub fn dock_prepare_now(&self, window: WindowId, page: &str) {
+        self.dock_prepare(window, page);
+    }
+
     fn dock_prepare(&self, window: WindowId, page: &str) {
         let label = {
             let st = self.shared.state();

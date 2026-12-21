@@ -451,6 +451,16 @@ pub(crate) fn attach_tab(
                 });
                 return Ok(());
             }
+            if !glance && wants_popup_window(&args, &url) {
+                // A sign-in popup (window.open with a size, or a blank
+                // window the opener fills in): it needs `window.opener`
+                // and the returned handle, which a fresh tab would lose
+                // (sites then say "popup blocked"). WebView2 opens it as
+                // a small window of its own, like Chrome does.
+                super::trace(&format!("[popup] window {url}"));
+                unsafe { args.SetHandled(false)? };
+                return Ok(());
+            }
             if validate_url(&url).is_ok() {
                 s.emit(EngineEvent::PopupRequested {
                     tab,
@@ -653,7 +663,18 @@ pub(crate) fn attach_tab(
                 || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED)
                 && s.is_current(tab, generation)
             {
-                s.emit(EngineEvent::TabCrashed { tab });
+                let reason = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                {
+                    "unresponsive"
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    "browser"
+                } else {
+                    "exited"
+                };
+                s.emit(EngineEvent::TabCrashed {
+                    tab,
+                    reason: reason.into(),
+                });
             }
             Ok(())
         }));
@@ -1637,6 +1658,24 @@ pub(crate) fn set_cloak(hwnd: HWND, on: bool) {
 /// `hwnd` is the window in front (has the keyboard).
 pub(crate) fn is_foreground(hwnd: HWND) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd }
+}
+
+/// Whether `window.open` asked for a popup window rather than a tab: it
+/// gave a size or position, or opened a blank window to fill in later
+/// (OAuth, payment and "Sign in with…" flows do both).
+fn wants_popup_window(args: &ICoreWebView2NewWindowRequestedEventArgs, url: &str) -> bool {
+    if url.is_empty() || url == "about:blank" {
+        return true;
+    }
+    let Ok(f) = (unsafe { args.WindowFeatures() }) else {
+        return false;
+    };
+    let (mut size, mut pos) = (BOOL::default(), BOOL::default());
+    unsafe {
+        let _ = f.HasSize(&mut size);
+        let _ = f.HasPosition(&mut pos);
+    }
+    size.as_bool() || pos.as_bool()
 }
 
 /// Draw `hwnd` as active although one of its own popups has the focus

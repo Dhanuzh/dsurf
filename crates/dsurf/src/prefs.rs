@@ -108,6 +108,10 @@ pub struct Prefs {
     pub restore_pinned_on_start: bool,
     /// Ctrl+Tab cycles by most recent use (else sidebar order).
     pub ctrl_tab_mru: bool,
+    /// Tab sleep: background tabs are paused, then unloaded, after
+    /// `sleep_after_minutes`. Off by default (Firefox/Safari style: tabs
+    /// keep running; only very low memory on the PC unloads any).
+    pub tab_sleep: bool,
     /// Put hidden tabs to sleep after this many minutes (0 = never).
     pub sleep_after_minutes: u32,
     /// Set once the 0.1.3 move from 10 to 30 minutes has been applied.
@@ -214,6 +218,7 @@ impl Default for Prefs {
             pinned_close: "reset_unload_switch".into(),
             restore_pinned_on_start: false,
             ctrl_tab_mru: false,
+            tab_sleep: false,
             sleep_after_minutes: 30,
             memory_mode: "balanced".into(),
             awake_sites: Vec::new(),
@@ -411,6 +416,10 @@ impl Prefs {
             .retain(|s| !s.host.is_empty() && matches!(s.rule.as_str(), "allow" | "ask" | "block"));
         self.agent_sites.truncate(200);
         self.sleep_after_minutes = self.sleep_after_minutes.min(24 * 60);
+        if self.sleep_after_minutes == 0 {
+            // "Never" is the tab_sleep switch now.
+            self.sleep_after_minutes = 30;
+        }
         if !matches!(self.memory_mode.as_str(), "save" | "balanced" | "ready") {
             self.memory_mode = "balanced".into();
         }
@@ -507,6 +516,7 @@ impl Prefs {
             "passwords_offer": self.passwords_offer,
             "naps": self.naps,
             "memory_mode": self.memory_mode,
+            "tab_sleep": self.tab_sleep,
             "awake_sites": self.awake_sites,
             "motion": self.motion,
             "passwords_never": self.passwords_never,

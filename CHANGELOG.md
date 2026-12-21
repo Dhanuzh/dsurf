@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.21 (2026-12-21)
+
+### Tabs stay awake
+- **Background tabs are no longer put to sleep by default**, like Firefox and Safari: meetings, chats, mail and music keep running however long you are away from their tab. dsurf only unloads tabs you have not used when Windows is very low on memory, and never one with a call, microphone, camera, sound, picture-in-picture or notifications.
+- If you prefer to save memory, turn on **Settings › Tabs › Put background tabs to sleep**; the pause time, memory mode and keep-awake sites are there.
+
+### Fixed
+- **Sign-in popups work.** "Sign in with Google / Microsoft / GitHub" and payment popups opened as a plain new tab, so the site lost track of them and said the popup was blocked or never finished signing in. They now open as a small popup window, as in Chrome, and hand the result back to the page. Links that open a new tab still open a tab.
+- **A page that crashes or hangs in front of you** now shows a message with **Reload** (a fresh page view) and **Close tab**, instead of an error page.
+
+### Updates
+- When a new dsurf has downloaded, its message now has **What's new**: the new version's notes, with **Restart now**, before you install it.
+
+### Smaller things
+- The agent panel starts loading when the pointer reaches its button, so even the first open is quick.
+- A page crash leaves a short note (site and reason only) in the crash notes folder on your computer; nothing is sent anywhere.
+
 ## 0.0.20 (2026-12-21)
 
 ### Fixed

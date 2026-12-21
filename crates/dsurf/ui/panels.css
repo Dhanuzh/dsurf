@@ -658,6 +658,8 @@ body.calm .start-sugg { border-radius: 0 0 18px 18px; }
 .wn-kicker { font-size: var(--t-caption); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 650; }
 .wn-hero h1 { margin: 2px 0; font-size: 1.9em; font-weight: 700; letter-spacing: -.02em; }
 .wn-card { background: var(--card, color-mix(in srgb, var(--text) 4%, transparent)); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px 22px; }
+.wn-pending { margin-bottom: 18px; border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.wn-pending-h { margin: 4px 0 2px; font-size: 20px; }
 .wn-md { font-size: var(--t-reading); }
 .wn-md h3 { font-size: var(--t-caption); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); margin: 18px 0 6px; }
 .wn-md h3:first-child { margin-top: 0; }

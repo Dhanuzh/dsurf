@@ -52,6 +52,7 @@ jobs:
       - name: speed check
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 10
         run: |
           $out = "$PWD\target\perf-ci.md"
           tools\perf.ps1 -Dsurf target\dsurf\dsurf.exe -Runs 3 -Tabs 6 -Settle 20 -Out $out

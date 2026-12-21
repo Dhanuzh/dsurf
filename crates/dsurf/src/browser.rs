@@ -532,8 +532,26 @@ thread_local! {
     static PANEL_READY: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
 }
 
+/// Notes of a downloaded update that has not installed yet (What's new
+/// shows them first).
+static UPDATE_NOTES: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn set_update_notes(version: &str, notes: &str) {
+    if let Ok(mut n) = UPDATE_NOTES.lock() {
+        *n = Some((version.to_owned(), notes.to_owned()));
+    }
+}
+
 /// Files of the sidebar page.
 pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    if path == "update-notes.json" {
+        let v = UPDATE_NOTES.lock().ok().and_then(|n| n.clone());
+        let body = match v {
+            Some((version, notes)) => json!({"version": version, "notes": notes}),
+            None => json!({}),
+        };
+        return Some((body.to_string().into_bytes(), "application/json"));
+    }
     let (bytes, mime): (&[u8], &str) = match path {
         "index.html" => (include_bytes!("../ui/index.html"), "text/html"),
         "app.css" => (include_bytes!("../ui/app.css"), "text/css"),
@@ -2800,15 +2818,21 @@ impl Browser {
                 let windows: Vec<WindowId> = self.windows.keys().copied().collect();
                 self.dirty.extend(windows);
             }
-            Op::UpdateReady { version, path } => {
+            Op::UpdateReady {
+                version,
+                path,
+                notes,
+            } => {
                 self.update_ready = Some((version.clone(), PathBuf::from(path)));
+                set_update_notes(&version, &notes);
                 if let Some(&w) = self.windows.keys().next() {
-                    self.toast_action(
+                    self.toast_choice(
                         engine,
                         w,
                         &format!("dsurf {version} is ready. It installs when you quit dsurf."),
-                        "Restart now",
-                        "update_apply",
+                        ("Restart now", "update_apply", json!({})),
+                        ("What's new", "whats_new", json!({})),
+                        20_000,
                     );
                 }
                 self.refresh_settings(engine);
@@ -3986,22 +4010,59 @@ impl Browser {
             // A background tab whose renderer died (often Windows taking
             // memory back) just goes to sleep: it reloads when opened,
             // instead of showing an error page.
-            EngineEvent::TabCrashed { tab }
+            EngineEvent::TabCrashed { tab, reason }
                 if engine
                     .tab_state(tab)
                     .is_ok_and(|st| st.lifecycle != Lifecycle::Active) =>
             {
-                log(&format!("dsurf: background tab {} crashed; asleep", tab.0));
+                log(&format!(
+                    "dsurf: background tab {} crashed ({reason}); asleep",
+                    tab.0
+                ));
+                crate::crash_notes::page(&self.crash_url(engine, tab), &reason);
                 let _ = engine.set_lifecycle(tab, Lifecycle::Discarded);
                 self.mark(tab);
                 false
             }
-            EngineEvent::LifecycleChanged { tab, .. } | EngineEvent::TabCrashed { tab } => {
+            EngineEvent::TabCrashed { tab, reason } => {
+                // The tab in front: a toast offers Reload (Chrome's "Aw,
+                // Snap" card), and a local note records what happened.
+                let url = self.crash_url(engine, tab);
+                log(&format!("dsurf: tab {} crashed ({reason})", tab.0));
+                crate::crash_notes::page(&url, &reason);
+                if let Some(w) = self.window_of(tab) {
+                    let text = if reason == "unresponsive" {
+                        "This page is not responding."
+                    } else {
+                        "This page stopped working."
+                    };
+                    self.toast_choice(
+                        engine,
+                        w,
+                        text,
+                        ("Reload", "crash_reload", json!({"tab": tab.0})),
+                        ("Close tab", "close_tab", json!({"tab": tab.0})),
+                        30_000,
+                    );
+                }
+                self.mark(tab);
+                false
+            }
+            EngineEvent::LifecycleChanged { tab, .. } => {
                 self.mark(tab);
                 false
             }
             _ => false,
         }
+    }
+
+    /// Where a crashed tab was (for its local crash note).
+    fn crash_url(&self, engine: &WebEngine, tab: TabId) -> String {
+        engine
+            .tab_state(tab)
+            .ok()
+            .and_then(|st| st.history.get(st.history_index).map(|e| e.url.clone()))
+            .unwrap_or_default()
     }
 
     fn apply_generic_cosmetics(
@@ -4143,6 +4204,28 @@ impl Browser {
                     self.announce_update(engine, window);
                     self.announce_crash_notes(engine, window);
                 }
+                false
+            }
+            "crash_reload" => {
+                // A fresh view: the crashed one may not come back whole.
+                if let Some(t) = tab {
+                    let _ = engine.set_lifecycle(t, Lifecycle::Discarded);
+                    let active = self.windows.get(&window).and_then(Model::active) == Some(t);
+                    let _ = engine.set_lifecycle(
+                        t,
+                        if active {
+                            Lifecycle::Active
+                        } else {
+                            Lifecycle::Hidden
+                        },
+                    );
+                    self.mark(t);
+                }
+                true
+            }
+            "agent_warm" => {
+                // Pointer on the agent button: get the panel ready.
+                engine.dock_prepare_now(window, "agent.html");
                 false
             }
             "whats_new" => {

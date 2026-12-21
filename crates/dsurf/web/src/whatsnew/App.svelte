@@ -21,6 +21,13 @@
     return out;
   }
 
+  // A newer dsurf already downloaded: its notes come first.
+  let pending: { version: string; notes: string } | null = $state(null);
+  fetch("update-notes.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => { if (j && j.version) pending = { version: j.version, notes: j.notes || "" }; })
+    .catch(() => {});
+
   fetch("changelog.md")
     .then((r) => (r.ok ? r.text() : Promise.reject()))
     .then((t) => (releases = parse(t)))
@@ -45,6 +52,15 @@
 </header>
 <main class="wn">
   <div class="wn-inner">
+    {#if pending}
+      <section class="wn-card wn-pending anim-rise" id="pending" data-version={pending.version}>
+        <div class="wn-kicker">Ready to install</div>
+        <h2 class="wn-pending-h">dsurf {pending.version}</h2>
+        <div class="muted">It installs when you quit dsurf, or now with a quick restart.</div>
+        {#if pending.notes}<Markdown text={pending.notes} cls="wn-md" />{/if}
+        <div class="wn-foot"><button class="btn" onclick={() => api("update_apply")}>Restart now</button></div>
+      </section>
+    {/if}
     {#if latest}
       <section class="wn-hero anim-rise" id="latest" data-version={latest.version}>
         <img class="wn-logo" src="logo.png" alt="" width="56" height="56" />
