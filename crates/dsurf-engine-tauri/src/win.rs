@@ -667,6 +667,26 @@ pub(crate) fn attach_tab(
             }
         }
 
+        // Sound from anywhere in the page (a call in a frame, Web Audio).
+        if !ui && let Ok(c8) = core.cast::<ICoreWebView2_8>() {
+            let (s, c) = (shared.clone(), c8.clone());
+            let h = webview2_com::IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                move |_, _| {
+                    let mut on = BOOL::default();
+                    unsafe { c.IsDocumentPlayingAudio(&mut on)? };
+                    if s.is_current(tab, generation)
+                        && let Some(t) = s.state().tabs.get_mut(&tab)
+                    {
+                        t.audible = on.as_bool();
+                    }
+                    Ok(())
+                },
+            ));
+            unsafe {
+                let _ = c8.add_IsDocumentPlayingAudioChanged(&h, &mut token);
+            }
+        }
+
         // Renderer crash.
         let s = shared.clone();
         let h = ProcessFailedEventHandler::create(Box::new(move |_, args| {

@@ -10,12 +10,16 @@ use serde_json::{Value, json};
 use crate::Protection;
 
 /// The JavaScript run in the page. Self-contained, no side effects.
-pub const EXPRESSION: &str = r#"(() => {
+pub const EXPRESSION: &str = r#"(async () => {
   const media = [...document.querySelectorAll('audio, video')];
   const audio = media.some(m => !m.paused && !m.ended && !m.muted && m.volume > 0 && m.readyState > 2);
+  // Sites allowed to use the microphone (meetings): a silent call plays
+  // no sound, so its tab must not be taken for an idle one.
+  let mic = false;
+  try { mic = (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch {}
   // Picture in picture, and sites allowed to notify (mail, chat): pausing
   // them would stop the video or the notifications.
-  const live = !!document.pictureInPictureElement
+  const live = mic || !!document.pictureInPictureElement
     || (typeof Notification !== 'undefined' && Notification.permission === 'granted');
   const fields = [...document.querySelectorAll('input, textarea')];
   const edited = fields.some(f => {
@@ -34,7 +38,7 @@ pub const EXPRESSION: &str = r#"(() => {
 
 /// `Runtime.evaluate` parameters for the probe.
 pub fn params() -> Value {
-    json!({ "expression": EXPRESSION, "returnByValue": true, "silent": true })
+    json!({ "expression": EXPRESSION, "returnByValue": true, "awaitPromise": true, "silent": true })
 }
 
 /// Fold a probe reply into a tab's protection. Unparseable replies change

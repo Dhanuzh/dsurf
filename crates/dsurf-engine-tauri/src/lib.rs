@@ -286,6 +286,41 @@ pub fn suspend_count() -> u64 {
     SUSPENDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Settings › Tabs › tab sleep is off: hidden pages keep their full speed
+/// and memory.
+static KEEP_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Hidden pages keep full speed (`true`, the default) or Chromium may slow
+/// their timers to one a minute and dsurf trims their memory. The speed
+/// part is fixed once the first page view exists.
+pub fn set_keep_running(on: bool) {
+    KEEP_RUNNING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn keep_running() -> bool {
+    KEEP_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Chromium switches of page views: wry's defaults (setting any replaces
+/// them), and with tab sleep off none of the background slowdowns, which
+/// made meetings and chats in a hidden tab go quiet. Read once: views that
+/// share a data folder must all have the same switches.
+fn page_browser_args() -> &'static str {
+    static ARGS: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    ARGS.get_or_init(|| {
+        if keep_running() {
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --autoplay-policy=no-user-gesture-required \
+             --disable-background-timer-throttling \
+             --disable-renderer-backgrounding \
+             --disable-backgrounding-occluded-windows"
+        } else {
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --autoplay-policy=no-user-gesture-required"
+        }
+    })
+}
+
 static POPUPS_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How many page popups opened in a dsurf page view (self-test).
@@ -452,6 +487,9 @@ struct TabRec {
     /// WebView2 was asked to keep this view's memory low.
     #[cfg_attr(not(windows), allow(dead_code))]
     memory_low: bool,
+    /// WebView2 says the page (frames, calls and Web Audio too) is playing
+    /// sound.
+    audible: bool,
     /// When the tab was last hidden (None while shown).
     #[cfg_attr(not(windows), allow(dead_code))]
     hidden_at: Option<std::time::Instant>,
@@ -1830,7 +1868,9 @@ impl WebEngine {
             // Chrome extensions (WebView2). Every page view shares the
             // setting: views with different settings may not share a data
             // folder, and dsurf's own views keep theirs in "UI".
-            b = b.browser_extensions_enabled(true);
+            b = b
+                .browser_extensions_enabled(true)
+                .additional_browser_args(page_browser_args());
         }
         if let Some(dir) = data_dir.filter(|_| !ui) {
             b = b.data_directory(dir);
@@ -1928,6 +1968,7 @@ impl WebEngine {
                 return;
             }
             t.live = false;
+            t.audible = false;
             t.label(tab)
         };
         if let Some(v) = self.view(&label) {
@@ -3141,6 +3182,15 @@ impl WebEngine {
         lock(&self.shared.tab_mem).get(&tab).copied()
     }
 
+    /// The page is playing sound now, whatever makes it (Windows only).
+    pub fn is_audible(&self, tab: TabId) -> bool {
+        self.shared
+            .state()
+            .tabs
+            .get(&tab)
+            .is_some_and(|t| t.audible)
+    }
+
     pub fn is_audio_muted(&self, tab: TabId) -> bool {
         self.shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
     }
@@ -3809,6 +3859,7 @@ impl Engine for WebEngine {
                     lifecycle,
                     visible: !opts.background,
                     memory_low: false,
+                    audible: false,
                     hidden_at: None,
                     view_label: None,
                     generation: 0,
@@ -3874,6 +3925,7 @@ impl Engine for WebEngine {
                     lifecycle: Lifecycle::Discarded,
                     visible: true,
                     memory_low: false,
+                    audible: false,
                     hidden_at: None,
                     view_label: None,
                     generation: 0,
@@ -4025,6 +4077,7 @@ impl Engine for WebEngine {
                                 h.elapsed().as_millis() + 50 >= u128::from(MEMORY_LOW_AFTER_MS)
                             });
                             let go = long
+                                && !keep_running()
                                 && !t.visible
                                 && t.lifecycle != Lifecycle::Active
                                 && !t.memory_low;

@@ -91,6 +91,8 @@ pub struct Protection {
     pub keep_awake: bool,
     /// Picture in picture, or a site allowed to send notifications.
     pub live: bool,
+    /// The engine hears sound from the page (calls in frames, Web Audio).
+    pub audible: bool,
 }
 
 impl Protection {
@@ -101,6 +103,7 @@ impl Protection {
             || self.in_split_view
             || self.keep_awake
             || self.live
+            || self.audible
     }
 }
 
@@ -151,7 +154,8 @@ pub fn plan(now: Instant, tabs: &[TabInfo], pressure: Pressure, policy: &Policy)
         .filter(|t| timers(t) && idle_for(t) >= policy.sleep_after)
         .map(|t| t.tab)
         .collect();
-    if pressure == Pressure::Critical {
+    // Tab sleep off means off: nothing is unloaded, however full memory is.
+    if policy.timers && pressure == Pressure::Critical {
         // Sleep the least recently used half (rounded up).
         let n = idle.len().div_ceil(2);
         for t in &idle[..n] {
@@ -368,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn sleep_off_only_critical_pressure_unloads() {
+    fn sleep_off_never_unloads() {
         let now = Instant::now() + MIN * 6000;
         let p = Policy::default();
         let tabs: Vec<_> = (1..=4)
@@ -376,10 +380,7 @@ mod tests {
             .collect();
         assert!(plan(now, &tabs, Pressure::None, &p).is_empty());
         assert!(plan(now, &tabs, Pressure::High, &p).is_empty());
-        assert_eq!(
-            plan(now, &tabs, Pressure::Critical, &p),
-            vec![Action::Sleep(TabId(4)), Action::Sleep(TabId(3))]
-        );
+        assert!(plan(now, &tabs, Pressure::Critical, &p).is_empty());
     }
 
     #[test]

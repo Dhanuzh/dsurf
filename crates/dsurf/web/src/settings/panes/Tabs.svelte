@@ -36,7 +36,7 @@
 <h2>Switching and memory</h2>
 <div class="group">
   <Toggle key="ctrl_tab_mru" title="Ctrl+Tab cycles by recent use" desc="Off follows the sidebar order." />
-  <Toggle key="tab_sleep" title="Put background tabs to sleep" desc="Off: every tab keeps running, like Firefox and Safari (meetings, chats and music never stop). dsurf only unloads tabs you have not used when Windows is very low on memory. On: tabs you leave alone are paused, then unloaded." />
+  <Toggle key="tab_sleep" title="Put background tabs to sleep" desc="Off: every tab keeps running at full speed (meetings, chats and music never stop). Tabs from last time load in the background after dsurf starts. On: tabs you leave alone are paused, then unloaded, sooner when the PC is low on memory; tabs from last time load when you open them. Restart dsurf after changing this." />
   {#if app.D.prefs.tab_sleep}
     <Select key="sleep_after_minutes" title="Pause background tabs after" desc="Paused tabs free most of their memory and come back instantly. After longer they unload and reload when you open them. Your most recent background tabs, calls, playing media, picture-in-picture, sites that send you notifications and unsaved forms stay awake." options={[
       [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"],

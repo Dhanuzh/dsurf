@@ -110,7 +110,7 @@ pub struct Prefs {
     pub ctrl_tab_mru: bool,
     /// Tab sleep: background tabs are paused, then unloaded, after
     /// `sleep_after_minutes`. Off by default (Firefox/Safari style: tabs
-    /// keep running; only very low memory on the PC unloads any).
+    /// keep running, and restored tabs load in the background).
     pub tab_sleep: bool,
     /// Put hidden tabs to sleep after this many minutes (0 = never).
     pub sleep_after_minutes: u32,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.24 (2026-12-22)
+
+### Background tabs really stay awake
+- **Meetings and chats in a background tab keep going at full speed.** With tab sleep off (the default), the browser engine still slowed a hidden page after a few seconds, down to one step a minute, and dsurf trimmed its memory after 5 minutes. Neither happens any more.
+- **Nothing is unloaded when memory is full** while tab sleep is off. Before, dsurf still unloaded idle tabs when the PC was very low on memory.
+- **Tabs from last time load by themselves** after dsurf starts, one after another, instead of staying grey until you click them. If memory is nearly full, the rest wait.
+- **With tab sleep on**, a tab playing any sound (a call inside a frame, too) or on a site you let use the microphone is never paused or unloaded.
+- dsurf uses more memory this way. To save memory, turn on Settings › Tabs › Put background tabs to sleep, then restart dsurf.
+
 ## 0.0.23 (2026-12-22)
 
 ### Sites remember how you like them

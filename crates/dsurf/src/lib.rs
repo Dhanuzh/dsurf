@@ -567,6 +567,7 @@ pub(crate) fn set_sleep_after(on: bool, minutes: u32, mode: &str) {
     } else {
         std::time::Duration::from_secs(u64::from(minutes) * 60)
     };
+    dsurf_engine_tauri::set_keep_running(!on);
     GOVERNOR.with(|g| {
         let mut g = g.borrow_mut();
         g.policy.freeze_after = after;
@@ -4018,6 +4019,8 @@ fn start_shields(root_cache_path: &std::path::Path) -> Arc<dsurf_shields::Shield
 fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool) {
     backup::apply_pending(&root_cache_path);
     prefs::init(root_cache_path.join("prefs.json"));
+    // Before the first page view: it fixes the browser switches.
+    dsurf_engine_tauri::set_keep_running(!prefs::with(|p| p.tab_sleep));
     let _ = PROFILE_ROOT.set(root_cache_path.clone());
     remove_orphan_profiles(&root_cache_path);
     if prefs::with(|p| p.global_launcher) {
@@ -4097,6 +4100,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     state.set_history_path(root_cache_path.join("Default").join("dsurf-history.json"));
     state.set_welcome_flag(root_cache_path.join("welcome-done"));
     let mut opened = false;
+    let mut asleep = std::collections::VecDeque::new();
     let startup = prefs::with(|p| p.startup.clone());
     if url.is_none()
         && (startup == "restore" || UNCLEAN_EXIT.load(Ordering::SeqCst))
@@ -4118,6 +4122,11 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         };
         match session.restore_with(&mut engine, profile, &mut resolve) {
             Ok(restored) => {
+                asleep.extend(
+                    restored
+                        .iter()
+                        .flat_map(|(_, tabs, _)| tabs.iter().copied()),
+                );
                 for (i, (window, tabs, _active)) in restored.into_iter().enumerate() {
                     let layout = saved
                         .get(i)
@@ -4160,6 +4169,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     ENGINE.with(|slot| *slot.borrow_mut() = Some(engine));
     browser::install(state);
     schedule_governor();
+    dsurf_engine_tauri::post_ui_delayed(WAKE_FIRST_MS, move || wake_restored(asleep, 0));
     control::start();
     default_browser::start_auto_update();
     // Debug builds: `DSURF_TEST_CMD=palette` (or JSON commands) runs dsurf
@@ -4212,6 +4222,49 @@ fn reset_pinned_in_session(session: &mut dsurf_tabs::session::Session) {
     }
 }
 
+/// Restored tabs start loading this long after the start (the page in
+/// front comes first), then one at a time this far apart.
+const WAKE_FIRST_MS: u64 = 4000;
+const WAKE_NEXT_MS: u64 = 1500;
+/// This many restored tabs load even when memory is fairly full.
+const WAKE_ALWAYS: usize = 10;
+
+/// Tab sleep off: load the tabs of the last session in the background, so
+/// none sits there inactive until it is clicked.
+fn wake_restored(mut left: std::collections::VecDeque<dsurf_engine::TabId>, loaded: usize) {
+    use dsurf_engine::Lifecycle;
+    use dsurf_tabs::Pressure;
+    if prefs::with(|p| p.tab_sleep) {
+        return;
+    }
+    let pressure = dsurf_tabs::sysmem::current_pressure().unwrap_or(Pressure::None);
+    let full =
+        pressure == Pressure::Critical || (pressure == Pressure::High && loaded >= WAKE_ALWAYS);
+    let mut woke = 0;
+    if !full {
+        ENGINE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(engine) = slot.as_mut() else { return };
+            while let Some(tab) = left.pop_front() {
+                if engine
+                    .tab_state(tab)
+                    .is_ok_and(|s| s.lifecycle == Lifecycle::Discarded)
+                {
+                    let ok = engine.set_lifecycle(tab, Lifecycle::Hidden).is_ok();
+                    log(&format!("dsurf: loading restored tab {} ({ok})", tab.0));
+                    woke = 1;
+                    break;
+                }
+            }
+        });
+    }
+    if !left.is_empty() {
+        // Memory is full: look again in a while.
+        let wait = if full { 30_000 } else { WAKE_NEXT_MS };
+        dsurf_engine_tauri::post_ui_delayed(wait, move || wake_restored(left, loaded + woke));
+    }
+}
+
 fn schedule_governor() {
     dsurf_engine_tauri::post_ui_delayed(GOVERNOR_INTERVAL_MS.unsigned_abs(), governor_round);
 }
@@ -4250,8 +4303,10 @@ fn governor_tick() {
                         .is_some_and(|h| awake.iter().any(|s| prefs::url_on_site(&h.url, s)))
                 });
                 let mut p = g.protection(tab);
-                if p.keep_awake != on {
+                let audible = engine.is_audible(tab);
+                if p.keep_awake != on || p.audible != audible {
                     p.keep_awake = on;
+                    p.audible = audible;
                     g.set_protection(tab, p);
                 }
             }
