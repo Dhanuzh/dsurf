@@ -61,6 +61,9 @@ impl Browser {
             // ------------------------------------------------ settings
             "open_settings" => {
                 self.panel_pane = s("pane");
+                if !self.panel_pane.is_empty() && self.page_open(engine, window, "settings.html") {
+                    self.push_settings(engine, window);
+                }
                 self.open_page_tab(engine, window, "settings.html");
                 false
             }
@@ -420,14 +423,21 @@ impl Browser {
                 // in the background.
                 self.save_history();
                 crate::bgwrite::flush(3);
-                match crate::backup::export(root, &crate::downloads_dir()) {
+                let dir = prefs::with(|p| p.download_dir.trim().to_owned());
+                let dir = if dir.is_empty() {
+                    crate::downloads_dir()
+                } else {
+                    dir.into()
+                };
+                match crate::backup::export(root, &dir, text) {
                     Ok((path, n)) => {
                         crate::browser::show_in_folder(&path.to_string_lossy());
                         self.toast(
                             engine,
                             window,
                             &format!(
-                                "Backed up {n} files to Downloads (passwords stay in the keychain)"
+                                "Backed up {n} files to your download folder{} (passwords stay in the keychain)",
+                                if text.is_empty() { "" } else { ", encrypted" }
                             ),
                         );
                     }
@@ -435,11 +445,24 @@ impl Browser {
                 }
                 false
             }
-            "backup_restore" => {
+            // The backup file, in parts: a whole one does not fit in a
+            // command (history alone is often several MB).
+            "backup_part" => {
+                let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
+                if n("i") == 0 {
+                    self.backup_parts.clear();
+                }
+                if n("i") == self.backup_parts.len() {
+                    self.backup_parts.push(text.to_owned());
+                }
+                if n("n") != self.backup_parts.len() {
+                    return Some(false);
+                }
+                let file = std::mem::take(&mut self.backup_parts).concat();
                 let Some(root) = crate::profile_root() else {
                     return Some(false);
                 };
-                match crate::backup::stage(root, text) {
+                match crate::backup::stage(root, &file, &s("password")) {
                     Ok(n) => self.toast_action(
                         engine,
                         window,
@@ -452,6 +475,10 @@ impl Browser {
                 false
             }
             "quit_app" => {
+                let sure = v.get("sure").and_then(Value::as_bool) == Some(true);
+                if !sure && self.call_holds_quit(engine, window, "quit_app") {
+                    return Some(false);
+                }
                 dsurf_engine_tauri::quit();
                 false
             }
@@ -976,6 +1003,9 @@ impl Browser {
         }
         if has("sleep_after_minutes") || has("memory_mode") || has("tab_sleep") {
             crate::set_sleep_after(p.tab_sleep, p.sleep_after_minutes, &p.memory_mode);
+        }
+        if has("pinned_links_out") {
+            self.pin_guard_all(engine);
         }
         if has("naps") {
             crate::set_naps(p.naps);

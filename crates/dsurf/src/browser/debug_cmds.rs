@@ -64,16 +64,24 @@ impl Browser {
             // of its drag and drop without a real mouse).
             #[cfg(debug_assertions)]
             "debug_side_eval" => {
-                if let Ok(js) = std::env::var("DSURF_DEBUG_SIDE_JS") {
+                let js = v["js"].as_str().map(str::to_owned);
+                if let Some(js) = js.or_else(|| std::env::var("DSURF_DEBUG_SIDE_JS").ok()) {
                     engine.ui_execute(window, &js);
                 }
+                false
+            }
+            // Debug builds: run `js` in the command bar.
+            #[cfg(debug_assertions)]
+            "debug_float_eval" => {
+                engine.float_execute(window, v["js"].as_str().unwrap_or(""));
                 false
             }
             // Debug builds: run `DSURF_DEBUG_DOCK_JS` in the side panel
             // (screenshots of panel content).
             #[cfg(debug_assertions)]
             "debug_dock_eval" => {
-                if let Ok(js) = std::env::var("DSURF_DEBUG_DOCK_JS") {
+                let js = v["js"].as_str().map(str::to_owned);
+                if let Some(js) = js.or_else(|| std::env::var("DSURF_DEBUG_DOCK_JS").ok()) {
                     engine.dock_execute(window, &js);
                 }
                 false

@@ -82,6 +82,14 @@ pub struct Prefs {
     pub reader_size: u32,
     pub reader_width: u32,
     pub reader_font: String,
+    /// Read aloud speed in percent (80, 100, 125, 150, 200).
+    pub reader_rate: u32,
+    /// Now and then say how many tabs were unused for a week.
+    pub stale_tip: bool,
+    /// When it last did (Unix seconds).
+    pub stale_tip_at: u64,
+    /// A link to another site in a pinned tab opens in a new tab.
+    pub pinned_links_out: bool,
     /// Highlight colour: "" follows the space colour, else "#rrggbb".
     pub accent: String,
     /// UI font size in px.
@@ -214,6 +222,10 @@ impl Default for Prefs {
             reader_size: 19,
             reader_width: 680,
             reader_font: "serif".into(),
+            reader_rate: 100,
+            stale_tip: true,
+            stale_tip_at: 0,
+            pinned_links_out: true,
             accent: String::new(),
             ui_font_size: 13,
             sidebar_width: 264,
@@ -545,6 +557,8 @@ impl Prefs {
             "agent_sites": self.agent_sites,
             "passwords_offer": self.passwords_offer,
             "naps": self.naps,
+            "stale_tip": self.stale_tip,
+            "pinned_links_out": self.pinned_links_out,
             "memory_mode": self.memory_mode,
             "tab_sleep": self.tab_sleep,
             "awake_sites": self.awake_sites,
@@ -989,6 +1003,25 @@ const d=dir(dx,dy);if(path.slice(-1)!==d)path+=d;lx=e.screenX;ly=e.screenY;},tru
 addEventListener('mouseup',e=>{if(e.button!==2||!on)return;on=false;if(path&&path.length<=3){used=true;window.open('https://gesture.dsurf.invalid/#'+path,'_dsurf_gesture');}},true);
 addEventListener('contextmenu',e=>{if(used){used=false;e.preventDefault();e.stopImmediatePropagation();}},true);})();"#;
 
+/// Calls: a page (or a frame in it) that uses the microphone, camera or
+/// screen, or has a live audio/video connection, tells dsurf when that
+/// starts and ends, and again every 20 s while it lasts. Nothing about the
+/// call itself is read.
+const CALL_SCRIPT: &str = r"(()=>{if(window.__dsurfCall)return;window.__dsurfCall=1;
+const open=window.open.bind(window),streams=new Set(),links=new Set();let on=false,last=0,timer=0;
+const live=()=>{for(const s of streams)if(!s.getTracks().some(t=>t.readyState==='live'))streams.delete(s);
+for(const p of links)if(p.connectionState==='closed'||p.connectionState==='failed')links.delete(p);
+if(streams.size)return true;
+for(const p of links)if(p.connectionState==='connected'&&p.getReceivers().some(r=>r.track&&r.track.readyState==='live'&&!r.track.muted))return true;
+return false;};
+const tick=()=>{const n=live(),now=Date.now();if(n!==on||(n&&now-last>20000)){on=n;last=now;open('https://call.dsurf.invalid/#'+(n?1:0),'_dsurf_call');}
+if(!streams.size&&!links.size&&timer){clearInterval(timer);timer=0;}};
+const watch=()=>{if(!timer)timer=setInterval(tick,2000);};
+const after=(o,k,f)=>{const d=o&&o[k];if(typeof d!=='function')return;o[k]=new Proxy(d,{apply(t,self,args){const r=Reflect.apply(t,self,args);try{f(self,r);}catch{}return r;}});};
+const stream=(_,p)=>p.then(s=>{streams.add(s);watch();},()=>{});
+if(window.MediaDevices){after(MediaDevices.prototype,'getUserMedia',stream);after(MediaDevices.prototype,'getDisplayMedia',stream);}
+if(window.RTCPeerConnection)after(RTCPeerConnection.prototype,'setRemoteDescription',pc=>{links.add(pc);watch();});})();";
+
 const STORE_SCRIPT: &str = r#"(()=>{if(window.top!==window)return;
 const ID=/\/detail\/(?:[^/]+\/)?([a-p]{32})(?:[/?#]|$)/;
 let have=new Set(),busy=false;
@@ -1044,6 +1077,8 @@ pub fn page_hook(url: &str) -> String {
         out.push_str(&glance_script(&p.glance_trigger));
         out.push('\n');
     }
+    out.push_str(CALL_SCRIPT);
+    out.push('\n');
     if p.gestures {
         out.push_str(GESTURE_SCRIPT);
         out.push('\n');
@@ -1180,6 +1215,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("print", "Print…", "Ctrl+P"),
     ("save_page", "Save page as…", ""),
     ("reader_view", "Reader view", "Ctrl+Alt+R"),
+    ("read_aloud", "Read this page aloud", ""),
     ("open_hub", "Notes, tasks & focus", "Ctrl+Alt+N"),
     (
         "toggle_bookmarks_bar",

@@ -615,8 +615,9 @@ pub(crate) fn attach_tab(
                         let mut d = d.borrow_mut();
                         d.retain(|(_, o)| {
                             let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
-                            unsafe { o.State(&mut st) }.is_ok()
-                                && st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                            (unsafe { o.State(&mut st) }.is_ok()
+                                && st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS)
+                                || is_paused(o)
                         });
                         d.push((url, op));
                     });
@@ -1521,14 +1522,30 @@ pub(crate) fn answer_save_check(id: u64, keep: bool) {
 }
 
 /// Cancel the running download of `url`.
-pub(crate) fn cancel_download(url: &str) {
+/// True if it was paused: WebView2 then sends no "finished" for it, so the
+/// caller has to.
+pub(crate) fn cancel_download(url: &str) -> bool {
     let op = DOWNLOADS.with(|d| {
         let mut d = d.borrow_mut();
         d.iter().position(|(u, _)| u == url).map(|i| d.remove(i).1)
     });
-    if let Some(op) = op {
+    op.is_some_and(|op| {
+        let paused = is_paused(&op);
         let _ = unsafe { op.Cancel() };
-    }
+        paused
+    })
+}
+
+/// WebView2 calls a paused download "interrupted, paused by the user".
+fn is_paused(op: &ICoreWebView2DownloadOperation) -> bool {
+    let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+    unsafe { op.InterruptReason(&mut why) }.is_ok()
+        && why == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED
+}
+
+/// Is the download of `url` paused (not failed)?
+pub(crate) fn download_paused(url: &str) -> bool {
+    DOWNLOADS.with(|d| d.borrow().iter().any(|(u, op)| u == url && is_paused(op)))
 }
 
 /// Pause or resume a running download.

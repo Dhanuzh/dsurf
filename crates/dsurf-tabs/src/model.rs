@@ -138,6 +138,10 @@ pub struct Model {
     /// User-given tab names.
     #[serde(default)]
     pub names: std::collections::HashMap<TabId, String>,
+    /// When each tab was last on screen (Unix seconds); filled in for
+    /// saving, so it survives a restart.
+    #[serde(default)]
+    pub seen: std::collections::HashMap<TabId, u64>,
     /// Most recently used first (not saved).
     #[serde(skip)]
     mru: Vec<TabId>,
@@ -166,6 +170,7 @@ impl Default for Model {
             sidebar_right: false,
             pinned_urls: std::collections::HashMap::new(),
             names: std::collections::HashMap::new(),
+            seen: std::collections::HashMap::new(),
             mru: Vec::new(),
             prefer_recent: true,
             next_folder: 1,
@@ -249,6 +254,7 @@ impl Model {
         self.mru.retain(|t| *t != tab);
         self.pinned_urls.remove(&tab);
         self.names.remove(&tab);
+        self.seen.remove(&tab);
         let mru = if self.prefer_recent {
             self.mru.clone()
         } else {
@@ -647,6 +653,9 @@ impl Model {
         if let Some(n) = self.names.remove(&old) {
             self.names.insert(new, n);
         }
+        if let Some(at) = self.seen.remove(&old) {
+            self.seen.insert(new, at);
+        }
         if let Some((a, b)) = self.bg_anchor {
             self.bg_anchor = Some((
                 if a == old { new } else { a },
@@ -865,6 +874,11 @@ impl Model {
                 .iter()
                 .filter_map(|(t, n)| index_of(*t).map(|i| (i, n.clone())))
                 .collect(),
+            seen: self
+                .seen
+                .iter()
+                .filter_map(|(t, at)| index_of(*t).map(|i| (i, *at)))
+                .collect(),
         }
     }
 
@@ -892,6 +906,11 @@ impl Model {
                 .names
                 .iter()
                 .filter_map(|(i, n)| tabs.get(*i).map(|t| (*t, n.clone())))
+                .collect(),
+            seen: layout
+                .seen
+                .iter()
+                .filter_map(|(i, at)| tabs.get(*i).map(|t| (*t, *at)))
                 .collect(),
             mru: Vec::new(),
             prefer_recent: true,
@@ -965,6 +984,9 @@ pub struct Layout {
     pub pinned_urls: Vec<(usize, String)>,
     #[serde(default)]
     pub names: Vec<(usize, String)>,
+    /// When tabs were last on screen (Unix seconds).
+    #[serde(default)]
+    pub seen: Vec<(usize, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1109,6 +1131,7 @@ mod tests {
         assert!(m.move_to_folder(t(4), f));
         m.toggle_folder(f);
         m.rename(t(1), "Mail");
+        m.seen.insert(t(3), 1_700_000_000);
         m.set_pinned_url(t(2), "https://pinned.test/");
         m.split_layout = SplitLayout::Horizontal;
         let order = m.all_tabs();
@@ -1123,6 +1146,7 @@ mod tests {
             r.workspace().folders[0].tabs,
             [map(t(2)), map(t(3)), map(t(4))]
         );
+        assert_eq!(r.seen.get(&map(t(3))), Some(&1_700_000_000));
         assert_eq!(r.names.get(&map(t(1))).map(String::as_str), Some("Mail"));
         assert_eq!(
             r.pinned_urls.get(&map(t(2))).map(String::as_str),

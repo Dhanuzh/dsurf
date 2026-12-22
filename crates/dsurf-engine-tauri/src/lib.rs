@@ -168,7 +168,7 @@ pub fn builder() -> tauri::Builder<Wry> {
                 .and_then(|s| s.lock().ok().and_then(|w| w.upgrade()));
             let trusted = shared.as_ref().is_some_and(|s| s.trusted_label(&label));
             let ui = shared.as_ref().and_then(|s| s.config.ui.clone());
-            let (status, body, mime) = ui_host::respond(ui.as_ref(), &url, trusted);
+            let (status, body, mime) = ui_host::respond(ui.as_ref(), &url, request.body(), trusted);
             let mut b = tauri::http::Response::builder()
                 .status(status)
                 .header("Content-Type", mime);
@@ -490,6 +490,8 @@ struct TabRec {
     /// WebView2 says the page (frames, calls and Web Audio too) is playing
     /// sound.
     audible: bool,
+    /// The page last said it is in a call, or uses the microphone or camera.
+    in_call: Option<std::time::Instant>,
     /// When the tab was last hidden (None while shown).
     #[cfg_attr(not(windows), allow(dead_code))]
     hidden_at: Option<std::time::Instant>,
@@ -510,6 +512,17 @@ struct TabRec {
     doc_script: Option<String>,
     /// Source of that script; it is replaced only when this changes.
     doc_source: String,
+}
+
+/// A page in a call says so every 20 s; past this it no longer counts (a
+/// frame that went away cannot say the call ended).
+const CALL_STALE_SECS: u64 = 70;
+
+impl TabRec {
+    fn calling(&self) -> bool {
+        self.in_call
+            .is_some_and(|at| at.elapsed().as_secs() < CALL_STALE_SECS)
+    }
 }
 
 impl TabRec {
@@ -1497,6 +1510,22 @@ impl WebEngine {
                     });
                 }
             }
+            // Alt+F4, the taskbar, the close button: a window with a call in
+            // it asks first (the browser answers `window_close`).
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let calling = shared
+                    .state()
+                    .tabs
+                    .values()
+                    .any(|t| t.window == window && t.calling());
+                if calling {
+                    api.prevent_close();
+                    shared.emit(EngineEvent::Accelerator {
+                        window,
+                        command: "window_close".to_owned(),
+                    });
+                }
+            }
             tauri::WindowEvent::Destroyed => {
                 let shared = shared.clone();
                 post_ui(move || {
@@ -1969,6 +1998,7 @@ impl WebEngine {
             }
             t.live = false;
             t.audible = false;
+            t.in_call = None;
             t.label(tab)
         };
         if let Some(v) = self.view(&label) {
@@ -3191,6 +3221,33 @@ impl WebEngine {
             .is_some_and(|t| t.audible)
     }
 
+    /// Note that `tab`'s page is in a call (it says so again while it is).
+    pub fn set_in_call(&self, tab: TabId, on: bool) {
+        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
+            t.in_call = on.then(std::time::Instant::now);
+        }
+    }
+
+    /// Whether `tab` is in a call, or using the microphone or camera.
+    pub fn is_in_call(&self, tab: TabId) -> bool {
+        self.shared
+            .state()
+            .tabs
+            .get(&tab)
+            .is_some_and(TabRec::calling)
+    }
+
+    /// Close `window` even with a call in it (the user said so).
+    pub fn window_close_anyway(&self, window: WindowId) {
+        {
+            let mut st = self.shared.state();
+            for t in st.tabs.values_mut().filter(|t| t.window == window) {
+                t.in_call = None;
+            }
+        }
+        self.window_close(window);
+    }
+
     pub fn is_audio_muted(&self, tab: TabId) -> bool {
         self.shared.state().tabs.get(&tab).is_some_and(|t| t.muted)
     }
@@ -3233,8 +3290,19 @@ impl WebEngine {
             .get(&id)
             .map(|(_, u)| u.clone());
         #[cfg(windows)]
-        if let Some(url) = url {
-            win::cancel_download(&url);
+        if let Some(url) = url
+            && win::cancel_download(&url)
+        {
+            let tab = self.shared.state().downloads.remove(&id).and_then(|d| d.0);
+            self.shared.emit(EngineEvent::DownloadUpdated {
+                tab,
+                id,
+                url,
+                path: String::new(),
+                received: -1,
+                total: -1,
+                state: "interrupted".into(),
+            });
         }
         #[cfg(not(windows))]
         let _ = url;
@@ -3617,6 +3685,11 @@ fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bo
             if is_extension_package(url.as_str()) {
                 return true; // cancelled above; no download row
             }
+            // Pausing also ends up here; Resume carries on with it.
+            #[cfg(windows)]
+            if !success && win::download_paused(url.as_str()) {
+                return true;
+            }
             let id = {
                 let mut st = shared.state();
                 let id = st
@@ -3860,6 +3933,7 @@ impl Engine for WebEngine {
                     visible: !opts.background,
                     memory_low: false,
                     audible: false,
+                    in_call: None,
                     hidden_at: None,
                     view_label: None,
                     generation: 0,
@@ -3926,6 +4000,7 @@ impl Engine for WebEngine {
                     visible: true,
                     memory_low: false,
                     audible: false,
+                    in_call: None,
                     hidden_at: None,
                     view_label: None,
                     generation: 0,

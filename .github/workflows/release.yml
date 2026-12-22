@@ -9,6 +9,9 @@ name: Release
 #   repository secret   SIGNPATH_API_TOKEN
 #   repository variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG,
 #                        SIGNPATH_SIGNING_POLICY_SLUG (e.g. release-signing)
+#   artifact configurations: .signpath/artifact-configuration.xml (default)
+#                        and .signpath/installer.xml (slug "installer")
+# Each release then asks for two approvals: the programs, then the installer.
 # Without them the Windows package is published unsigned.
 
 on:
@@ -115,6 +118,36 @@ jobs:
           & $iscc /Qp "/DVersion=$ver" "/DSource=$src" "/DOutDir=$PWD" packaging\windows\dsurf.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item "dsurf-$ver-windows-x86_64-setup.exe"
+      # The installer is what people download and run, so it needs its own
+      # signature: Windows checks that file first.
+      - name: upload unsigned installer
+        id: unsigned_setup
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dsurf-*-windows-x86_64-setup.exe
+      - name: sign the installer with SignPath
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned_setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/setup-signed
+      - name: use the signed installer
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: |
+          Copy-Item target\setup-signed\dsurf-*-setup.exe . -Force
+          $s = Get-AuthenticodeSignature (Get-Item dsurf-*-windows-x86_64-setup.exe)
+          $s | Format-List Status, SignerCertificate
+          if ($s.Status -ne 'Valid') { Write-Error 'The installer is not signed'; exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: dsurf-windows

@@ -3229,6 +3229,13 @@ END:VCALENDAR\r\n",
     pump_until("archive pref", 10, || {
         prefs::with(|p| p.archive_after_hours == 12)
     });
+    // Leaving a tab stamps its last use, a moment after the switch.
+    pump_until("left it", 10, || {
+        with_engine(|e| {
+            e.tab_state(old)
+                .is_ok_and(|s| s.lifecycle != Lifecycle::Active)
+        })
+    });
     browser::age_tab(old, 13 * 3600);
     browser::archive_now();
     pump_until("old tab archived", 10, || {
@@ -3354,6 +3361,131 @@ END:VCALENDAR\r\n",
             browser::little_windows().len() == little_before
         });
         eprintln!("dsurf selftest: sign-in popups keep window.opener");
+
+        // A hidden tab keeps its speed: Chromium's background slowdown
+        // would let a 100 ms timer run once a second at most.
+        let behind = model().active().expect("active");
+        cmd(serde_json::json!({"cmd": "new_tab", "text": "b.test/in-front"}));
+        pump_until("a tab in front", 10, || {
+            model()
+                .active()
+                .is_some_and(|t| t != behind && url_of(t) == "https://b.test/in-front")
+        });
+        let front = model().active().expect("front");
+        cmd(serde_json::json!({"cmd": "activate", "tab": went.0}));
+        pump_until("the ticking tab in front", 10, || {
+            model().active() == Some(went)
+        });
+        eval_str(
+            went,
+            "window.__beats = 0; setInterval(() => window.__beats++, 100); ''",
+        );
+        cmd(serde_json::json!({"cmd": "activate", "tab": front.0}));
+        pump_until("the ticking tab hidden", 10, || {
+            life(went) == Lifecycle::Hidden
+        });
+        let beats = || {
+            eval_str(went, "String(window.__beats)")
+                .parse::<i64>()
+                .unwrap_or(0)
+        };
+        let (from, since) = (beats(), std::time::Instant::now());
+        pump_for_ms(3000);
+        let (ran, secs) = (beats() - from, since.elapsed().as_secs_f64());
+        #[allow(clippy::cast_precision_loss)]
+        let rate = ran as f64 / secs;
+        assert!(
+            rate > 4.0,
+            "a hidden tab was slowed to {rate:.1} beats a second (10 in front)"
+        );
+        eprintln!("dsurf selftest: a hidden tab keeps its speed ({rate:.1} beats a second)");
+
+        // Closing a tab or window with a call in it asks first.
+        eval_gesture(
+            went,
+            r"(async () => {
+                const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+                o.connect(d); o.start();
+                const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+                a.onicecandidate = e => b.addIceCandidate(e.candidate);
+                b.onicecandidate = e => a.addIceCandidate(e.candidate);
+                a.addTrack(d.stream.getAudioTracks()[0], d.stream);
+                await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription);
+                await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription);
+                window.__call = [a, b];
+            })(); 0",
+        );
+        pump_until("the call is noticed in a hidden tab", 20, || {
+            with_engine(|e| e.is_in_call(went))
+        });
+        cmd(serde_json::json!({"cmd": "close_tab", "tab": went.0}));
+        cmd(serde_json::json!({"cmd": "tabs_close", "tabs": [went.0]}));
+        cmd(serde_json::json!({"cmd": "tabs_unload", "tabs": [went.0]}));
+        with_engine(|e| e.window_close(window));
+        pump_for_ms(800);
+        assert!(model().all_tabs().contains(&went), "the call's tab stays");
+        assert_eq!(
+            life(went),
+            Lifecycle::Hidden,
+            "the call's tab keeps running"
+        );
+        eval_str(went, "window.__call.forEach(p => p.close()); ''");
+        pump_until("the end of the call is noticed", 10, || {
+            with_engine(|e| !e.is_in_call(went))
+        });
+        eprintln!("dsurf selftest: a tab in a call is marked and not closed unasked");
+
+        // The user's own unload works, and only on the tab picked.
+        cmd(serde_json::json!({"cmd": "tabs_unload", "tabs": [went.0, front.0]}));
+        pump_until("the picked tab is unloaded", 10, || {
+            life(went) == Lifecycle::Discarded
+        });
+        assert_eq!(life(front), Lifecycle::Active, "the tab on screen stays");
+        browser::age_tab(went, 8 * 86_400);
+        assert_eq!(browser::stale_count(), 1, "one tab unused for a week");
+
+        // A pinned tab stays put: its link to another site opens a new tab.
+        cmd(serde_json::json!({"cmd": "toggle_pin", "tab": front.0}));
+        pump_until("pinned", 10, || model().workspace().is_pinned(front));
+        pump_until("the pinned page knows it is pinned", 10, || {
+            eval_str(front, "String(window.__dsurfPin)") == "b.test"
+        });
+        let at = eval_str(
+            front,
+            "(() => { const r = document.getElementById('next').getBoundingClientRect(); \
+             return (r.x + 5) + ',' + (r.y + 5); })()",
+        );
+        let (x, y) = at.split_once(',').expect("link position");
+        let (x, y): (f64, f64) = (x.parse().expect("x"), y.parse().expect("y"));
+        for kind in ["mousePressed", "mouseReleased"] {
+            with_engine(|e| {
+                e.devtools_call(
+                    front,
+                    "Input.dispatchMouseEvent",
+                    serde_json::json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
+                )
+            })
+            .expect("click");
+        }
+        pump_until("the pinned tab's link opens beside it", 10, || {
+            model()
+                .active()
+                .is_some_and(|t| t != front && url_of(t) == "https://d.test/")
+        });
+        assert_eq!(url_of(front), "https://b.test/in-front", "pinned tab stays");
+        let beside = model().active().expect("beside");
+        cmd(serde_json::json!({"cmd": "toggle_pin", "tab": front.0}));
+        cmd(serde_json::json!({"cmd": "close_tab", "tab": beside.0}));
+        cmd(serde_json::json!({"cmd": "close_tab", "tab": front.0}));
+        pump_until("back to the tabs before", 10, || {
+            let all = model().all_tabs();
+            !all.contains(&beside) && !all.contains(&front)
+        });
+        cmd(serde_json::json!({"cmd": "activate", "tab": behind.0}));
+        pump_until("the earlier tab again", 10, || {
+            model().active() == Some(behind) && life(behind) == Lifecycle::Active
+        });
+        eprintln!("dsurf selftest: a pinned tab stays on its site");
     }
     cmd(serde_json::json!({"cmd": "pref_set", "patch": {"start_page": false}}));
     pump_until("start page pref off", 10, || prefs::with(|p| !p.start_page));
@@ -3451,6 +3583,13 @@ END:VCALENDAR\r\n",
     let stale = open_url("a.test/stale");
     cmd(serde_json::json!({"cmd": "activate", "tab": a.0}));
     pump_until("active a again", 10, || model().active() == Some(a));
+    // Leaving a tab stamps its last use, a moment after the switch.
+    pump_until("left it", 10, || {
+        with_engine(|e| {
+            e.tab_state(stale)
+                .is_ok_and(|s| s.lifecycle != Lifecycle::Active)
+        })
+    });
     browser::age_tab(stale, 2 * 3600);
     cmd(serde_json::json!({"cmd": "tidy_up"}));
     pump_until("tidied", 10, || !model().all_tabs().contains(&stale));
@@ -4303,7 +4442,7 @@ fn governor_tick() {
                         .is_some_and(|h| awake.iter().any(|s| prefs::url_on_site(&h.url, s)))
                 });
                 let mut p = g.protection(tab);
-                let audible = engine.is_audible(tab);
+                let audible = engine.is_audible(tab) || engine.is_in_call(tab);
                 if p.keep_awake != on || p.audible != audible {
                     p.keep_awake = on;
                     p.audible = audible;

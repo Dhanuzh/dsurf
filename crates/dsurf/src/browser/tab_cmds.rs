@@ -90,8 +90,11 @@ impl Browser {
                 true
             }
             "close_unpinned" => {
+                // A tab in a call stays: it closes only when asked by itself.
                 for t in self.windows.get_mut(&window).expect("window").unpinned() {
-                    self.close_tab(engine, t);
+                    if !engine.is_in_call(t) {
+                        self.close_tab(engine, t);
+                    }
                 }
                 true
             }
@@ -145,6 +148,7 @@ impl Browser {
                     .unpinned()
                     .into_iter()
                     .filter(|t| !visible.contains(t) && !self.playing.contains(t))
+                    .filter(|t| !engine.is_in_call(*t))
                     .filter(|t| {
                         self.meta
                             .get(t)
@@ -168,7 +172,10 @@ impl Browser {
                 let mut n = 0;
                 let all: Vec<TabId> = self.windows.values().flat_map(Model::all_tabs).collect();
                 for t in all {
-                    if Some(t) != keep && !engine.is_audio_muted(t) && self.playing.contains(&t) {
+                    // The engine's own flag too: calls and games often play
+                    // sound with no media element.
+                    let sound = self.playing.contains(&t) || engine.is_audible(t);
+                    if Some(t) != keep && !engine.is_audio_muted(t) && sound {
                         let _ = engine.set_audio_muted(t, true);
                         n += 1;
                     }
@@ -240,7 +247,7 @@ impl Browser {
                     if key.is_empty() || key == "about:blank" {
                         continue;
                     }
-                    if seen.insert(key, t).is_some() {
+                    if seen.insert(key, t).is_some() && !engine.is_in_call(t) {
                         dupes.push(t);
                     }
                 }

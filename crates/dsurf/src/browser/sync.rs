@@ -69,7 +69,8 @@ mod seal {
 
     pub(super) fn random<const N: usize>() -> [u8; N] {
         let mut b = [0u8; N];
-        let _ = getrandom::fill(&mut b);
+        // A guessable salt or nonce would break the encryption: stop.
+        getrandom::fill(&mut b).expect("random numbers from the system");
         b
     }
 
@@ -102,6 +103,24 @@ mod seal {
             .decrypt(XNonce::from_slice(&nonce), data.as_slice())
             .ok()
     }
+}
+
+/// `text` encrypted with `pass` (a backup file), as JSON.
+pub(crate) fn seal_text(pass: &str, text: &str) -> Result<Value, String> {
+    let salt = seal::random::<16>();
+    let sealed = seal::encrypt(&seal::key(pass, &salt), &salt, text.as_bytes())?;
+    serde_json::to_value(sealed).map_err(|e| e.to_string())
+}
+
+/// What [`seal_text`] encrypted; `None` with another password, or when the
+/// file was changed.
+pub(crate) fn open_text(pass: &str, sealed: &Value) -> Option<String> {
+    let s: Sealed = serde_json::from_value(sealed.clone()).ok()?;
+    if s.enc != seal::ALG {
+        return None;
+    }
+    let key = seal::key(pass, &seal::salt_of(&s)?);
+    String::from_utf8(seal::decrypt(&key, &s)?).ok()
 }
 
 /// Derived sync key, cached by (passphrase hash, salt).

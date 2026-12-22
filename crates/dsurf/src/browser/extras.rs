@@ -150,7 +150,7 @@ impl Browser {
                 false
             }
             // ------------------------------------------------ reader view
-            "reader_view" => {
+            "reader_view" | "read_aloud" => {
                 let Some(t) = tab else { return Some(false) };
                 let url = engine
                     .tab_state(t)
@@ -159,16 +159,18 @@ impl Browser {
                 if !url.starts_with("http") {
                     return Some(false);
                 }
-                let saved = crate::prefs::with(
-                    |p| json!({"size": p.reader_size, "width": p.reader_width, "font": p.reader_font}),
-                );
+                let saved = crate::prefs::with(|p| {
+                    json!({"size": p.reader_size, "width": p.reader_width, "font": p.reader_font,
+                        "rate": p.reader_rate, "speak": cmd == "read_aloud"})
+                });
                 let expr = format!(
                     "(() => {{ {READABILITY}\n const DSURF_READER = {saved};\n return (\n{READER}\n); }})()"
                 );
                 match engine.devtools_call(
                     t,
                     "Runtime.evaluate",
-                    json!({"expression": expr, "returnByValue": true}),
+                    // Pages may speak only after the user did something.
+                    json!({"expression": expr, "returnByValue": true, "userGesture": true}),
                 ) {
                     Ok(call) => {
                         self.reader_calls.insert(call, window);
@@ -234,6 +236,10 @@ impl Browser {
             }
             // Install the update downloaded in the background, now.
             "update_apply" => {
+                let sure = v.get("sure").and_then(Value::as_bool) == Some(true);
+                if !sure && self.call_holds_quit(engine, window, "update_apply") {
+                    return Some(false);
+                }
                 if let Some((_, path)) = self.update_ready.take() {
                     match crate::default_browser::run_installer(&path, true) {
                         Ok(()) => {
@@ -409,7 +415,7 @@ impl Browser {
             let visible = m.visible();
             for ws in &m.workspaces {
                 for t in &ws.tabs {
-                    if visible.contains(t) || self.playing.contains(t) {
+                    if visible.contains(t) || self.playing.contains(t) || engine.is_in_call(*t) {
                         continue;
                     }
                     let seen = self.meta.get(t).map_or(0, |x| x.last_seen);

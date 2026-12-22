@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.0.25 (2026-12-22)
+
+### Calls are safe from a stray click
+- **In a call**: a tab in a meeting, or using your microphone, camera or screen, shows a green phone in the sidebar.
+- **Closing asks first**: closing that tab, its window or dsurf asks before it ends the call. Tidy up, Close unpinned tabs and Close duplicates leave it alone.
+
+### Open tabs under your control
+- **Settings › Open Tabs** (also in the command bar) lists every open tab with its memory and when you last used it, heaviest first. Unload or close the ones you pick; dsurf does neither by itself.
+- **Unused for a week**: the same page offers to close tabs you have not looked at for 7 days, and dsurf mentions it at most once every three days. Turn that off on the same page.
+- **Last use is remembered** across restarts, for this and for *Close tabs you have not looked at for*.
+- **Recently closed** keeps the last 100 tabs instead of 25.
+
+### Pinned tabs stay put
+- A link to another site in a pinned tab or Essential opens in a new tab. Sign-in links still open in place. Turn it off in Settings › Tab Management.
+
+### Reading
+- **Read this page aloud** is now a command, with a speed button (0.8× to 2×). Long paragraphs are read to the end.
+
+### Back up and restore
+- **Encrypt a backup with a password** when you make it (Settings › Import).
+- **Fixed: Restore did nothing with a real-size backup.** Anything over about 50 KB never reached dsurf.
+- Backups go to the download folder you chose, not always to Downloads.
+
+### Fixes
+- **Long notes are saved.** A note over about 50 KB was not saved, and nothing said so. The same limit is gone for every other long text you save in dsurf.
+- **Pausing a download no longer ends it.** Pause marked it as failed, with no way to resume.
+- **Mute other tabs** also reaches tabs that play sound without a media player, such as calls and games.
+- A command that opens one page of Settings goes there even when Settings is already open.
+
 ## 0.0.24 (2026-12-22)
 
 ### Background tabs really stay awake

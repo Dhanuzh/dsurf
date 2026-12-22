@@ -227,10 +227,14 @@ More: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) · [DESIGN_SYSTEM.md](DES
 
 **No telemetry, no account.** Besides the sites you visit, dsurf only contacts filter-list hosts (daily), GitHub for updates, the Chrome Web Store when you add an extension, and the AI provider you pick. Details in [PRIVACY.md](PRIVACY.md). Found a security issue? See [SECURITY.md](SECURITY.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org) (application in progress; releases are unsigned until then). What is signed, team roles and privacy: [Code signing policy](CODE_SIGNING.md).
+
 ## Credits & license
 
 [MPL-2.0](LICENSE). The interface is inspired by [Zen Browser](https://zen-browser.app), Arc and [Zephium](https://github.com/zephium-browser/Zephium); dsurf is independent and not affiliated with any of them.
 
-Built on [Tauri](https://tauri.app), [WebView2](https://developer.microsoft.com/microsoft-edge/webview2) and [WebKitGTK](https://webkitgtk.org), with [adblock-rust](https://github.com/brave/adblock-rust); the importer, look, Start page sky and CRX verifier from [Zephium](https://github.com/zephium-browser/Zephium) (MPL-2.0); [Mozilla Readability](https://github.com/mozilla/readability) (Apache-2.0), [Phosphor Icons](https://phosphoricons.com) (MIT) and [Inter](https://rsms.me/inter/) (OFL). Code signing by [SignPath.io](https://about.signpath.io) with a [SignPath Foundation](https://signpath.org) certificate (application in progress).
+Built on [Tauri](https://tauri.app), [WebView2](https://developer.microsoft.com/microsoft-edge/webview2) and [WebKitGTK](https://webkitgtk.org), with [adblock-rust](https://github.com/brave/adblock-rust); the importer, look, Start page sky and CRX verifier from [Zephium](https://github.com/zephium-browser/Zephium) (MPL-2.0); [Mozilla Readability](https://github.com/mozilla/readability) (Apache-2.0), [Phosphor Icons](https://phosphoricons.com) (MIT) and [Inter](https://rsms.me/inter/) (OFL).
 
 <div align="center"><br><sub>Made with 🦀 by <a href="https://github.com/Dhanuzh">Dhanuzh</a></sub></div>

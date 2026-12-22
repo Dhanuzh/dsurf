@@ -1,7 +1,7 @@
 <script lang="ts">
   import Row from "../ui/Row.svelte";
-  import { app } from "../state.svelte";
-  import { api } from "../../lib/bridge";
+  import { app, toast } from "../state.svelte";
+  import { api, apiParts } from "../../lib/bridge";
   import { icon, words } from "../../lib/actions";
   import { onMount } from "svelte";
 
@@ -26,7 +26,26 @@
   function restorePicked() {
     const f = backupFile.files && backupFile.files[0];
     if (!f) return;
-    f.text().then((t) => { api("backup_restore", { text: t }); backupFile.value = ""; });
+    f.text().then((t) => {
+      backupFile.value = "";
+      let locked = false;
+      try { locked = JSON.parse(t).dsurf_backup === 2; } catch { /* dsurf says what is wrong with it */ }
+      // An encrypted one asks for its password first.
+      if (locked) { waiting = t; openPass = ""; }
+      else { waiting = ""; restore(t, ""); }
+    });
+  }
+  function restore(text: string, password: string) {
+    apiParts("backup_part", text, { password }).catch(() => toast("Could not read the backup file"));
+  }
+  // An encrypted backup waiting for its password.
+  let waiting = $state.raw("");
+  let openPass = $state("");
+  let newPass = $state("");
+  function backUp() {
+    if (newPass && newPass.length < 8) { toast("Use at least 8 characters"); return; }
+    api("backup_export", { text: newPass });
+    newPass = "";
   }
 </script>
 
@@ -96,11 +115,19 @@
 
 <h2>Back up dsurf</h2>
 <div class="group">
-  <Row title="Back up everything" desc="Settings, bookmarks, spaces and open tabs, notes, tasks, chats and history in one file in Downloads. Passwords are not included: they stay in your system keychain." k="backup export everything settings bookmarks">
-    <button class="btn" onclick={() => api("backup_export")}>Back up…</button>
+  <Row title="Back up everything" desc="Settings, bookmarks, spaces and open tabs, notes, tasks, chats and history in one file in your download folder. Passwords are not included: they stay in your system keychain. With a password here the file is encrypted; without that password nobody, dsurf included, can open it." k="backup export everything settings bookmarks encrypt password">
+    <input class="input" type="password" autocomplete="new-password" aria-label="Backup password (optional)" placeholder="Password (optional)" bind:value={newPass} onkeydown={(e) => e.key === "Enter" && backUp()} />
+    <button class="btn" onclick={backUp}>Back up…</button>
   </Row>
   <Row title="Restore a backup" desc="Puts a dsurf backup file back. It takes effect when dsurf next starts, and replaces what is there now." k="restore backup import everything">
     <input type="file" accept=".json,application/json" hidden bind:this={backupFile} onchange={restorePicked} />
     <button class="btn" onclick={() => backupFile.click()}>Restore…</button>
   </Row>
+  {#if waiting}
+    <Row title="This backup is encrypted" desc="Enter the password it was made with." k="restore backup password">
+      <input class="input" type="password" autocomplete="off" aria-label="Backup password" placeholder="Backup password" bind:value={openPass} onkeydown={(e) => e.key === "Enter" && openPass && restore(waiting, openPass)} />
+      <button class="btn primary" disabled={!openPass} onclick={() => restore(waiting, openPass)}>Open</button>
+      <button class="btn" onclick={() => { waiting = ""; openPass = ""; }}>Cancel</button>
+    </Row>
+  {/if}
 </div>

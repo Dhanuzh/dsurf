@@ -38,6 +38,9 @@ pub(crate) fn backup_day(days: i64) -> String {
     format!("{:04}-{:02}-{:02}", n / 10_000, n / 100 % 100, n % 100)
 }
 pub(crate) use calendar::ics_utc;
+#[cfg(windows)]
+pub use open_tabs::stale_count;
+pub(crate) use sync::{open_text, seal_text};
 mod debug_cmds;
 mod extensions;
 mod extras;
@@ -45,6 +48,7 @@ mod hub;
 mod icons;
 mod import;
 mod notes;
+mod open_tabs;
 mod page_cmds;
 mod pagetext;
 mod panels;
@@ -96,7 +100,7 @@ fn agent_width() -> i32 {
 const EDGE_WIDTH: i32 = 8;
 
 /// Most recently closed tabs kept for Ctrl+Shift+T.
-const MAX_CLOSED: usize = 25;
+const MAX_CLOSED: usize = 100;
 /// Longest a tab switch waits for the sidebar to draw it.
 const PRESENT_WAIT_MS: u64 = 100;
 
@@ -211,6 +215,7 @@ pub fn tick_schedules() {
                 browser.run_due_schedules(engine);
                 browser.refresh_feeds(false);
                 browser.archive_idle_tabs(engine);
+                browser.stale_tip(engine);
                 browser.hub_tick(engine);
                 browser.sync_tick(engine, false);
             }
@@ -348,6 +353,8 @@ pub struct Browser {
     http_pw_calls: HashMap<dsurf_engine::CallId, (TabId, String)>,
     /// http pages already warned about (once per page and run).
     http_pw_warned: HashSet<String>,
+    /// A backup arriving from Settings in parts.
+    backup_parts: Vec<String>,
     /// Cookies left from a close that did not clear them were looked at.
     cookies_checked: bool,
     /// The last site-permission list (Settings; the selftest reads it).
@@ -1513,6 +1520,19 @@ pub fn models() -> Option<Vec<Model>> {
                 })
                 .map(|(_, m)| {
                     let mut m = m.clone();
+                    let (now, visible) = (now_secs(), m.visible());
+                    m.seen = m
+                        .all_tabs()
+                        .into_iter()
+                        .filter_map(|t| {
+                            let at = if visible.contains(&t) {
+                                now
+                            } else {
+                                b.meta.get(&t).map_or(0, |x| x.last_seen)
+                            };
+                            (at > 0).then_some((t, at))
+                        })
+                        .collect();
                     for t in &b.page_tabs {
                         m.remove_tab(*t);
                     }
@@ -1677,6 +1697,7 @@ impl Browser {
             text_calls: HashMap::new(),
             http_pw_calls: HashMap::new(),
             http_pw_warned: HashSet::new(),
+            backup_parts: Vec::new(),
             cookies_checked: false,
             site_perms_last: String::new(),
             compare_calls: HashMap::new(),
@@ -3017,6 +3038,11 @@ impl Browser {
 
     /// Adopt a window (new or restored) with its model.
     pub fn add_window(&mut self, engine: &mut WebEngine, window: WindowId, model: Model) {
+        // Restored tabs keep the time they were last looked at.
+        for t in model.all_tabs() {
+            self.meta.entry(t).or_default().last_seen =
+                model.seen.get(&t).copied().unwrap_or_else(now_secs);
+        }
         self.windows.insert(window, model);
         self.apply(engine, window);
         if crate::prefs::with(|p| p.hub_used) {
@@ -3354,6 +3380,7 @@ impl Browser {
                 })
                 .ok();
             } else if !want_visible && state.lifecycle == Lifecycle::Active {
+                self.meta.entry(tab).or_default().last_seen = now_secs();
                 // A playing video follows the user out of the tab (PiP):
                 // look first (no user gesture), act only if one plays.
                 if crate::prefs::with(|p| p.auto_pip)
@@ -3820,7 +3847,8 @@ impl Browser {
                             engine,
                             w,
                             "close_tab",
-                            &json!({"cmd": "close_tab", "tab": tab.0}),
+                            // The page asked for it itself.
+                            &json!({"cmd": "close_tab", "tab": tab.0, "sure": true}),
                         );
                     }
                 }
@@ -3974,6 +4002,10 @@ impl Browser {
                     self.on_gesture(engine, tab, &payload);
                 } else if channel == "reader" {
                     reader_prefs(&payload);
+                } else if channel == "call" {
+                    self.on_call_message(engine, tab, &payload);
+                } else if channel == "pinlink" {
+                    self.on_pin_link(engine, tab, &payload);
                 } else if channel == "zap" {
                     self.on_zap(engine, tab, &payload);
                 } else if channel == "pw" {
@@ -3992,6 +4024,10 @@ impl Browser {
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 self.meta.entry(tab).or_default().loading = loading;
+                // A new page starts outside any call the last one was in.
+                if loading {
+                    engine.set_in_call(tab, false);
+                }
                 // Attached agents wait on these instead of polling
                 // `document.readyState` (every engine reports loading;
                 // WebView2's own frame events are not forwarded).
@@ -4008,6 +4044,7 @@ impl Browser {
                     crate::perf::page_loaded();
                     self.capture_page_text(engine, tab);
                     self.site_on_load(engine, tab);
+                    self.pin_guard(engine, tab);
                 }
                 // A Chrome Web Store page learns what is installed.
                 if !loading
@@ -4275,8 +4312,11 @@ impl Browser {
         }
         if std::env::var_os("DSURF_TRACE").is_some() {
             // Never log secrets.
-            if cmd == "vault_save" {
-                log("[dsurf-trace] command vault_save (redacted)");
+            if matches!(
+                cmd,
+                "vault_save" | "sync_passphrase" | "backup_export" | "backup_part"
+            ) {
+                log(&format!("[dsurf-trace] command {cmd} (redacted)"));
             } else {
                 log(&format!("[dsurf-trace] command {cmd} {v}"));
             }
@@ -4498,7 +4538,10 @@ impl Browser {
                     self.close_glance(engine, window);
                     return false;
                 }
-                if let Some(t) = tab {
+                let sure = v.get("sure").and_then(Value::as_bool) == Some(true);
+                if let Some(t) = tab
+                    && (sure || !self.call_holds_tab(engine, window, t))
+                {
                     let pinned_url = model(self, window).pinned_urls.get(&t).cloned();
                     let how = crate::prefs::with(|p| p.pinned_close.clone());
                     match pinned_url {
@@ -4596,7 +4639,10 @@ impl Browser {
                 }
                 false
             }
-            c if c.starts_with("tab_") => {
+            c if c == "tab_last"
+                || c.strip_prefix("tab_")
+                    .is_some_and(|n| n.parse::<u8>().is_ok()) =>
+            {
                 let m = model(self, window);
                 let order: Vec<TabId> = m
                     .essentials
@@ -4610,7 +4656,7 @@ impl Browser {
                     c[4..]
                         .parse::<usize>()
                         .ok()
-                        .and_then(|n| order.get(n - 1).copied())
+                        .and_then(|n| order.get(n.checked_sub(1)?).copied())
                 };
                 if let Some(t) = pick {
                     model(self, window).activate(t);
@@ -4644,6 +4690,7 @@ impl Browser {
                     let m = model(self, window);
                     m.toggle_pin(t);
                     m.set_pinned_url(t, &url);
+                    self.pin_guard(engine, t);
                     self.dirty.insert(window);
                 }
                 true
@@ -4657,6 +4704,7 @@ impl Browser {
                     let m = model(self, window);
                     m.toggle_essential(t);
                     m.set_pinned_url(t, &url);
+                    self.pin_guard(engine, t);
                     self.dirty.insert(window);
                 }
                 true
@@ -4874,6 +4922,9 @@ impl Browser {
                 if let Some(changed) = self.run_work(engine, window, c, v) {
                     return changed;
                 }
+                if let Some(changed) = self.run_open_tabs(engine, window, c, v) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_extras(engine, window, c, v, tab) {
                     return changed;
                 }
@@ -4992,6 +5043,7 @@ impl Browser {
             "title": name.clone().unwrap_or_else(|| cur.title.clone()),
             "renamed": name.is_some(),
             "playing": self.playing.contains(&tab),
+            "call": engine.is_in_call(tab),
             "np": self.media_meta.get(&tab),
             "muted": engine.is_audio_muted(tab),
             "pinned_url": self.windows.values().find_map(|m| m.pinned_urls.get(&tab).cloned()),
@@ -5136,6 +5188,7 @@ fn reader_prefs(payload: &str) {
     let mut size = None;
     let mut width = None;
     let mut font = None;
+    let mut rate = None;
     for pair in frag.split('&') {
         match pair.split_once('=') {
             Some(("size", v)) => size = v.parse::<u32>().ok().map(|n| n.clamp(14, 28)),
@@ -5145,11 +5198,17 @@ fn reader_prefs(payload: &str) {
                     .ok()
                     .filter(|n| [600, 680, 820].contains(n));
             }
+            Some(("rate", v)) => {
+                rate = v
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| [80, 100, 125, 150, 200].contains(n));
+            }
             Some(("font", v)) if v == "serif" || v == "sans" => font = Some(v.to_owned()),
             _ => {}
         }
     }
-    if size.is_none() && width.is_none() && font.is_none() {
+    if size.is_none() && width.is_none() && font.is_none() && rate.is_none() {
         return;
     }
     crate::prefs::update(|p| {
@@ -5161,6 +5220,9 @@ fn reader_prefs(payload: &str) {
         }
         if let Some(f) = font {
             p.reader_font = f;
+        }
+        if let Some(r) = rate {
+            p.reader_rate = r;
         }
     });
 }

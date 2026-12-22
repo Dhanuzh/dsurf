@@ -225,6 +225,8 @@ html[data-vt="l"]::view-transition-old(lists) { --vt-to: 18px; }
 .tab:hover .close, .tab.active .close { opacity: 1; }
 .close:hover, .audio:hover { color: var(--text); background: var(--active); }
 .audio { color: var(--accent); }
+.incall { width: 22px; height: 22px; display: grid; place-items: center; color: #3fb950; flex: none; }
+.ess .incall { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; }
 .new-tab-row { color: var(--muted); gap: 9px; }
 .new-tab-row:hover { color: var(--text); }
 .new-tab-row .ic { width: 16px; }

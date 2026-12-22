@@ -31,6 +31,7 @@
     ["reset", "Reset URL"],
     ["close", "Close tab"],
   ]} />
+  <Toggle key="pinned_links_out" title="Links to other sites open in a new tab" desc="A pinned tab stays on its own site. Sign-in links still open in place. Hold Ctrl for a background tab." />
   <Toggle key="restore_pinned_on_start" title="Restore pinned tabs to their pinned URL on startup" />
 </div>
 <h2>Switching and memory</h2>

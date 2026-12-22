@@ -153,7 +153,7 @@ impl Browser {
     }
 
     /// Run a short script in a page (answer not needed).
-    fn page_js(&self, engine: &mut WebEngine, tab: TabId, js: &str) {
+    pub(super) fn page_js(&self, engine: &mut WebEngine, tab: TabId, js: &str) {
         let _ = engine.devtools_call(tab, "Runtime.evaluate", json!({"expression": js}));
     }
 }
@@ -203,12 +203,12 @@ impl Browser {
     pub(super) fn close_window_clearing(&mut self, engine: &mut WebEngine, window: WindowId) {
         let last = self.regular_windows() == [window];
         if !last || !crate::prefs::with(|p| p.clear_cookies_on_exit) {
-            engine.window_close(window);
+            engine.window_close_anyway(window);
             return;
         }
         let tabs = self.cookie_tabs(engine);
         if tabs.is_empty() {
-            engine.window_close(window);
+            engine.window_close_anyway(window);
             return;
         }
         let keep = crate::prefs::with(|p| p.keep_cookies.clone());

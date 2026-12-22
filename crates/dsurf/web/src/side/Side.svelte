@@ -493,7 +493,7 @@
       onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(profileItems(ws), r.left, r.top - 4); }}>{#if wsProf}<Glyph v={wsProf.icon} />{:else}<Icon name="user-circle" />{/if}</button>
     <div id="essentials">
       {#each S.essentials as t (t.id)}
-        <button class="ess" class:active={t.id === S.active} class:asleep={t.lifecycle === "discarded"} class:frozen={t.lifecycle === "frozen"} class:loading={!!t.loading} title={label(t)} onclick={() => sd.choose(t.id)} oncontextmenu={(e) => { e.preventDefault(); tabMenu(t, "essential", e.clientX, e.clientY); }}><Fav tab={t} /></button>
+        <button class="ess" class:active={t.id === S.active} class:asleep={t.lifecycle === "discarded"} class:frozen={t.lifecycle === "frozen"} class:loading={!!t.loading} title={label(t)} onclick={() => sd.choose(t.id)} oncontextmenu={(e) => { e.preventDefault(); tabMenu(t, "essential", e.clientX, e.clientY); }}><Fav tab={t} />{#if t.call}<span class="incall" title="In a call, or using your microphone or camera" role="img" aria-label="In a call"><Icon name="phone-call" cls="sm" /></span>{/if}</button>
       {/each}
     </div>
     <div id="workspaces">

@@ -44,6 +44,7 @@ window.dsurf = {
       } else app.agentNote = { text: r.text, cls: "muted err" };
     } else app.agentNote = { text: r.text, cls: r.ok ? "muted ok" : "muted err" };
   },
+  tabList(list: Json) { app.tabs = Array.isArray(list) ? list : []; },
   passwords(list: Json) { app.passwords = Array.isArray(list) ? list : []; },
   agentLog(list: Json) { app.agentLog = Array.isArray(list) ? list : []; },
   updateResult(r: Json) { app.update = r; },

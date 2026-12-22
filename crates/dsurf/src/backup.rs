@@ -89,9 +89,24 @@ pub fn make(root: &Path) -> (String, usize) {
     (doc.to_string(), n)
 }
 
-/// Write the backup of `root` into `dir`; the file's path and its count.
-pub fn export(root: &Path, dir: &Path) -> std::io::Result<(PathBuf, usize)> {
-    let (text, n) = make(root);
+/// A backup locked with `password`: only this wrapper can be read without it.
+fn lock(text: &str, password: &str) -> Result<String, String> {
+    Ok(json!({
+        "dsurf_backup": 2,
+        "app": env!("CARGO_PKG_VERSION"),
+        "made": crate::browser::now_secs(),
+        "sealed": crate::browser::seal_text(password, text)?,
+    })
+    .to_string())
+}
+
+/// Write the backup of `root` into `dir`, encrypted when `password` is not
+/// empty; the file's path and its count.
+pub fn export(root: &Path, dir: &Path, password: &str) -> std::io::Result<(PathBuf, usize)> {
+    let (mut text, n) = make(root);
+    if !password.is_empty() {
+        text = lock(&text, password).map_err(std::io::Error::other)?;
+    }
     let day = i64::try_from(crate::browser::now_secs() / 86_400).unwrap_or(0);
     let stamp = crate::browser::backup_day(day);
     std::fs::create_dir_all(dir)?;
@@ -107,9 +122,21 @@ pub fn export(root: &Path, dir: &Path) -> std::io::Result<(PathBuf, usize)> {
 
 /// Check a backup and stage it under `root` for the next start; how many
 /// files it will put back.
-pub fn stage(root: &Path, text: &str) -> Result<usize, String> {
-    let doc: Value =
-        serde_json::from_str(text).map_err(|_| "This is not a dsurf backup file".to_owned())?;
+///
+/// `password` opens an encrypted one.
+pub fn stage(root: &Path, text: &str, password: &str) -> Result<usize, String> {
+    let read = |t: &str| -> Result<Value, String> {
+        serde_json::from_str(t).map_err(|_| "This is not a dsurf backup file".to_owned())
+    };
+    let mut doc = read(text)?;
+    if doc["dsurf_backup"].as_u64() == Some(2) {
+        if password.is_empty() {
+            return Err("This backup needs its password".into());
+        }
+        let open = crate::browser::open_text(password, &doc["sealed"])
+            .ok_or("Wrong password, or the backup file is damaged")?;
+        doc = read(&open)?;
+    }
     if doc["dsurf_backup"].as_u64() != Some(1) {
         return Err("This is not a dsurf backup file".into());
     }
@@ -204,7 +231,14 @@ mod tests {
         let (text, n) = make(&a);
         assert_eq!(n, 2);
         assert!(!text.contains("secret"));
-        assert_eq!(stage(&b, &text).unwrap(), 2);
+        // Locked: unreadable, and opens only with its password.
+        let locked = lock(&text, "correct horse").unwrap();
+        assert!(!locked.contains("bookmarks") && !locked.contains("theme"));
+        assert!(stage(&b, &locked, "").unwrap_err().contains("password"));
+        assert!(stage(&b, &locked, "wrong").unwrap_err().contains("Wrong"));
+        assert!(!b.join(PENDING).exists());
+        assert_eq!(stage(&b, &locked, "correct horse").unwrap(), 2);
+        assert_eq!(stage(&b, &text, "").unwrap(), 2);
         assert!(
             !b.join("prefs.json").exists(),
             "nothing changes before the restart"
@@ -219,8 +253,8 @@ mod tests {
             "[1,2]"
         );
         assert!(!b.join(PENDING).exists());
-        assert!(stage(&b, "{}").is_err());
-        assert!(stage(&b, r#"{"dsurf_backup":1,"files":{"vault.json":"{}"}}"#).is_err());
+        assert!(stage(&b, "{}", "").is_err());
+        assert!(stage(&b, r#"{"dsurf_backup":1,"files":{"vault.json":"{}"}}"#, "").is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

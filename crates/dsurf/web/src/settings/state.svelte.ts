@@ -17,6 +17,8 @@ class Settings {
   S = $state.raw(null as Json);
   pane = $state("look");
   query = $state("");
+  /** Open tabs with memory and last use (Open Tabs pane). */
+  tabs = $state.raw(null as Json[] | null);
   passwords = $state.raw(null as Json[] | null);
   sitePerms = $state.raw(null as Json[] | null);
   agentLog = $state.raw(null as Json[] | null);
@@ -52,6 +54,7 @@ export function toast(text: string): void {
 export const PANES: [string, string, string, string][] = [
   ["look", "palette", "Look and Feel", "General"],
   ["tabs", "browser", "Tab Management", "General"],
+  ["opentabs", "memory", "Open Tabs", "General"],
   ["spaces", "squares-four", "Spaces", "General"],
   ["glance", "eye", "Glance", "General"],
   ["search", "magnifying-glass", "Search", "General"],

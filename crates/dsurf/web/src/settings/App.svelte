@@ -5,6 +5,7 @@
   import Modal from "./Modal.svelte";
   import Look from "./panes/Look.svelte";
   import Tabs from "./panes/Tabs.svelte";
+  import OpenTabs from "./panes/OpenTabs.svelte";
   import Spaces from "./panes/Spaces.svelte";
   import Glance from "./panes/Glance.svelte";
   import Search from "./panes/Search.svelte";
@@ -23,7 +24,7 @@
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const BODY: Record<string, Component<any>> = {
-    look: Look, tabs: Tabs, spaces: Spaces, glance: Glance, search: Search, startup: Startup, agent: Agent,
+    look: Look, tabs: Tabs, opentabs: OpenTabs, spaces: Spaces, glance: Glance, search: Search, startup: Startup, agent: Agent,
     privacy: Privacy, passwords: Passwords, profiles: Profiles, sync: Sync, import: Import,
     extensions: Extensions, mods: Mods, shortcuts: Shortcuts, about: About,
   };

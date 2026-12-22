@@ -7,6 +7,8 @@
 (() => {
   const old = document.getElementById("dsurf-reader");
   if (old) {
+    // "Read this page aloud" with the reader open starts reading.
+    if (typeof DSURF_READER === "object" && DSURF_READER.speak && old.__dsurfSpeak) { old.__dsurfSpeak(); return "speaking"; }
     if (old.__dsurfClose) old.__dsurfClose();
     else { old.remove(); document.documentElement.style.overflow = ""; }
     return "closed";
@@ -21,10 +23,12 @@
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const saved = typeof DSURF_READER === "object" && DSURF_READER ? DSURF_READER : {};
   const WIDTHS = [600, 680, 820];
+  const RATES = [80, 100, 125, 150, 200];
   const opt = {
     size: Math.min(28, Math.max(14, Number(saved.size) || 19)),
     width: WIDTHS.includes(Number(saved.width)) ? Number(saved.width) : 680,
     font: saved.font === "sans" ? "sans" : "serif",
+    rate: RATES.includes(Number(saved.rate)) ? Number(saved.rate) : 100,
   };
   const SERIF = 'Charter, "Iowan Old Style", Georgia, "Times New Roman", serif';
   const SANS = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
@@ -54,7 +58,7 @@
     .body blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid currentColor; opacity: .85; }
     .body table { border-collapse: collapse; } .body td, .body th { border: 1px solid ${dark ? "#3a3a44" : "#d8d1c3"}; padding: 4px 8px; }
   </style>
-  <div class="wrap" tabindex="-1"><div class="bar"><button class="speak" title="Read aloud">Read aloud</button><span class="gap"></span><button class="size" data-d="-1" title="Smaller text">A−</button><button class="size" data-d="1" title="Larger text">A+</button><button class="width" title="Line width">Width</button><button class="font" title="Font">Serif</button><button class="close">Close reader (Esc)</button></div>
+  <div class="wrap" tabindex="-1"><div class="bar"><button class="speak" title="Read aloud">Read aloud</button><button class="rate" title="Reading speed"></button><span class="gap"></span><button class="size" data-d="-1" title="Smaller text">A−</button><button class="size" data-d="1" title="Larger text">A+</button><button class="width" title="Line width">Width</button><button class="font" title="Font">Serif</button><button class="close">Close reader (Esc)</button></div>
   <article class="r"><div class="site"></div><h1 class="title"></h1><div class="byline"></div><div class="body"></div></article></div>`;
   root.querySelector(".site").textContent = article.siteName || location.hostname;
   root.querySelector(".title").textContent = article.title || document.title;
@@ -63,32 +67,44 @@
   for (const s of root.querySelectorAll("script, iframe, object, embed")) s.remove();
   const wrap = root.querySelector(".wrap");
   const art = root.querySelector("article.r");
-  const fontBtn = root.querySelector(".font"), widthBtn = root.querySelector(".width");
+  const fontBtn = root.querySelector(".font"), widthBtn = root.querySelector(".width"), rateBtn = root.querySelector(".rate");
   const paint = () => {
     wrap.style.fontSize = opt.size + "px";
     wrap.style.fontFamily = opt.font === "sans" ? SANS : SERIF;
     art.style.maxWidth = opt.width + "px";
     fontBtn.textContent = opt.font === "sans" ? "Sans" : "Serif";
     widthBtn.textContent = ["Narrow", "Medium", "Wide"][WIDTHS.indexOf(opt.width)];
+    rateBtn.textContent = `${opt.rate / 100}×`;
   };
   // Remembered by dsurf (a message it catches; nothing is stored on the site).
-  const save = () => window.open(`https://reader.dsurf.invalid/#size=${opt.size}&width=${opt.width}&font=${opt.font}`, "_dsurf_reader");
+  const save = () => window.open(`https://reader.dsurf.invalid/#size=${opt.size}&width=${opt.width}&font=${opt.font}&rate=${opt.rate}`, "_dsurf_reader");
   for (const b of root.querySelectorAll(".size")) b.onclick = () => { opt.size = Math.min(28, Math.max(14, opt.size + Number(b.dataset.d) * 2)); paint(); save(); };
   widthBtn.onclick = () => { opt.width = WIDTHS[(WIDTHS.indexOf(opt.width) + 1) % WIDTHS.length]; paint(); save(); };
   fontBtn.onclick = () => { opt.font = opt.font === "serif" ? "sans" : "serif"; paint(); save(); };
   paint();
 
   // Read aloud, a paragraph at a time; the one being read is highlighted.
+  // Long paragraphs go to the voice a few sentences at a time.
   const speakBtn = root.querySelector(".speak");
   const voice = window.speechSynthesis;
-  let reading = false, parts = [], at = 0, shown = null;
+  let reading = false, parts = [], at = 0, shown = null, turn = 0;
   const mark = (el) => {
+    if (shown === el) return;
     if (shown) shown.classList.remove("speaking");
     shown = el;
     if (el) { el.classList.add("speaking"); el.scrollIntoView({ block: "center", behavior: "smooth" }); }
   };
+  const pieces = (text) => {
+    const out = [];
+    for (const s of text.replace(/\s+/g, " ").trim().match(/[^.!?。！？]+[.!?。！？]*["”’)\]]*\s*|[.!?。！？]+\s*/g) || []) {
+      if (out.length && out[out.length - 1].length + s.length < 400) out[out.length - 1] += s;
+      else for (let i = 0; i < s.length; i += 1000) out.push(s.slice(i, i + 1000));
+    }
+    return out;
+  };
   const stopReading = () => {
     reading = false;
+    turn++;
     if (voice) voice.cancel();
     mark(null);
     speakBtn.textContent = "Read aloud";
@@ -96,27 +112,35 @@
   };
   const next = () => {
     if (!reading) return;
-    while (at < parts.length && !parts[at].textContent.trim()) at++;
     if (at >= parts.length) { stopReading(); at = 0; return; }
-    const el = parts[at++];
+    const { el, text } = parts[at], mine = ++turn;
     mark(el);
-    const u = new SpeechSynthesisUtterance(el.textContent.trim().slice(0, 4000));
+    const u = new SpeechSynthesisUtterance(text);
     u.lang = document.documentElement.lang || "";
-    u.onend = next;
-    u.onerror = () => stopReading();
+    u.rate = opt.rate / 100;
+    // Stopping also ends the piece: only the current one moves on.
+    u.onend = () => { if (mine === turn) { at++; next(); } };
+    u.onerror = () => { if (mine === turn) stopReading(); };
     voice.speak(u);
   };
-  if (!voice) speakBtn.hidden = true;
-  speakBtn.onclick = () => {
-    if (reading) { stopReading(); return; }
+  const startReading = () => {
     parts = [root.querySelector(".title"), ...root.querySelectorAll(".body p, .body h2, .body h3, .body h4, .body li, .body blockquote")]
-      .filter((el) => !el.parentElement.closest(".body li, .body blockquote"));
+      .filter((el) => !el.parentElement.closest(".body li, .body blockquote"))
+      .flatMap((el) => pieces(el.textContent).map((text) => ({ el, text })));
     if (at >= parts.length) at = 0;
     reading = true;
     speakBtn.textContent = "Stop reading";
     speakBtn.classList.add("on");
     voice.cancel();
     next();
+  };
+  if (!voice) speakBtn.hidden = rateBtn.hidden = true;
+  speakBtn.onclick = () => (reading ? stopReading() : startReading());
+  rateBtn.onclick = () => {
+    opt.rate = RATES[(RATES.indexOf(opt.rate) + 1) % RATES.length];
+    paint();
+    save();
+    if (reading) { voice.cancel(); next(); }
   };
   let closing = false;
   const close = () => {
@@ -132,9 +156,11 @@
   const esc = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   root.querySelector(".close").onclick = close;
   host.__dsurfClose = close;
+  if (voice) host.__dsurfSpeak = () => { if (!reading) startReading(); };
   addEventListener("keydown", esc, true);
   document.documentElement.append(host);
   document.documentElement.style.overflow = "hidden";
   wrap.focus();
+  if (voice && saved.speak) startReading();
   return "open";
 })()
