@@ -100,7 +100,7 @@
       {#if "head" in n}
         <div class={n.head ? "nav-group" : "nav-group sep"}>{n.head}</div>
       {:else}
-        <button class="nav-item" role="tab" aria-selected={n.id === app.pane && !app.query} onclick={() => show(n.id)}>
+        <button class="nav-item" role="tab" title={n.name} aria-selected={n.id === app.pane && !app.query} onclick={() => show(n.id)}>
           <span class="nic" use:icon={[n.ic, "sm"]}></span><span>{n.name}</span>
         </button>
       {/if}
