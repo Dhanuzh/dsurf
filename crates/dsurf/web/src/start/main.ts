@@ -15,6 +15,8 @@ window.dsurf = {
     st.S = state;
   },
   start(d: Json) { st.D = d; st.now = new Date(); },
+  // The quick note was not saved: back into its field.
+  noteFailed(d: Json) { if (d.note?.key === "start") st.lostNote = { text: String(d.note.text || "").trimEnd() }; },
   webSuggest(q: string, list: unknown) { searchHooks.webSuggest(q, list); },
   startSuggest(q: string, hits: unknown, marks: unknown) { searchHooks.startSuggest(q, hits, marks); },
 };

@@ -156,9 +156,11 @@ impl Browser {
             "cast_screen" => {
                 #[cfg(windows)]
                 {
-                    let _ = std::process::Command::new("explorer")
-                        .arg("ms-settings-connectabledevices:devicediscovery")
-                        .spawn();
+                    if !caught("cast") {
+                        let _ = std::process::Command::new("explorer")
+                            .arg("ms-settings-connectabledevices:devicediscovery")
+                            .spawn();
+                    }
                     self.toast(
                         engine,
                         window,
@@ -455,7 +457,9 @@ impl Browser {
                 false
             }
             "devtools" => {
-                if let Some(tab) = tab {
+                if let Some(tab) = tab
+                    && !caught("devtools")
+                {
                     let _ = engine.show_devtools(tab);
                 }
                 false
@@ -506,6 +510,8 @@ impl Browser {
                     "new_live_folder",
                     "rename_tab",
                     "new_folder",
+                    "tabset_save",
+                    "tabset_rename",
                     "rename_folder",
                     "new_workspace",
                     "rename_workspace",

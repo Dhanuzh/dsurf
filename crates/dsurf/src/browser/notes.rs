@@ -206,6 +206,26 @@ fn walk(dir: &Path, skip: &HashSet<String>) -> (Vec<(String, PathBuf)>, Vec<Stri
     (notes, folders)
 }
 
+/// Where a profile's notes are, to list them on another thread.
+pub(super) struct NoteFiles {
+    dir: PathBuf,
+    skip: HashSet<String>,
+}
+
+pub(super) fn note_files(key: &str) -> NoteFiles {
+    NoteFiles {
+        dir: notes_dir(key),
+        skip: profile_dirs(key),
+    }
+}
+
+impl NoteFiles {
+    /// (name, file) of each note.
+    pub fn list(&self) -> Vec<(String, PathBuf)> {
+        walk(&self.dir, &self.skip).0
+    }
+}
+
 fn snapshot_dir(dir: &Path, rel: &str) -> PathBuf {
     dir.join(".history").join(rel.replace('/', "__"))
 }
@@ -287,10 +307,7 @@ impl Browser {
             return;
         }
         let p = self.notes_meta_path(key);
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(&p, json!({ "favorites": favs }).to_string());
+        crate::bgwrite::save(&p, json!({ "favorites": favs }).to_string().as_bytes());
     }
 
     /// Notes, newest first, with folder, tags, preview and favourite.
@@ -340,6 +357,47 @@ impl Browser {
 
     fn notes_changed(&mut self, engine: &WebEngine, window: WindowId) {
         self.push_hub(engine, window);
+        let key = self.win_profile(window);
+        self.index_notes(&key);
+    }
+
+    /// A page's change to a note failed: say why, and tell the page.
+    fn note_failed(&self, engine: &WebEngine, window: WindowId, v: &Value, e: &std::io::Error) {
+        let why = crate::bgwrite::reason(e);
+        self.toast(engine, window, &format!("Note not saved: {why}"));
+        let data = json!({"why": why, "note": v});
+        engine.dock_execute(
+            window,
+            &format!("window.dsurf && dsurf.noteFailed && dsurf.noteFailed({data})"),
+        );
+    }
+
+    /// The note a page asked for: `name`, or with "" a new one about the
+    /// page in front.
+    pub(super) fn note_json(
+        &self,
+        engine: &WebEngine,
+        window: WindowId,
+        name: &str,
+        tab: Option<TabId>,
+        selection: &str,
+    ) -> Value {
+        if name.is_empty() {
+            return page_note(engine, tab, selection);
+        }
+        let (f, t) = split_name(name);
+        let rel = join(&f, &t);
+        match std::fs::read_to_string(file_of(&notes_dir(&self.win_profile(window)), &rel)) {
+            Ok(text) => json!({"name": rel, "folder": f, "title": t, "text": text}),
+            Err(e) => {
+                self.toast(
+                    engine,
+                    window,
+                    &format!("Note not opened: {}", crate::bgwrite::reason(&e)),
+                );
+                Value::Null
+            }
+        }
     }
 
     pub(super) fn run_notes(
@@ -365,12 +423,12 @@ impl Browser {
                 self.push_state(engine, window);
                 self.push_hub(engine, window);
                 if let Some(name) = self.note_pending.take() {
-                    self.send_note(engine, window, &dir, &name);
+                    self.send_note(engine, window, &name);
                 }
                 false
             }
             "note_read" => {
-                self.send_note(engine, window, &dir, &s("name"));
+                self.send_note(engine, window, &s("name"));
                 false
             }
             "note_save" => {
@@ -402,12 +460,9 @@ impl Browser {
                     &text,
                     v.get("snapshot").and_then(Value::as_bool).unwrap_or(false),
                 );
-                let r = path
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&path, text.as_bytes()));
-                if let Err(e) = r {
-                    self.toast(engine, window, &format!("Note not saved: {e}"));
+                // Whole or not at all: a full disk leaves the old text.
+                if let Err(e) = crate::bgwrite::write_now(&path, text.as_bytes(), false) {
+                    self.note_failed(engine, window, v, &e);
                     return Some(false);
                 }
                 if !old.is_empty() && old != rel {
@@ -425,8 +480,9 @@ impl Browser {
                 engine.dock_execute(
                     window,
                     &format!(
-                        "window.dsurf && dsurf.noteSaved && dsurf.noteSaved({})",
-                        Value::String(rel)
+                        "window.dsurf && dsurf.noteSaved && dsurf.noteSaved({}, {})",
+                        Value::String(rel),
+                        v.get("key").unwrap_or(&Value::Null)
                     ),
                 );
                 self.notes_changed(engine, window);
@@ -438,15 +494,24 @@ impl Browser {
                 let rel = join(&f, &t);
                 let from = file_of(&dir, &rel);
                 let trash = dir.join(".trash");
-                if from.exists() && std::fs::create_dir_all(&trash).is_ok() {
+                if from.exists() {
                     let to = trash.join(format!("{} {}.md", rel.replace('/', " - "), now_secs()));
-                    if std::fs::rename(&from, &to).is_ok() {
+                    if let Err(e) =
+                        std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(&from, &to))
+                    {
                         self.toast(
                             engine,
                             window,
-                            "Note moved to the trash (.trash in the notes folder)",
+                            &format!("Note not deleted: {}", crate::bgwrite::reason(&e)),
                         );
+                        self.notes_changed(engine, window);
+                        return Some(false);
                     }
+                    self.toast(
+                        engine,
+                        window,
+                        "Note moved to the trash (.trash in the notes folder)",
+                    );
                 }
                 let mut favs = self.note_favorites(&key);
                 favs.retain(|x| *x != rel);
@@ -464,7 +529,13 @@ impl Browser {
                     if let Some(p) = to.parent() {
                         let _ = std::fs::create_dir_all(p);
                     }
-                    if std::fs::rename(file_of(&dir, &old), &to).is_ok() {
+                    if let Err(e) = std::fs::rename(file_of(&dir, &old), &to) {
+                        self.toast(
+                            engine,
+                            window,
+                            &format!("Note not moved: {}", crate::bgwrite::reason(&e)),
+                        );
+                    } else {
                         let sold = snapshot_dir(&dir, &old);
                         if sold.exists() {
                             let _ = std::fs::rename(&sold, snapshot_dir(&dir, &rel));
@@ -506,7 +577,13 @@ impl Browser {
                     for seg in f.split('/') {
                         p.push(seg);
                     }
-                    let _ = std::fs::create_dir_all(p);
+                    if let Err(e) = std::fs::create_dir_all(p) {
+                        self.toast(
+                            engine,
+                            window,
+                            &format!("Folder not made: {}", crate::bgwrite::reason(&e)),
+                        );
+                    }
                 }
                 self.notes_changed(engine, window);
                 false
@@ -588,47 +665,71 @@ impl Browser {
             }
             "note_from_page" => {
                 // A new note quoting the page in front (and its selection).
-                let page = tab
-                    .and_then(|t| engine.tab_state(t).ok())
-                    .map(|st| (st.current().title.clone(), st.current().url.clone()));
-                let (title, url) = page.unwrap_or_default();
-                let quote = s("selection");
-                let quote = if quote.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "\n{}\n",
-                        quote
-                            .trim()
-                            .lines()
-                            .map(|l| format!("> {l}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    )
-                };
-                let heading = if title.is_empty() { "Note" } else { &title };
-                let label = if title.is_empty() { &url } else { &title };
-                let data = json!({"name": "", "text": format!("# {heading}\n\n[{label}]({url})\n{quote}\n")});
+                let data = page_note(engine, tab, &s("selection"));
                 engine.dock_execute(
                     window,
                     &format!("window.dsurf && dsurf.note && dsurf.note({data})"),
                 );
                 false
             }
+            // The Notes panel beside the page, at one of its notes or (no
+            // name) at a new one about it.
+            "page_note" => {
+                let data = self.note_json(engine, window, &s("name"), tab, &s("selection"));
+                if data.is_null() {
+                    self.index_notes(&key);
+                    return Some(false);
+                }
+                self.hub_pane = "notes".into();
+                self.hub_note = data;
+                if engine.dock_page(window).as_deref() != Some("hub.html") {
+                    engine.dock_show(window, "hub.html", super::hub::HUB_WIDTH);
+                    engine.dock_focus_soon(window);
+                } else {
+                    engine.dock_focus(window);
+                }
+                self.push_hub(engine, window);
+                self.dirty.insert(window);
+                false
+            }
             _ => return None,
         })
     }
 
-    fn send_note(&self, engine: &WebEngine, window: WindowId, dir: &Path, name: &str) {
-        let (f, t) = split_name(name);
-        let rel = join(&f, &t);
-        let text = std::fs::read_to_string(file_of(dir, &rel)).unwrap_or_default();
-        let data = json!({"name": rel, "folder": f, "title": t, "text": text});
-        engine.dock_execute(
-            window,
-            &format!("window.dsurf && dsurf.note && dsurf.note({data})"),
-        );
+    fn send_note(&self, engine: &WebEngine, window: WindowId, name: &str) {
+        let data = self.note_json(engine, window, name, None, "");
+        if !data.is_null() {
+            engine.dock_execute(
+                window,
+                &format!("window.dsurf && dsurf.note && dsurf.note({data})"),
+            );
+        }
     }
+}
+
+/// A new note about the page in `tab`: its title, link and what was
+/// selected on it. The link is what brings the note up on that page again.
+fn page_note(engine: &WebEngine, tab: Option<TabId>, selection: &str) -> Value {
+    let (title, url) = tab
+        .and_then(|t| engine.tab_state(t).ok())
+        .map(|st| (st.current().title.clone(), st.current().url.clone()))
+        .unwrap_or_default();
+    let quote = if selection.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n{}\n",
+            selection
+                .trim()
+                .lines()
+                .map(|l| format!("> {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let heading = if title.is_empty() { "Note" } else { &title };
+    let label = if title.is_empty() { &url } else { &title };
+    json!({"name": "", "text": format!("# {heading}\n\n[{label}]({url})\n{quote}\n")})
 }
 
 #[cfg(test)]

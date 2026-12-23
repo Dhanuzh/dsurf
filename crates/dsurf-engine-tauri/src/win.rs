@@ -4,16 +4,19 @@
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dsurf_engine::{EngineEvent, FilterDecision, ResourceKind, TabId, WindowId, validate_url};
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR, ContextMenuRequestedEventHandler,
+    BytesReceivedChangedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
+    ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     CustomItemSelectedEventHandler, DevToolsProtocolEventReceivedEventHandler,
     DownloadStartingEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
     GetNonDefaultPermissionSettingsCompletedHandler, NavigationCompletedEventHandler,
@@ -35,11 +38,194 @@ use windows_core::{BOOL, HSTRING, Interface, PWSTR};
 use super::{KeyPress, LINK_MENU, PAGE_MENU, Shared};
 use crate::test_hosts;
 
+/// Shortest time between two progress reports of one download.
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+
 thread_local! {
     /// UI views already hooked (their page-load callback runs per load).
     static UI_HOOKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// dsurf's own pages shown as tabs (Start, Settings…), by view label.
     static UI_TABS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+pub(crate) fn message_box(text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("dsurf"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+/// End the WebView2 processes an earlier dsurf left behind on the data
+/// folders in `root`: their parent is gone, and they lock the folder. A
+/// process that still has its parent (another dsurf) is never touched.
+/// Returns how many were ended.
+pub(crate) fn end_leftovers(root: &std::path::Path) -> usize {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    };
+    const VIEW: &str = "msedgewebview2.exe";
+    let mut all: HashMap<u32, (u32, String)> = HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return 0;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0),
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snap, &raw mut e).is_ok();
+        while more {
+            let end = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            let name = String::from_utf16_lossy(&e.szExeFile[..end]).to_lowercase();
+            all.insert(e.th32ProcessID, (e.th32ParentProcessID, name));
+            more = Process32NextW(snap, &raw mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    // The folder as the command line names it: `--user-data-dir="<root>\UI\…`.
+    let mut folder = root.to_string_lossy().to_lowercase();
+    if !folder.ends_with('\\') {
+        folder.push('\\');
+    }
+    let mut ended = 0;
+    for (pid, (parent, name)) in &all {
+        if name != VIEW || all.contains_key(parent) {
+            continue;
+        }
+        unsafe {
+            let Ok(h) = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                false,
+                *pid,
+            ) else {
+                continue;
+            };
+            let ours = command_line(h).is_some_and(|c| c.to_lowercase().contains(&folder));
+            if ours && TerminateProcess(h, 1).is_ok() {
+                ended += 1;
+            }
+            let _ = CloseHandle(h);
+        }
+    }
+    ended
+}
+
+/// The command line a process was started with.
+fn command_line(process: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: windows::Win32::Foundation::HANDLE,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            used: *mut u32,
+        ) -> i32;
+    }
+    /// `ProcessCommandLineInformation`: a UNICODE_STRING, then its text.
+    const COMMAND_LINE: u32 = 60;
+    let mut buf = vec![0u64; 16 * 1024];
+    let mut used = 0;
+    let ok = unsafe {
+        NtQueryInformationProcess(
+            process,
+            COMMAND_LINE,
+            buf.as_mut_ptr().cast(),
+            u32::try_from(buf.len() * 8).ok()?,
+            &raw mut used,
+        )
+    };
+    if ok < 0 {
+        return None;
+    }
+    let bytes = usize::try_from(buf[0] & 0xFFFF).ok()?;
+    let text: Vec<u16> = buf
+        .iter()
+        .skip(2)
+        .flat_map(|w| {
+            let b = w.to_le_bytes();
+            [0, 2, 4, 6].map(|i| u16::from_le_bytes([b[i], b[i + 1]]))
+        })
+        .take(bytes / 2)
+        .collect();
+    Some(String::from_utf16_lossy(&text))
+}
+
+thread_local! {
+    /// Holds the pages' WebView2 processes until the first page view is made.
+    static WARM: RefCell<Option<ICoreWebView2Controller>> = const { RefCell::new(None) };
+}
+
+/// How long the warm-up view is kept (the first page view comes well before).
+const WARM_MS: u64 = 6_000;
+
+/// Start the WebView2 processes of the pages in `dir` without waiting for
+/// them, so they come up while the window and sidebar are being made (one
+/// after the other took ~500 ms longer). The options must be the ones wry
+/// uses for page views (`create_environment` in its webview2 module):
+/// WebView2 refuses a second set of options on a data folder in use.
+pub(crate) fn warm_pages(dir: &std::path::Path, args: &str) {
+    use windows::Win32::Globalization::{
+        GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+    let options = CoreWebView2EnvironmentOptions::default();
+    let started = unsafe {
+        // Nothing else has asked for COM on this thread yet this early.
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
+        options.set_additional_browser_arguments(args.to_owned());
+        options.set_are_browser_extensions_enabled(true);
+        let mut lang = [0; MAX_LOCALE_NAME as usize];
+        LCIDToLocaleName(
+            u32::from(GetUserDefaultUILanguage()),
+            Some(&mut lang),
+            LOCALE_ALLOW_NEUTRAL_NAMES,
+        );
+        options.set_language(String::from_utf16_lossy(&lang));
+        options.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT);
+        CreateCoreWebView2EnvironmentWithOptions(
+            windows_core::PCWSTR::null(),
+            &HSTRING::from(dir),
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|code, env| {
+                super::trace(&format!("[warm] environment {code:?}"));
+                let Some(env) = env else { return Ok(()) };
+                let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                    |code, controller| {
+                        super::trace(&format!("[warm] view {code:?}"));
+                        if let Some(c) = controller {
+                            let _ = c.SetIsVisible(false);
+                            WARM.with(|w| *w.borrow_mut() = Some(c));
+                            super::post_ui_delayed(WARM_MS, || {
+                                if let Some(c) = WARM.with(|w| w.borrow_mut().take()) {
+                                    let _ = c.Close();
+                                }
+                            });
+                        }
+                        Ok(())
+                    },
+                ));
+                let asked = env.CreateCoreWebView2Controller(HWND_MESSAGE, &made);
+                super::trace(&format!("[warm] asked {asked:?}"));
+                asked
+            })),
+        )
+    };
+    super::trace(&format!("[warm] started {started:?}"));
 }
 
 /// DevTools events forwarded to outside agents (`devtools_events`).
@@ -606,11 +792,13 @@ pub(crate) fn attach_tab(
         // Downloads: keep each one's operation so it can be cancelled
         // (Tauri's own handler picks the file name and reports progress).
         if let Ok(c4) = core.cast::<ICoreWebView2_4>() {
+            let s = shared.clone();
             let h = DownloadStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args
                     && let Ok(op) = unsafe { args.DownloadOperation() }
                 {
                     let url = string(|p| unsafe { op.Uri(p) });
+                    report_progress(&op, s.clone(), tab, url.clone());
                     DOWNLOADS.with(|d| {
                         let mut d = d.borrow_mut();
                         d.retain(|(_, o)| {
@@ -1537,6 +1725,61 @@ pub(crate) fn cancel_download(url: &str) -> bool {
 }
 
 /// WebView2 calls a paused download "interrupted, paused by the user".
+/// Tell dsurf how much of a download has arrived, at most every
+/// [`PROGRESS_EVERY`]. Tauri only reports the start and the end.
+fn report_progress(
+    op: &ICoreWebView2DownloadOperation,
+    shared: Arc<Shared>,
+    tab: TabId,
+    url: String,
+) {
+    let last = Cell::new(None::<Instant>);
+    let id = Cell::new(None::<u32>);
+    let h = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+        let Some(op) = op else { return Ok(()) };
+        if last.get().is_some_and(|t| t.elapsed() < PROGRESS_EVERY) {
+            return Ok(());
+        }
+        last.set(Some(Instant::now()));
+        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        let (mut received, mut total) = (0, -1);
+        unsafe {
+            op.State(&mut state)?;
+            op.BytesReceived(&mut received)?;
+            op.TotalBytesToReceive(&mut total)?;
+        }
+        if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+            return Ok(());
+        }
+        // The newest running download of this address is this one.
+        let row = id.get().or_else(|| {
+            let st = shared.state();
+            st.downloads
+                .iter()
+                .filter(|(_, (_, u))| *u == url)
+                .map(|(id, _)| *id)
+                .max()
+        });
+        id.set(row);
+        if let Some(id) = row.filter(|id| shared.state().downloads.contains_key(id)) {
+            shared.emit(EngineEvent::DownloadUpdated {
+                tab: Some(tab),
+                id,
+                url: url.clone(),
+                path: String::new(),
+                received,
+                total: if total > 0 { total } else { -1 },
+                state: "in_progress".into(),
+            });
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe {
+        let _ = op.add_BytesReceivedChanged(&h, &mut token);
+    }
+}
+
 fn is_paused(op: &ICoreWebView2DownloadOperation) -> bool {
     let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
     unsafe { op.InterruptReason(&mut why) }.is_ok()

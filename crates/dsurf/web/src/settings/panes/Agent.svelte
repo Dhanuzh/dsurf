@@ -62,7 +62,7 @@
     </Row>
     {#if prov.needs_key || prov.id === "custom"}
       <Row title={`${prov.name.replace(/ \(.*\)$/, "")} API key`} desc={a.has_key ? "Saved in the system keychain." : prov.needs_key ? "Not set." : "Only if your server needs one."}>
-        <input class="input" type="password" autocomplete="off" style="width: 240px" bind:value={key}
+        <input aria-label="API key" class="input" type="password" autocomplete="off" style="width: 240px" bind:value={key}
           placeholder={a.has_key ? "Key saved — paste to replace" : KEY_HINT[prov.id] || "API key (optional)"} />
         <button class="btn primary" onclick={() => { if (key.trim()) { apiRefresh("agent_set_key", { text: key.trim() }); key = ""; } }}>Save key</button>
       </Row>
@@ -121,7 +121,7 @@
 
 <h2>What the agent remembers</h2>
 <div class="group">
-  <textarea class="input" rows="5" style="width: 100%" placeholder="One fact per line, e.g. I live in Bengaluru · Show prices in INR" bind:value={memory}></textarea>
+  <textarea aria-label="What the agent remembers" class="input" rows="5" style="width: 100%" placeholder="One fact per line, e.g. I live in Bengaluru · Show prices in INR" bind:value={memory}></textarea>
   <Row title="Facts" desc="The agent and Work use these when they matter. Tell the agent “remember that …” to add one.">
     <button class="btn small" onclick={() => { apiRefresh("memory_set", { facts: memory.split("\n").map((x) => x.trim()).filter(Boolean) }); toast("Saved"); }}>Save</button>
   </Row>
@@ -144,12 +144,12 @@
 <div class="group">
   <Row title="Add a rule" desc="Applies to dsurf's agent and to connected tools such as dcode-ai. A rule for example.com covers its subdomains." k="agent site rule block allow ask">
     <input class="input" style="width: 200px" placeholder="example.com" aria-label="Site" bind:value={host} onkeydown={(e) => e.key === "Enter" && addRule()} />
-    <select class="input" bind:value={rule}>{#each RULES as [v, l] (v)}<option value={v}>{l}</option>{/each}</select>
+    <select aria-label="Rule for the new site" class="input" bind:value={rule}>{#each RULES as [v, l] (v)}<option value={v}>{l}</option>{/each}</select>
     <button class="btn primary" onclick={addRule}>Add</button>
   </Row>
   {#each sites as r, i (r.host)}
     <Row title={r.host} desc={ruleDesc(r.rule)} k="agent site rule">
-      <select class="input" onchange={(e) => { const n = sites.slice(); n[i] = { host: r.host, rule: e.currentTarget.value }; setPref({ agent_sites: n }); }}>
+      <select aria-label={"Rule for " + r.host} class="input" onchange={(e) => { const n = sites.slice(); n[i] = { host: r.host, rule: e.currentTarget.value }; setPref({ agent_sites: n }); }}>
         {#each RULES as [v, l] (v)}<option value={v} selected={v === r.rule}>{l}</option>{/each}
       </select>
       <button class="btn" onclick={() => setPref({ agent_sites: sites.filter((_, j) => j !== i) })}>Remove</button>

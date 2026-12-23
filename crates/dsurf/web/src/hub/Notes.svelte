@@ -16,17 +16,23 @@
 {#if hub.editing}
   {@const ed = hub.editing}
   <div class="hub-row">
-    <button class="icon-btn" onclick={() => { flushSave(); hub.editing = null; }}><Icon name="caret-left" cls="sm" /></button>
-    <input class="input note-name" placeholder="Title (from the first line if empty)" bind:value={ed.name} oninput={queueSave} />
-    <button class="icon-btn" class:on={ed.preview} title="Preview" onclick={() => (ed.preview = !ed.preview)}><Icon name="eye" cls="sm" /></button>
-    <button class="icon-btn danger" title="Delete note" onclick={() => { if (ed.old) api("note_delete", { name: ed.old }); hub.editing = null; }}><Icon name="trash" cls="sm" /></button>
+    <button class="icon-btn" title="Back to all notes" aria-label="Back to all notes" onclick={() => { flushSave(); hub.editing = null; }}><Icon name="caret-left" cls="sm" /></button>
+    <input class="input note-name" aria-label="Title" placeholder="Title (from the first line if empty)" bind:value={ed.name} oninput={queueSave} />
+    <button class="icon-btn" class:on={ed.preview} title="Preview" aria-label="Preview" aria-pressed={!!ed.preview} onclick={() => (ed.preview = !ed.preview)}><Icon name="eye" cls="sm" /></button>
+    <button class="icon-btn danger" title="Delete note" aria-label="Delete note" onclick={() => { if (ed.old) api("note_delete", { name: ed.old }); hub.unsaved = ""; hub.editing = null; }}><Icon name="trash" cls="sm" /></button>
   </div>
   {#if ed.preview}
     <Markdown text={ed.text} cls="note-preview" />
   {:else}
-    <textarea class="input note-text" id="note-text" placeholder="Write in Markdown…" spellcheck="true" bind:value={ed.text} oninput={queueSave}></textarea>
+    <textarea class="input note-text" id="note-text" aria-label="Note text" placeholder="Write in Markdown…" spellcheck="true" bind:value={ed.text} oninput={queueSave}></textarea>
   {/if}
-  <div class="muted small">Saved automatically.</div>
+  {#if hub.unsaved}
+    <div class="unsaved" role="alert"><Icon name="warning" cls="sm" /><span>Not saved: {hub.unsaved}. Your text is kept here.</span>
+      <button class="btn small" onclick={() => { ed.dirty = true; flushSave(); }}>Try again</button>
+      <button class="btn small ghost" onclick={() => { hub.unsaved = ""; hub.editing = null; }}>Discard</button></div>
+  {:else}
+    <div class="muted small">Saved automatically.</div>
+  {/if}
 {:else}
   <div class="hub-row">
     <button class="btn primary" onclick={() => openEditor({ name: "", text: "" })}><Icon name="plus" cls="sm" />New note</button>

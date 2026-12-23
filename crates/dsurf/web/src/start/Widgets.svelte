@@ -20,6 +20,7 @@
   let note = $state("");
   let done = $state<Record<string, boolean>>({});
   $effect(() => { void st.D; done = {}; });
+  $effect(() => { if (st.lostNote) note = st.lostNote.text; });
   function addTask(e: SubmitEvent) {
     e.preventDefault();
     if (!task.trim()) return;
@@ -32,7 +33,7 @@
     e.preventDefault();
     const text = note.trim();
     if (!text) return;
-    api("note_save", { name: "Untitled", text: text + "\n" });
+    api("note_save", { name: "Untitled", text: text + "\n", key: "start" });
     note = "";
     refresh();
   }
@@ -48,7 +49,7 @@
         {#if !today.length}<div class="empty">Nothing due today.</div>{/if}
         {#each today.slice(0, 6) as t (t.id)}
           <label class="stask" class:late={t.due < now} class:done={done[t.id]}>
-            <input type="checkbox" onchange={() => { api("task_toggle", { id: t.id }); done[t.id] = true; }} />
+            <input aria-label={"Done: " + t.text} type="checkbox" onchange={() => { api("task_toggle", { id: t.id }); done[t.id] = true; }} />
             <span class="t">{t.text}</span><span class="d">{dsurfWhen.label(t.due)}</span>
           </label>
         {/each}

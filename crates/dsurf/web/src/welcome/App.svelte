@@ -122,7 +122,7 @@
             {#if wel.data.glass_supported}{@render option(c.glass, "drop", "Glass", "The desktop shows through the sidebar and pop-ups, blurred.", () => (c.glass = !c.glass))}{/if}
             {@render option(c.gestures, "cursor-click", "Mouse gestures", "Hold the right button and draw: ← back, → forward, ↑ new tab, ↓→ close tab.", () => (c.gestures = !c.gestures))}
           </div>
-          <div class="cal-row">{@render cic("calendar-blank")}<input class="input" placeholder="Calendar link (ICS), optional" spellcheck="false" value={c.calendar} oninput={(e) => (c.calendar = e.currentTarget.value.trim())} /></div>
+          <div class="cal-row">{@render cic("calendar-blank")}<input aria-label="Calendar link" class="input" placeholder="Calendar link (ICS), optional" spellcheck="false" value={c.calendar} oninput={(e) => (c.calendar = e.currentTarget.value.trim())} /></div>
           <p class="lead small-lead">Outlook: Settings › Calendar › Shared calendars › Publish, copy the ICS link. Google: calendar settings › Secret address in iCal format. Today's meetings then show in the sidebar.</p>
           <Nav left={["Back", back]} right={["Continue", next]} />
         {:else}

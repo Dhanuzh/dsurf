@@ -141,10 +141,7 @@ impl Browser {
                     chats.retain(|c| c["id"].as_u64() != Some(id));
                 }
                 if cmd != "chats_list" && !dir.as_os_str().is_empty() {
-                    if let Some(d) = path.parent() {
-                        let _ = std::fs::create_dir_all(d);
-                    }
-                    let _ = std::fs::write(&path, serde_json::to_vec(&chats).unwrap_or_default());
+                    crate::bgwrite::save(&path, &serde_json::to_vec(&chats).unwrap_or_default());
                 }
                 if cmd != "chats_save" {
                     let list = Value::Array(chats);
@@ -176,16 +173,20 @@ impl Browser {
                 false
             }
             // Ctrl+J: the Library at Downloads.
-            "open_downloads" => {
+            "open_downloads" | "open_saved_tabs" => {
+                let section = if cmd == "open_downloads" {
+                    "downloads"
+                } else {
+                    "saved"
+                };
                 self.open_page_tab(engine, window, "library.html");
-                let js = "window.dsurf && dsurf.section && dsurf.section('downloads')";
-                engine.dock_execute(window, js);
+                let js = format!("window.dsurf && dsurf.section && dsurf.section('{section}')");
+                engine.dock_execute(window, &js);
                 // A Library opened just now is not listening yet.
                 dsurf_engine_tauri::post_ui_delayed(600, move || {
                     crate::browser::on_command(
                         window,
-                        serde_json::json!({"cmd": "library_section", "text": "downloads"})
-                            .to_string(),
+                        serde_json::json!({"cmd": "library_section", "text": section}).to_string(),
                     );
                 });
                 false
@@ -304,8 +305,11 @@ impl Browser {
                         std::mem::take(&mut p.boosts),
                         std::mem::take(&mut p.profiles),
                     );
+                    // A backup that quietly stopped would be found too late.
+                    let backup = (std::mem::take(&mut p.backup_dir), p.backup_at);
                     *p = prefs::Prefs::default();
                     (p.mods, p.boosts, p.profiles) = keep;
+                    (p.backup_dir, p.backup_at) = backup;
                 });
                 self.apply_prefs(engine, &["*".to_owned()]);
                 self.refresh_settings(engine);
@@ -429,7 +433,7 @@ impl Browser {
                 } else {
                     dir.into()
                 };
-                match crate::backup::export(root, &dir, text) {
+                match crate::backup::export(root, &crate::browser::notes_folder(), &dir, text) {
                     Ok((path, n)) => {
                         crate::browser::show_in_folder(&path.to_string_lossy());
                         self.toast(
@@ -441,7 +445,11 @@ impl Browser {
                             ),
                         );
                     }
-                    Err(e) => self.toast(engine, window, &format!("Backup failed: {e}")),
+                    Err(e) => self.toast(
+                        engine,
+                        window,
+                        &format!("Backup failed: {}", crate::bgwrite::reason(&e)),
+                    ),
                 }
                 false
             }
@@ -1064,7 +1072,7 @@ impl Browser {
     pub(super) fn refresh_settings(&mut self, engine: &mut WebEngine) {
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in ids {
-            if engine.dock_page(w).as_deref() == Some("settings.html") {
+            if self.page_open(engine, w, "settings.html") {
                 self.push_settings(engine, w);
             }
         }
@@ -1103,6 +1111,7 @@ impl Browser {
         let data = json!({
             "prefs": p,
             "sync": self.sync_json(),
+            "backup_running": self.backup_running,
             "pane": std::mem::take(&mut self.panel_pane),
             "search_engines": prefs::SEARCH_ENGINES.iter().map(|(id, name, t)| json!({"id": id, "name": name, "template": t})).collect::<Vec<_>>(),
             "shortcuts": shortcuts,
@@ -1200,10 +1209,14 @@ impl Browser {
             "profile": prefs::with(|p| p.profiles.iter().find(|x| x.id == key).map(|x| x.name.clone())).unwrap_or_default(),
             "downloads": self.downloads,
             "closed": closed,
+            "sets": self.tab_sets_json(&key, false),
             "boosts": boosts,
             "now": now_secs(),
         });
-        engine.dock_execute(window, &format!("window.dsurf && dsurf.library({data})"));
+        engine.dock_execute(
+            window,
+            &format!("window.dsurf && dsurf.library && dsurf.library({data})"),
+        );
     }
 
     /// Boost editor data for the active tab's site.

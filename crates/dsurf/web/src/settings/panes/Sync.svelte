@@ -32,7 +32,7 @@
     desc={sy.encrypted
       ? "The sync file is encrypted with your passphrase (XChaCha20-Poly1305). Enter the same passphrase on your other computers. To stop encrypting, remove it on every computer."
       : "Encrypt the sync file so the cloud drive only stores ciphertext. Use the same passphrase on each computer; it stays in this computer's keychain."}>
-    <input type="password" autocomplete="new-password" placeholder={sy.encrypted ? "New passphrase" : "Passphrase (8+ characters)"}
+    <input type="password" aria-label="Sync passphrase" autocomplete="new-password" placeholder={sy.encrypted ? "New passphrase" : "Passphrase (8+ characters)"}
       bind:value={pass} bind:this={passField} onkeydown={(e) => e.key === "Enter" && encrypt()} />
     <button class="btn primary" onclick={encrypt}>{sy.encrypted ? "Change" : "Encrypt"}</button>
     {#if sy.encrypted}<button class="btn" onclick={() => api("sync_passphrase", { text: "" })}>Remove</button>{/if}

@@ -43,6 +43,9 @@ let historyHits: Json[] = [];
 /** Open pages whose text holds the query (switch to them by content). */
 let textHits = new Set<string>();
 let bookmarkHits: Json[] = [];
+// Saved tabs (a whole set or one page of it) and notes about pages.
+let setHits: Json[] = [];
+let noteHits: Json[] = [];
 let bmFolder: Json = null;
 let historyFor: string | null = null;
 let historyTimer = 0;
@@ -135,8 +138,8 @@ function tryFill() {
 function requestHistory(q: string) {
   clearTimeout(historyTimer);
   // Settings › Search: no history suggestions while typing (Ctrl+H still works).
-  if (bar.mode !== "history" && S && S.prefs && S.prefs.search_suggestions === false) return;
-  historyTimer = window.setTimeout(() => api("history_search", { text: q }), 80);
+  const saved_only = bar.mode !== "history" && !!S && !!S.prefs && S.prefs.search_suggestions === false;
+  historyTimer = window.setTimeout(() => api("history_search", saved_only ? { text: q, saved_only } : { text: q }), 80);
 }
 // "claude.ai/new" for a row: the address without scheme and www.
 const shortUrl = (u: string) => (u || "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
@@ -270,6 +273,18 @@ export function build(): void {
       }
     }
   }
+  if (!commandMode && !only && q && historyFor === q) {
+    for (const s of setHits) {
+      out.push(s.url
+        ? { group: "Saved tabs", text: s.title || s.url, host: shortUrl(s.url), action: `In “${s.name}”`, fav: { url: s.url, favicon: "" }, key: "url:" + s.url, run: (alt) => go(s.url, alt) }
+        : { group: "Saved tabs", text: s.name, host: s.n === 1 ? "1 page" : `${s.n} pages`, action: "Open all", icon: "browsers", key: "set-of-tabs:" + s.id,
+          run: () => { api("tabset_open", { id: s.id }); close(false); } });
+    }
+    for (const n of noteHits) {
+      out.push({ group: "Page notes", text: n.title, host: n.name === n.title ? "" : n.name, action: "Open note", icon: "note-pencil", key: "note:" + n.name,
+        run: () => { api("page_note", { name: n.name }); close(false); } });
+    }
+  }
   if (only) {
     if (!q && only !== "%") out.push({ group: only === "*" ? "Bookmarks" : "History", text: "Type to search", icon: "magnifying-glass", run: () => {} });
   } else {
@@ -340,7 +355,6 @@ function showHistory() {
   api("history_recent");
 }
 function runCommand(cmd: string) {
-  if (cmd.startsWith("sort_tabs_")) { api("sort_tabs", { by: cmd.slice(10) }); close(false); return; }
   if (cmd === "import_browser") { close(false); api("open_settings", { pane: "import" }); return; }
   if (cmd === "show_history") { showHistory(); return; }
   if (ASK[cmd]) {
@@ -536,13 +550,15 @@ export const bridge = {
     build();
     bar.q.focus();
   },
-  historyResults(q: string, list: Json, marks: Json, textUrls?: Json) {
+  historyResults(q: string, list: Json, marks: Json, textUrls?: Json, saved?: Json) {
     const now = rawValue().trim().replace(/^[*^%]\s*/, "");
     if (bar.mode !== "history" && q !== now) return; // stale
     historyFor = q;
     historyHits = Array.isArray(list) ? list : [];
     bookmarkHits = Array.isArray(marks) ? marks : [];
     textHits = new Set(Array.isArray(textUrls) ? textUrls : []);
+    setHits = (saved && saved.sets) || [];
+    noteHits = (saved && saved.notes) || [];
     if (filled === null) tryFill();
     updateSiteHint();
     build();

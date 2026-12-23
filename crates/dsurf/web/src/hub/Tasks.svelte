@@ -37,7 +37,7 @@
 </script>
 
 <form class="task-add" onsubmit={add}>
-  <input class="input" placeholder="Add a task… e.g. call Anna tomorrow 3pm" bind:this={input} bind:value={text} />
+  <input aria-label="Add a task" class="input" placeholder="Add a task… e.g. call Anna tomorrow 3pm" bind:this={input} bind:value={text} />
   <span class="due-chip" hidden={!due}>{due ? dsurfWhen.label(due) : ""}</span>
   <label class="link-toggle" title="Link the page you are on"><input type="checkbox" bind:checked={link} /><Icon name="link-simple" cls="sm" /></label>
 </form>
@@ -49,7 +49,7 @@
   <div class="task-group {g.name.toLowerCase()}"><span>{g.name}</span><span class="n">{g.items.length}</span>{#if g.name === "Done"}<span class="grow"></span><button class="btn ghost small" onclick={() => api("tasks_clear_done")}>Clear</button>{/if}</div>
   {#each g.items as t (t.id)}
     <div class="task-row" class:done={t.done} class:late={g.name === "Overdue"}>
-      <input type="checkbox" checked={t.done} onchange={() => api("task_toggle", { id: t.id, next_due: t.repeat && !t.done ? dsurfWhen.next(t.due, t.repeat) : undefined })} />
+      <input aria-label={"Done: " + t.text} type="checkbox" checked={t.done} onchange={() => api("task_toggle", { id: t.id, next_due: t.repeat && !t.done ? dsurfWhen.next(t.due, t.repeat) : undefined })} />
       <div class="tb">
         <div class="tt">{t.text}</div>
         {#if t.due || t.repeat || t.priority === 3 || (t.tags && t.tags.length) || (t.subtasks && t.subtasks.length) || t.url}

@@ -66,7 +66,7 @@ pub(crate) fn save(profile_dir: &Path, list: &[Installed]) {
         return;
     }
     if let Ok(b) = serde_json::to_vec_pretty(list) {
-        let _ = std::fs::write(list_path(profile_dir), b);
+        crate::bgwrite::save(&list_path(profile_dir), &b);
     }
 }
 

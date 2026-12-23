@@ -6,7 +6,8 @@ const W = Q.get("w");
 const I = Number(Q.get("i")) || 0;
 
 function api(cmd, args = {}) {
-  fetch(`/api?w=${W}&c=${encodeURIComponent(JSON.stringify({ cmd, ...args }))}`).catch(() => {});
+  // Read to the end: an unread reply is never freed.
+  fetch(`/api?w=${W}&c=${encodeURIComponent(JSON.stringify({ cmd, ...args }))}`).then((r) => r.text()).catch(() => {});
 }
 
 window.dsurfSplit = (stacked, bg) => {

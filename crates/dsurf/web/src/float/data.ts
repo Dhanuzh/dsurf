@@ -11,6 +11,7 @@ export const CMD_ICON: Record<string, string> = {
   open_tabs_page: "memory", read_aloud: "speaker-high", unload_workspace: "moon", unload_other_workspaces: "moon", zap: "cursor-click", show_history: "clock-counter-clockwise",
   history_clear: "trash", vault_ask: "key", vault_forget: "key", find: "magnifying-glass", zoom_in: "plus", zoom_out: "minus",
   zoom_reset: "magnifying-glass", hard_reload: "arrow-clockwise", devtools: "terminal-window", new_window: "app-window",
+  tabset_save: "tray-arrow-down", open_saved_tabs: "browsers", page_note: "note-pencil",
   toggle_agent: "sparkle", open_start: "house", translate_page: "text-aa", open_work: "tree-structure", bookmark_toggle: "star", import_browser: "tray-arrow-down",
 };
 export const QUICK: [string, string, string, string][] = [
@@ -26,6 +27,9 @@ export const COMMANDS: [string, string, string][] = [
   ["Bookmark this page", "bookmark_toggle", "Ctrl+D"],
   ["Import bookmarks and history from another browser…", "import_browser", ""],
   ["New tab", "new_tab", "Ctrl+T"],
+  ["Save this space's tabs under a name and close them…", "tabset_save", ""],
+  ["Saved tabs", "open_saved_tabs", ""],
+  ["New note about this page", "page_note", ""],
   ["Reopen closed tab", "reopen_closed_tab", "Ctrl+Shift+T"],
   ["Close tab", "close_tab", "Ctrl+W"],
   ["Copy current URL", "copy_url", "Ctrl+Shift+C"],
@@ -225,6 +229,7 @@ export const ASK: Record<string, [string, string]> = {
   new_workspace: ["Workspace name", "Space"],
   profile_new: ["Profile name", ""],
   new_folder: ["Folder name", "Folder"],
+  tabset_save: ["Name for these tabs", ""],
   new_live_folder: ["Feed URL (RSS or Atom)", "https://"],
   shared_folder_new: ["Name for the shared folder", "Team links"],
   shared_folder_join: ["Path of the shared .dsurf.json file (or its folder)", ""],

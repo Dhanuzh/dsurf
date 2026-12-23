@@ -72,6 +72,13 @@ header.bar .title { font-size: 1.2em; font-weight: 650; }
 .entry .x { visibility: hidden; }
 .entry:hover .x { visibility: visible; }
 .bar-prog { height: 4px; border-radius: var(--radius-xs); background: var(--active); overflow: hidden; margin-top: 4px; }
+.bar-prog.unknown i { animation: dl-unknown 1.6s ease-in-out infinite alternate; }
+@keyframes dl-unknown { from { transform: translateX(0); } to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { .bar-prog.unknown i { animation: none; } }
+.entry.sub { padding-left: 44px; min-height: 40px; }
+.unsaved { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-ctl); border: 1px solid var(--danger); font-size: .9em; }
+.unsaved .ic { color: var(--danger); }
+.unsaved > span { flex: 1; min-width: 160px; }
 .bar-prog i { display: block; height: 100%; background: var(--accent); }
 .boost-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .bcard { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }

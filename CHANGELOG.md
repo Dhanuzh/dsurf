@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.0.26 (2026-12-23)
+
+### Downloads
+- **Real progress**: percent, speed and time left, in the sidebar and in the Library. Until now the bar stood at a fixed 30% until the file was done.
+
+### Nothing gets lost quietly
+- **A note that cannot be saved stays on screen** with the reason and *Try again*. dsurf also tries again by itself, and the text is still there if you close Notes or dsurf.
+- **dsurf tells you** when settings, bookmarks, tasks, calendars, open tabs or a backup could not be saved, and why.
+- **A full disk no longer empties a note**: the new text replaces the old one only once it is complete.
+- **Fixed: dsurf could refuse to open right after a crash or *End task***, closing again without a word while old web view processes held its files. It now clears its own leftovers and opens.
+- **Safer in a power cut**: settings, bookmarks, tasks and notes are pushed all the way to the disk after each save.
+- **Fixed: Settings did not show what had just changed** (sync status, for example) until you opened it again.
+- **Fixed: a quick note from the Start page could rename or replace the note open in Notes.**
+
+### Back up
+- **Every week, by itself** (Settings › Import Data): an encrypted copy in a folder you choose; the last five are kept.
+- **Your notes are in the backup now.** Before, it held only which notes were favourites. Task lists, saved tabs, site rules and schedules are in it too, and calendars when it is encrypted.
+- **Every weekly backup is checked**: dsurf opens the finished file again and only then counts it as made.
+- Restoring never drops a note: one that the backup changes keeps its current text under *Version history*.
+
+### Saved tabs
+- **Save the tabs of a space or a folder under a name and close them**, then open them all again with one click. In the sidebar menu, a folder's menu, the command bar and Library › Saved tabs. No tab is closed before the set is on disk.
+
+### Notes about a page
+- **Write a note on a page and see it when you come back**: the sidebar shows it under the address. Start one with *Note* in the site panel (the lock icon) or *New note about this page* in the command bar.
+
+### Calendar
+- **A meeting with a link is announced before it starts**, with a *Join* button: 1, 5 (the default) or 10 minutes ahead, or not at all. Choose on the Calendar page.
+
+### Command bar
+- `Ctrl+L` also finds **saved tabs** and the text of **notes about a page**.
+
+### Keyboard and screen readers
+- Controls that had no name for a screen reader have one now, and dsurf's messages are read out.
+- Saved tabs, page notes and the weekly backup work with the keyboard alone, and the focus stays where you were.
+
+### AI
+- **Fixed: Translate failed with any provider but Claude.** It now uses the model you picked for OpenAI, Gemini, OpenRouter or a local model.
+
+### Speed
+- **Fixed: dsurf's sidebar used more and more memory the longer it ran.** Every click and command left a little behind.
+- dsurf starts about 0.1 s faster: its two web view groups start side by side.
+
+### Under the hood
+- The self-test now opens every Settings page and tries the commands of the command bar, and a script error on any dsurf page fails it.
+- New tests end dsurf by force while it saves, and update a profile from older versions, and check that nothing is lost.
+- Each release is compared with the five before it, with a warning when it is slower or heavier.
+
 ## 0.0.25 (2026-12-22)
 
 ### Calls are safe from a stray click

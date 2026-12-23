@@ -15,8 +15,7 @@
   const expanded = $derived(!!ag.open[t.id]);
   function saveNote() {
     const text = `# ${tg[1].slice(0, 80)}\n\n${t.answer}\n\n---\nAgent run ${new Date((t.finished || t.started) * 1000).toLocaleString()}${t.url ? ` · started on ${t.url}` : ""}\n`;
-    api("note_save", { name: "Untitled", text });
-    toast("Saved to Notes");
+    api("note_save", { name: "Untitled", text, key: "agents" });
   }
 </script>
 

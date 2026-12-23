@@ -33,7 +33,7 @@
   {#each app.D.shields.sites as s (s.host)}
     <div class="item-row" use:words={["shields site " + s.host, app.query]}>
       <span class="grow">{s.host}</span>
-      <select class="input" onchange={(e) => api("shields_set_host", { host: s.host, mode: e.currentTarget.value })}>
+      <select aria-label={"Blocking on " + s.host} class="input" onchange={(e) => api("shields_set_host", { host: s.host, mode: e.currentTarget.value })}>
         {#each MODES as [v, l] (v)}<option value={v} selected={s.mode === v}>{l}</option>{/each}
       </select>
       <button class="btn" onclick={() => api("shields_set_host", { host: s.host, mode: "" })}>Remove</button>
@@ -49,7 +49,7 @@
   {:else}
     {#each app.sitePerms as p (p.origin + p.kind)}
       <Row title={p.origin.replace(/^https?:\/\//, "")} desc={p.kind[0].toUpperCase() + p.kind.slice(1)}>
-        <select class="input" onchange={(e) => api("site_permission_set", { origin: p.origin, kind: p.kind, state: e.currentTarget.value })}>
+        <select aria-label={p.kind + " for " + p.origin} class="input" onchange={(e) => api("site_permission_set", { origin: p.origin, kind: p.kind, state: e.currentTarget.value })}>
           {#each [["allow", "Allow"], ["block", "Block"], ["ask", "Ask again"]] as [v, t] (v)}<option value={v} selected={v === p.state}>{t}</option>{/each}
         </select>
       </Row>

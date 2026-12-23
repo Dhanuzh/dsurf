@@ -7,7 +7,7 @@ import { api } from "../lib/bridge";
 
 let toastTimer = 0;
 window.dsurf = {
-  update(state: unknown) { dsurfTheme.apply(state); },
+  update(state: Json) { dsurfTheme.apply(state); cal.notice = state?.prefs?.meeting_notice ?? 5; },
   calendar(data: Json) { cal.list = data.calendars || []; },
   toast(msg: string) {
     cal.toast = msg;

@@ -223,12 +223,10 @@ impl Browser {
     }
 
     fn cal_save(&self, key: &str, list: &[CalLink]) {
-        let dir = self.cal_dir(key);
-        let _ = std::fs::create_dir_all(&dir);
-        let tmp = dir.join("calendars.json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(list).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join("calendars.json"));
-        }
+        crate::bgwrite::save(
+            &self.cal_dir(key).join("calendars.json"),
+            &serde_json::to_vec_pretty(list).unwrap_or_default(),
+        );
     }
 
     fn cal_file(dir: &Path, id: &str) -> PathBuf {

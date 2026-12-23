@@ -69,6 +69,19 @@ pub enum Op {
     },
     /// A minute after a download finished: drop it from the sidebar.
     DownloadsTidy,
+    /// Tell the user something went wrong (a file was not saved).
+    Warn {
+        text: String,
+    },
+    /// The weekly backup ended: the files saved, or why not.
+    BackupDone {
+        result: Result<usize, String>,
+    },
+    /// Which pages the notes of a profile belong to (see `page_notes`).
+    NoteIndex {
+        key: String,
+        index: crate::browser::NoteIndex,
+    },
     /// A newer dsurf was downloaded and checked in the background.
     UpdateReady {
         version: String,

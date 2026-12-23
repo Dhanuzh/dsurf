@@ -2,22 +2,10 @@
   import Icon from "../lib/Icon.svelte";
   import Empty from "./Empty.svelte";
   import { api } from "../lib/bridge";
-  import { lib, size, type Json } from "./state.svelte";
+  import { lib, type Json } from "./state.svelte";
+  import { percent, progress } from "../lib/download";
+  import { size } from "../lib/util";
 
-  // Speed per in-progress download, from the last two updates.
-  const dlSpeed = new Map<number, { t: number; r: number; rate: number }>();
-  function dlRate(d: Json) {
-    const now = Date.now();
-    const prev = dlSpeed.get(d.id);
-    let rate = prev ? prev.rate : 0;
-    if (prev && now - prev.t > 400) rate = Math.max(0, ((d.received - prev.r) * 1000) / (now - prev.t)) * 0.6 + prev.rate * 0.4;
-    if (!prev || now - prev.t > 400) dlSpeed.set(d.id, { t: now, r: d.received, rate });
-    return rate;
-  }
-  function eta(sec: number) {
-    if (!isFinite(sec) || sec <= 0) return "";
-    return sec < 60 ? `${Math.ceil(sec)} s left` : sec < 3600 ? `${Math.ceil(sec / 60)} min left` : `${(sec / 3600).toFixed(1)} h left`;
-  }
   function dayTime(secs: number) {
     if (!secs) return "";
     const d = new Date(secs * 1000), now = new Date();
@@ -26,11 +14,8 @@
       : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   }
   function line(d: Json) {
-    let state;
-    if (d.state === "in_progress") {
-      const rate = dlRate(d);
-      state = `${size(d.received)} of ${size(d.total) || "?"}` + (rate > 0 ? ` · ${size(rate)}/s` : "") + (rate > 0 && d.total > 0 ? ` · ${eta((d.total - d.received) / rate)}` : "");
-    } else state = d.state === "complete" ? size(d.total || d.received) : d.state === "canceled" ? "Canceled" : "Failed";
+    const state = d.state === "in_progress" ? progress(d, true)
+      : d.state === "complete" ? size(d.total || d.received) : d.state === "canceled" ? "Canceled" : "Failed";
     let h = "";
     try { h = new URL(d.url).hostname.replace(/^www\./, ""); } catch { /* not a link */ }
     return [state, h, dayTime(d.at)].filter(Boolean).join(" · ");
@@ -53,7 +38,7 @@
         <span class="fav"><Icon name={d.state === "complete" ? "file" : d.state === "in_progress" ? "download-simple" : "warning"} cls="sm" /></span>
         <div class="txt">
           <div class="t">{d.name || "download"}</div><div class="u">{line(d)}</div>
-          {#if d.state === "in_progress"}<div class="bar-prog"><i style:width={d.total > 0 ? Math.round((100 * d.received) / d.total) + "%" : "30%"}></i></div>{/if}
+          {#if d.state === "in_progress"}{@const pct = percent(d)}<div class="bar-prog" class:unknown={pct === null}><i style:width={pct === null ? "30%" : pct + "%"}></i></div>{/if}
         </div>
         <div class="acts">
           {#if d.state === "in_progress"}

@@ -40,7 +40,7 @@
 
 <div class="lib-head">
   <h1>Bookmarks</h1>
-  <input class="input" type="search" placeholder="Search bookmarks" style:width="240px" bind:value={lib.q} />
+  <input aria-label="Search bookmarks" class="input" type="search" placeholder="Search bookmarks" style:width="240px" bind:value={lib.q} />
 </div>
 {#if !roots.length}
   <Empty icon="star" title="No bookmarks yet" text="Press Ctrl+D or the star in the address bar, or bring them over from another browser."

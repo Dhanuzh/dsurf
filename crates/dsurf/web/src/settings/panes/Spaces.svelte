@@ -18,7 +18,7 @@
     <div class="item-row" use:words={["space " + sp.name, app.query]}>
       <div class="swatch" style:background={sp.color} use:glyph={[sp.icon, "sm"]}></div>
       <IconButton value={sp.icon} onpick={(v) => apiRefresh("set_workspace_icon", { workspace: sp.id, text: v })} />
-      <input class="input name" value={sp.name} onchange={(e) => { const v = e.currentTarget.value.trim(); if (v) apiRefresh("rename_workspace", { workspace: sp.id, text: v }); }} />
+      <input aria-label="Space name" class="input name" value={sp.name} onchange={(e) => { const v = e.currentTarget.value.trim(); if (v) apiRefresh("rename_workspace", { workspace: sp.id, text: v }); }} />
       <span class="chip">{sp.tabs} tabs</span>
       <select class="input" title="Profile: logins and cookies of this space" onchange={(e) => api("set_workspace_profile", { workspace: sp.id, profile: e.currentTarget.value })}>
         {#each profiles as [id, label] (id)}<option value={id} selected={id === sp.profile}>{label}</option>{/each}
@@ -28,7 +28,7 @@
     </div>
   {/each}
   <div class="item-row">
-    <input class="input name" placeholder="New space name" bind:value={newName} onkeydown={(e) => e.key === "Enter" && add()} />
+    <input aria-label="New space name" class="input name" placeholder="New space name" bind:value={newName} onkeydown={(e) => e.key === "Enter" && add()} />
     <button class="btn primary" onclick={add}>Add space</button>
   </div>
 </div>

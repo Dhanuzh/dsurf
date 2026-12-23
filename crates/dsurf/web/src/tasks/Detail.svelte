@@ -40,7 +40,7 @@
 </div>
 {#snippet due()}
   <div class="tk-inline">
-    <input class="input" type="datetime-local" value={toLocalInput(t.due)} onchange={(e) => update(t, { due: e.currentTarget.value ? Math.floor(new Date(e.currentTarget.value).getTime() / 1000) : 0 })} />
+    <input aria-label="Due" class="input" type="datetime-local" value={toLocalInput(t.due)} onchange={(e) => update(t, { due: e.currentTarget.value ? Math.floor(new Date(e.currentTarget.value).getTime() / 1000) : 0 })} />
     {#each [["Today", 0], ["Tomorrow", 1], ["Next week", 7]] as [label, add] (label)}
       <button class="btn ghost small" onclick={(e) => { e.stopPropagation(); const d = new Date(); d.setDate(d.getDate() + Number(add)); d.setHours(add === 0 ? 18 : 9, 0, 0, 0); update(t, { due: Math.floor(d.getTime() / 1000) }); }}>{label}</button>
     {/each}
@@ -49,7 +49,7 @@
 {/snippet}
 {@render field("Due", due)}
 {#snippet rep()}
-  <select class="input" value={t.repeat || ""} onchange={(e) => update(t, { repeat: e.currentTarget.value })}>
+  <select aria-label="Repeat" class="input" value={t.repeat || ""} onchange={(e) => update(t, { repeat: e.currentTarget.value })}>
     {#each [["", "Does not repeat"], ["daily", "Every day"], ["weekdays", "Every weekday"], ["weekly", "Every week"], ["monthly", "Every month"]] as [v, label] (v)}<option value={v}>{label}</option>{/each}
   </select>
 {/snippet}
@@ -59,7 +59,7 @@
 {/snippet}
 {@render field("Priority", prio)}
 {#snippet list()}
-  <select class="input" value={t.list || ""} onchange={(e) => update(t, { list: e.currentTarget.value })}>
+  <select aria-label="List" class="input" value={t.list || ""} onchange={(e) => update(t, { list: e.currentTarget.value })}>
     {#each [{ name: "" }, ...allLists()] as l (l.name)}<option value={l.name}>{l.name || "Inbox"}</option>{/each}
   </select>
 {/snippet}
@@ -86,7 +86,7 @@
     {#each st as s (s.id)}
       <div class="tk-sub" class:done={s.done}>
         <input type="checkbox" checked={s.done} aria-label={s.text} onchange={(e) => update(t, { subtasks: st.map((x) => (x.id === s.id ? { ...x, done: e.currentTarget.checked } : x)) })} />
-        <input class="tk-subtext" value={s.text} onchange={(e) => { const v = e.currentTarget.value; update(t, { subtasks: v.trim() ? st.map((x) => (x.id === s.id ? { ...x, text: v } : x)) : st.filter((x) => x.id !== s.id) }); }} />
+        <input aria-label="Subtask" class="tk-subtext" value={s.text} onchange={(e) => { const v = e.currentTarget.value; update(t, { subtasks: v.trim() ? st.map((x) => (x.id === s.id ? { ...x, text: v } : x)) : st.filter((x) => x.id !== s.id) }); }} />
         <button class="icon-btn tk-subx" title="Delete step" aria-label="Delete step" onclick={(e) => { e.stopPropagation(); update(t, { subtasks: st.filter((x) => x.id !== s.id) }); }}><Icon name="x" cls="sm" /></button>
       </div>
     {/each}
@@ -101,7 +101,7 @@
 {/snippet}
 {@render field("Steps", steps)}
 {#snippet notes()}
-  <textarea class="input tk-notes" placeholder="Notes (Markdown)" value={notesDraft ?? (t.notes || "")} onblur={() => (notesDraft = null)}
+  <textarea aria-label="Notes" class="input tk-notes" placeholder="Notes (Markdown)" value={notesDraft ?? (t.notes || "")} onblur={() => (notesDraft = null)}
     oninput={(e) => { const v = e.currentTarget.value; notesDraft = v; clearTimeout(notesTimer); notesTimer = window.setTimeout(() => { t.notes = v; api("task_update", { id: t.id, patch: { notes: v } }); }, 600); }}></textarea>
 {/snippet}
 {@render field("Notes", notes)}

@@ -42,7 +42,7 @@
   {#each f.sites as s (s)}
     <span class="site-chip">{s}<button aria-label="Remove {s}" onclick={() => { const sites = f.sites.filter((y: string) => y !== s); setSites(sites); if (on) api("focus_start", { minutes: Math.ceil(left / 60), sites }); }}><Icon name="x" cls="xs" /></button></span>
   {/each}
-  <input class="input small" placeholder="Add a site…" bind:value={site} onkeydown={(e) => {
+  <input aria-label="Add a site to block" class="input small" placeholder="Add a site…" bind:value={site} onkeydown={(e) => {
     if (e.key !== "Enter" || !site.trim()) return;
     const host = site.trim().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0].toLowerCase();
     if (!f.sites.includes(host)) setSites([...f.sites, host]);

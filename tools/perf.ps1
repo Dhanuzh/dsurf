@@ -72,7 +72,7 @@ Start-Sleep ($Settle + $Tabs * 2); $many = Tree-MB $p.Id; Stop-Tree $p.Id; Start
 Remove-Item -Recurse -Force $prof -ErrorAction SilentlyContinue
 $perTab = [math]::Round(($many - $one) / [math]::Max(1, $Tabs - 1), 1)
 
-$build = if ($Dsurf -match '\\debug\\') { 'debug' } elseif ($Dsurf -match '\\release\\|\\bundle\\') { 'release' } else { 'installed' }
+$build = if ($Dsurf -match '\\debug\\') { 'debug' } elseif ($Dsurf -match '\\prof\\') { 'prof' } elseif ($Dsurf -match '\\release\\|\\bundle\\') { 'release' } else { 'installed' }
 if (-not (Test-Path $Out)) {
   Set-Content $Out @"
 # dsurf speed
@@ -89,3 +89,5 @@ the pages settle.
 $row = "| $ver | $(Get-Date -Format 'yyyy-MM-dd') | $build | $sideMs | $pageMs | $one | $many | $perTab |"
 Add-Content $Out $row
 $row
+# Say when this version is slower or heavier than those before it.
+& "$PSScriptRoot\perf-compare.ps1" -New $Out -History $Out

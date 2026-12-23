@@ -4,7 +4,7 @@
   // sends them through dsurf.calendar(data); cal.js reads them.
   import { onMount } from "svelte";
   import Icon from "../lib/Icon.svelte";
-  import { api } from "../lib/bridge";
+  import { api, setPref } from "../lib/bridge";
   import { cal, type Json } from "./state.svelte";
 
   const DAYS_AHEAD = 30;
@@ -82,6 +82,15 @@
             onclick={(e) => { e.stopPropagation(); if (confirm(`Remove the calendar "${c.name}"?`)) api("calendar_remove", { id: c.id }); }}><Icon name="trash" cls="sm" /></button>
         </div>
       {/each}
+    </div>
+    <div class="cal-remind">
+      <label for="remind">Remind me before a meeting</label>
+      <select id="remind" class="input" onchange={(e) => setPref({ meeting_notice: Number(e.currentTarget.value) })}>
+        {#each [[0, "Off"], [1, "1 minute"], [5, "5 minutes"], [10, "10 minutes"]] as [v, label] (v)}
+          <option value={v} selected={v === cal.notice}>{label}</option>
+        {/each}
+      </select>
+      <p>For meetings with a link. The reminder shows in the sidebar with a Join button.</p>
     </div>
     <div class="cal-add">
       <b>Add a calendar</b>

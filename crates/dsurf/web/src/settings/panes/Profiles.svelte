@@ -27,8 +27,8 @@
     <div class="item-row" use:words={["profile " + p.name, app.query]}>
       <div class="swatch" style:background={p.color} use:glyph={[p.icon, "sm"]}></div>
       <IconButton value={p.icon} onpick={(v) => save(p, { icon: v })} />
-      <input class="input name" value={p.name} onchange={(e) => save(p, { name: e.currentTarget.value })} />
-      <input type="color" value={p.color} onchange={(e) => save(p, { color: e.currentTarget.value })} />
+      <input class="input name" aria-label="Profile name" value={p.name} onchange={(e) => save(p, { name: e.currentTarget.value })} />
+      <input type="color" aria-label={"Colour of " + p.name} value={p.color} onchange={(e) => save(p, { color: e.currentTarget.value })} />
       <span class="chip">{used(p.id)} spaces</span>
       <Confirm label="Delete" ask="Deletes its logins. Sure?" disabled={used(p.id) > 0}
         title={used(p.id) ? "Move its spaces to another profile first" : ""} onconfirm={() => api("profile_delete", { id: p.id })} />
@@ -36,8 +36,8 @@
   {/each}
   <div class="item-row">
     <IconButton value={newIcon} onpick={(v) => (newIcon = v)} />
-    <input class="input name" placeholder="Profile name, e.g. Work" bind:value={newName} />
-    <input type="color" bind:value={newColor} />
+    <input class="input name" aria-label="New profile name" placeholder="Profile name, e.g. Work" bind:value={newName} />
+    <input type="color" aria-label="New profile colour" bind:value={newColor} />
     <button class="btn primary" onclick={() => {
       if (!newName.trim()) return;
       api("profile_new", { name: newName.trim(), icon: newIcon, color: newColor });

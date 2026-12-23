@@ -44,7 +44,7 @@
 
 <div class="lib-head">
   <h1>History</h1>
-  <input class="input" type="search" placeholder="Search history" style:width="240px" bind:this={search} bind:value={text}
+  <input aria-label="Search history" class="input" type="search" placeholder="Search history" style:width="240px" bind:this={search} bind:value={text}
     oninput={() => { clearTimeout(t); t = window.setTimeout(() => { lib.q = text; api("library_query", { text: lib.q }); }, 160); }} />
   <button class="btn" onclick={toggleMenu}><Icon name="broom" cls="sm" />Clear…</button>
 </div>

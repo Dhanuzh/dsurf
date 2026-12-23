@@ -94,22 +94,42 @@ mod keychain {
     pub fn delete(_: &str) {}
 }
 
-/// The sync passphrase's keychain entry: a name no site can have, one per
+const SYNC: &str = "sync passphrase";
+const BACKUP: &str = "backup password";
+
+/// The keychain entry of a dsurf password: a name no site can have, one per
 /// profile folder (a test profile never touches the real one).
-fn sync_key() -> String {
+fn own_key(what: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     DIR.get().hash(&mut h);
-    format!("sync passphrase {:016x}", h.finish())
+    format!("{what} {:016x}", h.finish())
 }
 
 pub fn sync_passphrase() -> Option<String> {
-    secret::get(&sync_key()).filter(|p| !p.is_empty())
+    own_secret(SYNC)
+}
+
+/// The password of the weekly backup.
+pub fn backup_password() -> Option<String> {
+    own_secret(BACKUP)
+}
+
+pub fn set_backup_password(pass: Option<&str>) -> bool {
+    set_own_secret(BACKUP, pass)
+}
+
+fn own_secret(what: &str) -> Option<String> {
+    secret::get(&own_key(what)).filter(|p| !p.is_empty())
 }
 
 pub fn set_sync_passphrase(pass: Option<&str>) -> bool {
+    set_own_secret(SYNC, pass)
+}
+
+fn set_own_secret(what: &str, pass: Option<&str>) -> bool {
     let _g = LOCK.lock().expect("vault lock");
-    let key = sync_key();
+    let key = own_key(what);
     match pass.filter(|p| !p.is_empty()) {
         Some(p) => secret::set(&key, p),
         None => {

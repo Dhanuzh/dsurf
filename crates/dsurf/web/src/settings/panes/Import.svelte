@@ -22,6 +22,17 @@
     I.result = null;
     api("import_run", { browser: src.id, profile: prof ? prof.id : "", ...I.what });
   }
+  // The weekly backup: a folder and a password, then nothing to do.
+  const wk = $derived(app.D.prefs);
+  let dir = $state(app.D.prefs.backup_dir || "");
+  let weekPass = $state("");
+  let dirField: HTMLInputElement;
+  const last = $derived(wk.backup_at ? new Date(wk.backup_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+  function weekly() {
+    if (!dir.trim() || (!wk.backup_dir && !weekPass)) return;
+    api("backup_weekly_on", { dir, password: weekPass });
+    weekPass = "";
+  }
   let backupFile: HTMLInputElement;
   function restorePicked() {
     const f = backupFile.files && backupFile.files[0];
@@ -75,7 +86,7 @@
     <div class="group">
       {#if src.profiles.length > 1}
         <Row title="Profile" desc={`Which ${src.name} profile to import from.`}>
-          <select class="input" onchange={(e) => (I.profile = e.currentTarget.value)}>
+          <select aria-label="Profile to import from" class="input" onchange={(e) => (I.profile = e.currentTarget.value)}>
             {#each src.profiles as p (p.id)}<option value={p.id} selected={p.id === I.profile}>{p.name}</option>{/each}
           </select>
         </Row>
@@ -88,7 +99,7 @@
       ] as [key, title, desc] (key)}
         {#if prof && prof[key]}
           <Row {title} {desc}>
-            <input class="switch" type="checkbox" checked={I.what[key]} onchange={(e) => (I.what[key] = e.currentTarget.checked)} />
+            <input class="switch" type="checkbox" aria-label={title} checked={I.what[key]} onchange={(e) => (I.what[key] = e.currentTarget.checked)} />
           </Row>
         {/if}
       {/each}
@@ -115,11 +126,25 @@
 
 <h2>Back up dsurf</h2>
 <div class="group">
-  <Row title="Back up everything" desc="Settings, bookmarks, spaces and open tabs, notes, tasks, chats and history in one file in your download folder. Passwords are not included: they stay in your system keychain. With a password here the file is encrypted; without that password nobody, dsurf included, can open it." k="backup export everything settings bookmarks encrypt password">
+  <Row title="Back up everything" desc="Settings, bookmarks, spaces and open tabs, notes, tasks, saved tabs, chats and history in one file in your download folder. Passwords are not included: they stay in your system keychain. With a password here the file is encrypted; without that password nobody, dsurf included, can open it." k="backup export everything settings bookmarks encrypt password">
     <input class="input" type="password" autocomplete="new-password" aria-label="Backup password (optional)" placeholder="Password (optional)" bind:value={newPass} onkeydown={(e) => e.key === "Enter" && backUp()} />
     <button class="btn" onclick={backUp}>Back up…</button>
   </Row>
-  <Row title="Restore a backup" desc="Puts a dsurf backup file back. It takes effect when dsurf next starts, and replaces what is there now." k="restore backup import everything">
+  <Row title="Every week, by itself" k="automatic weekly backup folder password schedule"
+    desc={wk.backup_dir
+      ? wk.backup_error ? `The last one failed: ${wk.backup_error}. dsurf tries again every hour.` : app.D.backup_running ? "Writing a backup…" : last ? `On. Last backup ${last}, checked. The last 5 are kept.` : "On."
+      : "An encrypted copy in a folder you choose (one a cloud drive keeps is best); the last 5 are kept. Without the password nobody can open them, so keep it somewhere safe."}>
+    {#if wk.backup_dir}
+      <button class="btn" disabled={app.D.backup_running} onclick={() => api("backup_weekly_now")}>Back up now</button>
+      <button class="btn" onclick={() => { dirField.focus(); api("backup_weekly_off"); }}>Turn off</button>
+    {/if}
+  </Row>
+  <Row title={wk.backup_dir ? "Weekly backup folder" : ""} desc={wk.backup_dir ? "Leave the password empty to keep the one you set." : ""} k="automatic weekly backup folder password schedule">
+    <input class="input" aria-label="Backup folder" placeholder={"C:\\Users\\you\\OneDrive\\dsurf backups"} bind:value={dir} bind:this={dirField} onkeydown={(e) => e.key === "Enter" && weekly()} />
+    <input class="input" type="password" autocomplete="new-password" aria-label="Weekly backup password" placeholder={wk.backup_dir ? "New password" : "Password (8+ characters)"} bind:value={weekPass} onkeydown={(e) => e.key === "Enter" && weekly()} />
+    <button class="btn" class:primary={!wk.backup_dir} disabled={!dir.trim() || (!wk.backup_dir && !weekPass)} onclick={weekly}>{wk.backup_dir ? "Save" : "Turn on"}</button>
+  </Row>
+  <Row title="Restore a backup" desc="Puts a dsurf backup file back. It takes effect when dsurf next starts, and replaces what is there now. Notes you have now stay: one the backup changes keeps its text under Version history." k="restore backup import everything">
     <input type="file" accept=".json,application/json" hidden bind:this={backupFile} onchange={restorePicked} />
     <button class="btn" onclick={() => backupFile.click()}>Restore…</button>
   </Row>

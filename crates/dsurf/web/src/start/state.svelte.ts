@@ -34,6 +34,8 @@ function readTiles(): Tiles {
 class Start {
   /** Start page data (dsurf.start). */
   D = $state.raw(null as Json);
+  /** The quick note dsurf could not save. */
+  lostNote = $state.raw<{ text: string } | null>(null);
   /** Live browser state (dsurf.update). */
   S = $state.raw(null as Json);
   layout = $state.raw(readLayout());

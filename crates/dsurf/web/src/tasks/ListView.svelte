@@ -44,7 +44,7 @@
 
 <div class="lib-head">
   <h1>{scopeName()}</h1>
-  <input class="input" type="search" id="search" placeholder="Search tasks" style:width="180px" bind:value={tk.q} />
+  <input aria-label="Search tasks" class="input" type="search" id="search" placeholder="Search tasks" style:width="180px" bind:value={tk.q} />
   {#if tk.scope !== "done"}
     <select class="input tk-sort" aria-label="Sort" value={tk.sort} onchange={(e) => { tk.sort = e.currentTarget.value; persist(); }}>
       {#each [["smart", "Smart order"], ["due", "Due date"], ["priority", "Priority"], ["manual", "My order (drag)"], ["created", "Newest first"]] as [v, label] (v)}<option value={v}>{label}</option>{/each}

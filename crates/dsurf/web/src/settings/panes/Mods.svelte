@@ -12,7 +12,7 @@
   <div class="mod" use:words={["mod " + m.name + " " + m.description, app.query]}>
     <div class="top">
       <span class="n">{m.name}</span>
-      <input class="switch" type="checkbox" checked={m.enabled} onchange={(e) => api("mod_toggle", { id: m.id, enabled: e.currentTarget.checked })} />
+      <input class="switch" type="checkbox" aria-label={(m.enabled ? "Turn off " : "Turn on ") + m.name} checked={m.enabled} onchange={(e) => api("mod_toggle", { id: m.id, enabled: e.currentTarget.checked })} />
     </div>
     <div class="desc">{m.description || "Your CSS"}</div>
     <div class="acts">

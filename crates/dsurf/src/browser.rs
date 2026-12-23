@@ -40,6 +40,7 @@ pub(crate) fn backup_day(days: i64) -> String {
 pub(crate) use calendar::ics_utc;
 #[cfg(windows)]
 pub use open_tabs::stale_count;
+pub use page_notes::NoteIndex;
 pub(crate) use sync::{open_text, seal_text};
 mod debug_cmds;
 mod extensions;
@@ -50,6 +51,7 @@ mod import;
 mod notes;
 mod open_tabs;
 mod page_cmds;
+mod page_notes;
 mod pagetext;
 mod panels;
 mod passwords;
@@ -59,7 +61,9 @@ mod stores;
 mod suggest;
 mod sync;
 mod tab_cmds;
+mod tab_sets;
 mod translate;
+mod weekly_backup;
 mod window_cmds;
 mod work;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -477,6 +481,21 @@ pub struct Browser {
     focus: Option<hub::Focus>,
     /// Pane the Notes & Focus panel should open on.
     hub_pane: String,
+    /// …and the note it should show (`Null` = the list).
+    hub_note: Value,
+    /// Which pages have notes, per profile, and the profiles being read.
+    note_index: page_notes::NoteIndexes,
+    note_indexing: HashSet<String>,
+    note_index_again: HashSet<String>,
+    /// Saved tabs per profile (read on first use), and the one just removed.
+    tab_sets: RefCell<HashMap<String, Vec<tab_sets::TabSet>>>,
+    tab_set_gone: Option<(String, tab_sets::TabSet)>,
+    /// The weekly backup is being written.
+    backup_running: bool,
+    /// …for the user, who waits for the answer.
+    backup_asked: bool,
+    /// Unix seconds of the last try.
+    backup_tried: u64,
     /// Auto picture-in-picture: probes in flight, and tabs whose video
     /// went into PiP.
     pip_calls: HashMap<dsurf_engine::CallId, TabId>,
@@ -549,6 +568,10 @@ thread_local! {
     static BROWSER: RefCell<Option<Browser>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
     static PUMP_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    /// Commands nothing answered to (the selftest expects none).
+    static UNKNOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Script errors dsurf's own pages reported.
+    static UI_ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static UI_READY: RefCell<HashMap<WindowId, u32>> = RefCell::new(HashMap::new());
     static FLOAT_READY: RefCell<HashMap<WindowId, u32>> = RefCell::new(HashMap::new());
     /// Panel pages (settings, library, boost, welcome) that finished loading.
@@ -733,9 +756,34 @@ fn space_icon_for(name: &str, n: usize) -> String {
     format!("ph:{pick}")
 }
 
+/// What the selftest caught instead of letting it leave dsurf (`None`: a
+/// normal run, nothing is caught).
+static CAUGHT: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Selftest: from now on keep what would reach the clipboard, another
+/// program or a window of its own; returns what was kept so far.
+pub fn catch_outside() -> Vec<String> {
+    CAUGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(Vec::new())
+        .unwrap_or_default()
+}
+
+/// In the selftest, keep `what` and return true: the caller stops there.
+fn caught(what: &str) -> bool {
+    match CAUGHT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        Some(list) => {
+            list.push(what.to_owned());
+            true
+        }
+        None => false,
+    }
+}
+
 /// Hand a URL (mailto:) to the operating system.
 pub(crate) fn open_external(url: &str) {
-    if !url.starts_with("mailto:") {
+    if !url.starts_with("mailto:") || caught(url) {
         return;
     }
     #[cfg(windows)]
@@ -815,9 +863,17 @@ pub static MODS_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// Files copied in File Explorer: (name, MIME type, bytes), at most 10
 /// and 30 MB in all.
 fn clipboard_files() -> Result<Vec<(String, String, Vec<u8>)>, String> {
-    let paths = arboard::Clipboard::new()
-        .and_then(|mut c| c.get().file_list())
-        .unwrap_or_default();
+    let paths = if caught("files") {
+        // The selftest's stand-in for files copied in Explorer.
+        std::env::var_os("DSURF_TEST_FILE")
+            .map(PathBuf::from)
+            .into_iter()
+            .collect()
+    } else {
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.get().file_list())
+            .unwrap_or_default()
+    };
     let mut out = Vec::new();
     let mut total = 0usize;
     for p in paths.into_iter().filter(|p| p.is_file()).take(10) {
@@ -1473,6 +1529,43 @@ pub fn panel_ready_count(name: &str) -> u32 {
     PANEL_READY.with(|r| r.borrow().get(name).copied().unwrap_or(0))
 }
 
+/// Names of the notes about the page at `url` (selftest).
+pub fn page_notes_of(window: WindowId, url: &str) -> Vec<String> {
+    BROWSER.with(|b| {
+        let b = b.borrow();
+        let list = b.as_ref().map(|b| b.page_notes_json(window, url));
+        list.as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n["name"].as_str().map(str::to_owned))
+            .collect()
+    })
+}
+
+/// The saved tabs of the window's profile (selftest).
+pub fn tab_sets_of(window: WindowId) -> Value {
+    BROWSER.with(|b| {
+        b.borrow().as_ref().map_or(Value::Null, |b| {
+            b.tab_sets_json(&b.win_profile(window), false)
+        })
+    })
+}
+
+/// The default profile's notes folder; other profiles' are inside it.
+pub fn notes_folder() -> PathBuf {
+    hub::notes_dir("")
+}
+
+/// Commands nothing answered to, and script errors of dsurf's own pages,
+/// since the last call.
+pub fn ui_troubles() -> (Vec<String>, Vec<String>) {
+    (
+        UNKNOWN.with(|u| std::mem::take(&mut *u.borrow_mut())),
+        UI_ERRORS.with(|u| std::mem::take(&mut *u.borrow_mut())),
+    )
+}
+
 pub fn ui_ready_count(window: WindowId) -> u32 {
     UI_READY.with(|r| r.borrow().get(&window).copied().unwrap_or(0))
 }
@@ -1766,6 +1859,15 @@ impl Browser {
             agent_pending: HashMap::new(),
             focus: None,
             hub_pane: String::new(),
+            hub_note: Value::Null,
+            note_index: HashMap::new(),
+            note_indexing: HashSet::new(),
+            note_index_again: HashSet::new(),
+            tab_sets: RefCell::default(),
+            tab_set_gone: None,
+            backup_running: false,
+            backup_asked: false,
+            backup_tried: 0,
             float_pending: HashMap::new(),
             downloads: Vec::new(),
             grid_tabs: HashMap::new(),
@@ -1862,12 +1964,9 @@ impl Browser {
     }
 
     fn save_mcp_always(&self) {
-        if let Some(d) = self.mcp_always_path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(
+        crate::bgwrite::save(
             &self.mcp_always_path,
-            serde_json::to_vec_pretty(&self.mcp_always).unwrap_or_default(),
+            &serde_json::to_vec_pretty(&self.mcp_always).unwrap_or_default(),
         );
     }
 
@@ -1921,12 +2020,9 @@ impl Browser {
         if self.task_history_path.as_os_str().is_empty() {
             return;
         }
-        if let Some(d) = self.task_history_path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(
+        crate::bgwrite::save(
             &self.task_history_path,
-            serde_json::to_vec(&self.task_history).unwrap_or_default(),
+            &serde_json::to_vec(&self.task_history).unwrap_or_default(),
         );
     }
 
@@ -1934,12 +2030,9 @@ impl Browser {
         if self.schedules_path.as_os_str().is_empty() {
             return;
         }
-        if let Some(d) = self.schedules_path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(
+        crate::bgwrite::save(
             &self.schedules_path,
-            serde_json::to_vec_pretty(&self.schedules).unwrap_or_default(),
+            &serde_json::to_vec_pretty(&self.schedules).unwrap_or_default(),
         );
     }
 
@@ -2097,9 +2190,9 @@ impl Browser {
             .iter()
             .filter(|d| d.state != "in_progress")
             .collect();
-        let _ = std::fs::write(
-            self.routes_path.with_file_name("dsurf-downloads.json"),
-            serde_json::to_vec_pretty(&keep).unwrap_or_default(),
+        crate::bgwrite::save(
+            &self.routes_path.with_file_name("dsurf-downloads.json"),
+            &serde_json::to_vec_pretty(&keep).unwrap_or_default(),
         );
     }
 
@@ -2107,12 +2200,9 @@ impl Browser {
         if self.routes_path.as_os_str().is_empty() {
             return;
         }
-        if let Some(d) = self.routes_path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(
+        crate::bgwrite::save(
             &self.routes_path,
-            serde_json::to_vec_pretty(&self.routes).unwrap_or_default(),
+            &serde_json::to_vec_pretty(&self.routes).unwrap_or_default(),
         );
     }
 
@@ -2517,9 +2607,10 @@ impl Browser {
     }
 
     fn copy_to_clipboard(&self, engine: &WebEngine, window: WindowId, text: &str, what: &str) {
-        let ok = arboard::Clipboard::new()
-            .and_then(|mut c| c.set_text(text.to_owned()))
-            .is_ok();
+        let ok = caught(&format!("copy {text}"))
+            || arboard::Clipboard::new()
+                .and_then(|mut c| c.set_text(text.to_owned()))
+                .is_ok();
         self.toast(
             engine,
             window,
@@ -2854,6 +2945,13 @@ impl Browser {
                 self.work_on_event(engine, id, &event);
             }
             Op::TopbarCheck { window } => self.topbar_check(engine, window),
+            Op::Warn { text } => {
+                if let Some(w) = self.user_window().or_else(|| self.main_window()) {
+                    self.toast(engine, w, &text);
+                }
+            }
+            Op::BackupDone { result } => self.on_backup_done(engine, result),
+            Op::NoteIndex { key, index } => self.on_note_index(key, index),
             Op::DownloadsTidy => {
                 let windows: Vec<WindowId> = self.windows.keys().copied().collect();
                 self.dirty.extend(windows);
@@ -3917,6 +4015,15 @@ impl Browser {
                 state,
             } => {
                 let settled = state != "in_progress";
+                // A late progress report of one that was cancelled.
+                if !settled
+                    && self
+                        .downloads
+                        .iter()
+                        .any(|d| d.id == id && d.state != "in_progress")
+                {
+                    return false;
+                }
                 let name = std::path::Path::new(&path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -3972,7 +4079,6 @@ impl Browser {
                 }
                 // Live progress on the Downloads page.
                 let list = serde_json::to_string(&self.downloads).unwrap_or_default();
-                self.save_task_history();
                 let windows: Vec<WindowId> = self.windows.keys().copied().collect();
                 for w in windows {
                     if self.page_open(engine, w, "library.html") {
@@ -4314,7 +4420,11 @@ impl Browser {
             // Never log secrets.
             if matches!(
                 cmd,
-                "vault_save" | "sync_passphrase" | "backup_export" | "backup_part"
+                "vault_save"
+                    | "sync_passphrase"
+                    | "backup_weekly_on"
+                    | "backup_export"
+                    | "backup_part"
             ) {
                 log(&format!("[dsurf-trace] command {cmd} (redacted)"));
             } else {
@@ -4327,6 +4437,18 @@ impl Browser {
             b.windows.get_mut(&window).expect("checked")
         }
         match cmd {
+            // A dsurf page hit a script error: into the log, not lost.
+            "ui_error" => {
+                let text: String = text.chars().take(500).collect();
+                log(&format!("dsurf: page error: {text}"));
+                UI_ERRORS.with(|u| {
+                    let mut u = u.borrow_mut();
+                    if u.len() < 50 {
+                        u.push(text);
+                    }
+                });
+                false
+            }
             "ready" => {
                 UI_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
                 self.icons.forget_window(window);
@@ -4352,6 +4474,7 @@ impl Browser {
                 {
                     self.announce_update(engine, window);
                     self.announce_crash_notes(engine, window);
+                    self.tell_restored(engine, window);
                     if !self.cookies_checked {
                         self.cookies_checked = true;
                         self.clear_cookies_missed(engine);
@@ -4922,6 +5045,12 @@ impl Browser {
                 if let Some(changed) = self.run_work(engine, window, c, v) {
                     return changed;
                 }
+                if let Some(changed) = self.run_tab_sets(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_backup(engine, window, c, v) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_open_tabs(engine, window, c, v) {
                     return changed;
                 }
@@ -4947,6 +5076,12 @@ impl Browser {
                     return changed;
                 }
                 log(&format!("dsurf: unknown UI command {cmd:?}"));
+                UNKNOWN.with(|u| {
+                    let mut u = u.borrow_mut();
+                    if u.len() < 50 {
+                        u.push(cmd.to_owned());
+                    }
+                });
                 false
             }
         }
@@ -5103,6 +5238,8 @@ impl Browser {
             "split": m.split.iter().map(|t| t.0).collect::<Vec<_>>(),
             "active": active.map(|t| t.0),
             "active_page": active.and_then(|t| engine.ui_tab_page(t)),
+            "page_notes": active_state.as_ref().map(|s| self.page_notes_json(window, &s.current().url)),
+            "tab_sets": self.tab_sets_json(&m.workspace().profile, true),
             "nav": active_state.as_ref().map(|s| json!({
                 "url": s.current().url,
                 "title": s.current().title,
@@ -5249,5 +5386,59 @@ mod reader_prefs_tests {
                 (16, 820, "sans")
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod ui_command_tests {
+    use std::path::Path;
+
+    fn read(dir: &Path, ext: &[&str], out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                read(&p, ext, out);
+            } else if p.extension().is_some_and(|x| ext.iter().any(|e| x == *e)) {
+                out.push((
+                    p.display().to_string(),
+                    std::fs::read_to_string(&p).unwrap(),
+                ));
+            }
+        }
+    }
+
+    /// A button whose command dsurf does not know does nothing at all.
+    #[test]
+    fn every_command_the_pages_send_is_known() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (mut rust, mut web) = (Vec::new(), Vec::new());
+        read(&root.join("src"), &["rs"], &mut rust);
+        read(&root.join("web/src"), &["ts", "svelte"], &mut web);
+        // Not the tests below: a name there proves nothing.
+        let known: String = rust
+            .iter()
+            .filter(|(f, _)| !f.ends_with("lib.rs"))
+            .map(|(_, t)| t.split("mod ui_command_tests").next().unwrap_or(""))
+            .collect();
+        let mut sent = std::collections::BTreeMap::new();
+        for (file, text) in &web {
+            for call in ["api(\"", "apiRefresh(\"", "apiParts(\"", "cmd: \""] {
+                for rest in text.split(call).skip(1) {
+                    let name = rest.split('"').next().unwrap_or("");
+                    if !name.is_empty() && !name.ends_with('_') {
+                        sent.insert(name.to_owned(), file.clone());
+                    }
+                }
+            }
+        }
+        for c in crate::bar_commands() {
+            sent.insert(c.to_owned(), "the command bar".into());
+        }
+        assert!(sent.len() > 200, "{} commands found", sent.len());
+        let lost: Vec<_> = sent
+            .iter()
+            .filter(|(c, _)| !known.contains(&format!("\"{c}\"")))
+            .collect();
+        assert!(lost.is_empty(), "nothing answers to {lost:?}");
     }
 }

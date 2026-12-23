@@ -94,6 +94,9 @@ export function hideMenu(how: "esc" | "pick" = "pick"): void {
   });
 }
 
+/** A message about something that did not work: it stays longer. */
+export const BAD = /\bnot (saved|opened|moved|deleted|renamed|changed|made)\b|failed|could not|did not|damaged/i;
+
 let toastTimer = 0;
 export function toast(msg: string, action?: Json): void {
   sd.toast = { msg, action: action || null, n: (sd.toast?.n || 0) + 1 };
@@ -102,7 +105,7 @@ export function toast(msg: string, action?: Json): void {
   toastTimer = window.setTimeout(() => {
     sd.toastOut = true;
     toastTimer = window.setTimeout(() => { sd.toast = null; sd.toastOut = false; }, 200);
-  }, action ? action.stay || 9000 : 2600);
+  }, action ? action.stay || 9000 : BAD.test(msg) || msg.startsWith("Restored ") ? 9000 : 2600);
 }
 export function hideToast(): void { sd.toast = null; clearTimeout(toastTimer); }
 
@@ -123,6 +126,7 @@ export function folderMenu(f: Json, x: number, y: number): void {
     ...(isShared(f) ? [["Add this page to the shared folder", () => api("shared_add_page", { folder: f.id }), "plus"],
       ["Refresh", () => api("refresh_feeds"), "arrows-clockwise"]] as MenuItem[] : []),
     ["Rename folder…", () => ask("Folder name", f.name, "rename_folder", { folder: f.id }), "pencil-simple"],
+    ...(f.tabs.length && !f.feed ? [["Save these tabs and close them…", () => ask("Name for these tabs", f.name, "tabset_save", { folder: f.id }), "tray-arrow-down"]] as MenuItem[] : []),
     ["Change icon…", () => openIconPicker({ kind: "folder", id: f.id, icon: f.icon || "" }), "smiley"],
     ["Delete folder (keeps tabs)", () => api("delete_folder", { folder: f.id }), "trash", { danger: true }],
   ], x, y);
@@ -263,6 +267,12 @@ export function appMenu(anchor: Element): void {
       ["Reopen closed tab", () => api("reopen_closed_tab"), "arrow-counter-clockwise", { kbd: "Ctrl+Shift+T", disabled: !(S && S.closed) }],
       "-",
       ["Clear browsing history…", () => api("open_settings", { pane: "privacy" }), "broom"],
+    ] }],
+    ["Saved tabs", null, "browsers", { sub: [
+      ["Save this space's tabs and close them…", () => ask("Name for these tabs", S ? curSpace(S).name : "", "tabset_save"), "tray-arrow-down", { disabled: !S || !curSpace(S).tabs.length || !!S.private }],
+      ...((S && S.tab_sets) || []).map((t: Json) => [`${t.name} (${t.n})`, () => api("tabset_open", { id: t.id }), "browsers"]),
+      "-",
+      ["All saved tabs", () => api("open_saved_tabs"), "books"],
     ] }],
     ["Bookmarks", null, "bookmarks-simple", { sub: [
       ["Bookmark this page", () => api("bookmark_toggle"), "star", { kbd: "Ctrl+D" }],

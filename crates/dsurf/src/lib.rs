@@ -976,7 +976,12 @@ fn unsafe_set_env(key: &str, value: &std::path::Path) {
 /// agent call asks for one key press, the next (with its result) finishes,
 /// and the safety reviewer (no tools) is allowed. Returns the port and the
 /// agent's request bodies.
-fn fake_openai_server() -> (
+/// With `chat` it answers like a chat model instead: a page to translate
+/// comes back in capitals, anything else is "It is a test page."; every
+/// request is kept.
+fn fake_openai_server(
+    chat: bool,
+) -> (
     u16,
     std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
 ) {
@@ -1006,10 +1011,21 @@ fn fake_openai_server() -> (
             let after_tool = req["messages"]
                 .as_array()
                 .is_some_and(|m| m.iter().any(|x| x["role"] == "tool"));
-            if has_tools {
+            let asked = req["messages"].as_array().and_then(|m| m.last()).cloned();
+            if has_tools || chat {
                 log.lock().expect("log").push(req);
             }
-            let reply = if !has_tools {
+            let reply = if chat {
+                let texts = |m: &serde_json::Value| {
+                    serde_json::from_str::<Vec<String>>(m["content"].as_str()?).ok()
+                };
+                let list = asked.as_ref().and_then(texts);
+                let text = list.map_or("It is a test page.".to_owned(), |t| {
+                    let up: Vec<String> = t.iter().map(|s| s.to_uppercase()).collect();
+                    serde_json::json!(up).to_string()
+                });
+                serde_json::json!({"model": "fake-1", "choices": [{"finish_reason": "stop", "message": {"content": text}}]})
+            } else if !has_tools {
                 // The safety reviewer (no tools).
                 serde_json::json!({"model": "fake-1", "choices": [{"finish_reason": "stop", "message": {"content": "ALLOW"}}]})
             } else if !after_tool {
@@ -1654,7 +1670,7 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
     // 9d. Other providers: an OpenAI-compatible server (a local fake) runs a
     //     background task through the chat-completions adapter: one tool
     //     call, then the answer.
-    let (port, seen) = fake_openai_server();
+    let (port, seen) = fake_openai_server(false);
     std::fs::write(
         &agent_json,
         serde_json::json!({"provider": "custom", "base_url": format!("http://127.0.0.1:{port}/v1"), "model": "fake-1"}).to_string(),
@@ -3779,12 +3795,466 @@ END:VCALENDAR\r\n",
     });
     eprintln!("dsurf selftest: a crashed page is noticed and reloads");
     cmd(serde_json::json!({"cmd": "close_tab", "tab": crashy.0}));
+    //  z. Late additions, then every command and page once.
+    notes_and_sets_check(window, &notes);
+    every_button_check(window);
+    outside_check(window, &agent_json, &shots);
 
     println!(
         "dsurf selftest: zen UI ok (sidebar ready, new tab, split, popup→tab, reopen, workspaces, agent typed + denied off-site navigation, vault fill, background task → inbox, Agent Center + retry, OpenAI-compatible provider, MCP doorbell + agent window + click, float bar, glance, zap, folders, rename, pinned reset, stacked split, 2×2 grid, sidebar side, close-on-back, space routing, live folder, history, uBO scriptlet conversion, download, mute, window maximize/restore, settings, custom search, boosts, profile cookie isolation, shortcut rebinding, mods, space theme, library/boost/welcome pages, Chrome extension, per-profile history, bookmarks, browser import, bookmarks bar, screenshot, Work canvas, share sheet, private window, tasks (lists, tags, repeat, steps, page), notes (folders, history, trash, page), focus, save page, reader, tab archive, start page, links from other apps, desktop launcher, drop-to-split, floating compact sidebar, close duplicates, drop-to-group, tidy up, link menu, little window, session layout)"
     );
     with_engine(|e| e.close_window(window)).expect("close");
     browser::uninstall();
+}
+
+/// Selftest: a note that cannot be saved keeps its text on screen, a note
+/// shows up again on its page, and saved tabs close and open again.
+fn notes_and_sets_check(window: dsurf_engine::WindowId, notes: &std::path::Path) {
+    let model = || browser::models().expect("models").remove(0);
+    let cmd = |v: serde_json::Value| browser::on_command(window, v.to_string());
+    let js = |tab: dsurf_engine::TabId, js: &str| {
+        devtools_eval(
+            tab,
+            serde_json::json!({"expression": js, "returnByValue": true}),
+        )["result"]["value"]
+            .clone()
+    };
+    // The Notes page, driven as a person would; the save fails because a
+    // folder is where its temporary file goes.
+    cmd(serde_json::json!({"cmd": "page_tab_close", "page": "notes.html"}));
+    cmd(serde_json::json!({"cmd": "open_notes"}));
+    pump_until("notes page again", 10, || {
+        with_engine(|e| browser::page_tab(e, window, "notes.html")).is_some()
+    });
+    let nt = with_engine(|e| browser::page_tab(e, window, "notes.html")).expect("tab");
+    pump_until("notes page drawn", 10, || {
+        js(nt, "!!document.querySelector('.nt-blank')") == true
+    });
+    let block = notes.join("Kept.tmp");
+    std::fs::create_dir_all(&block).expect("block");
+    js(nt, "document.getElementById('new').click(); 1");
+    pump_until("a new note", 10, || {
+        js(nt, "!!document.getElementById('nt-text')") == true
+    });
+    js(
+        nt,
+        "for (const [id, v] of [['nt-title', 'Kept'], ['nt-text', 'words to keep [p](https://a.test/kept?utm_source=x)']]) { \
+         const n = document.getElementById(id); n.value = v; n.dispatchEvent(new Event('input', {bubbles: true})); } 1",
+    );
+    pump_until("the failed save is told", 10, || {
+        js(nt, "!!document.querySelector('.unsaved')") == true
+    });
+    js(nt, "document.getElementById('new').click(); 1");
+    pump_for_ms(500);
+    assert_eq!(
+        js(nt, "document.getElementById('nt-text').value.slice(0, 13)"),
+        "words to keep",
+        "the unsaved text stays"
+    );
+    std::fs::remove_dir(&block).expect("unblock");
+    js(nt, "document.querySelector('.unsaved .btn').click(); 1");
+    pump_until("saved on the next try", 10, || {
+        js(nt, "!document.querySelector('.unsaved')") == true
+            && std::fs::read_to_string(notes.join("Kept.md")).is_ok_and(|t| t.contains("to keep"))
+    });
+    pump_until("the page knows its note", 10, || {
+        browser::page_notes_of(window, "https://www.a.test/kept/#top") == ["Kept"]
+    });
+    eprintln!("dsurf selftest: an unsaved note is kept; a page shows its note");
+
+    // Saved tabs.
+    for u in ["b.test/one", "b.test/two"] {
+        cmd(serde_json::json!({"cmd": "navigate", "text": u, "new_tab": true}));
+    }
+    let urls = || -> Vec<String> {
+        let m = model();
+        with_engine(|e| {
+            m.all_tabs()
+                .iter()
+                .filter_map(|t| e.tab_state(*t).ok().map(|s| s.current().url.clone()))
+                .collect()
+        })
+    };
+    let both = || {
+        let u = urls();
+        u.iter().any(|x| x.ends_with("b.test/one")) && u.iter().any(|x| x.ends_with("b.test/two"))
+    };
+    pump_until("two more tabs", 15, both);
+    pump_for_ms(500);
+    cmd(serde_json::json!({"cmd": "tabset_save", "text": "Later"}));
+    pump_until("saved tabs closed", 10, || {
+        !urls().iter().any(|x| x.contains("b.test/one"))
+    });
+    let sets = browser::tab_sets_of(window);
+    assert_eq!(sets[0]["name"], "Later");
+    cmd(serde_json::json!({"cmd": "tabset_open", "id": sets[0]["id"]}));
+    pump_until("saved tabs open again in a folder", 15, || {
+        both()
+            && model()
+                .workspace()
+                .folders
+                .iter()
+                .any(|f| f.name == "Later" && f.tabs.len() >= 2)
+    });
+    eprintln!("dsurf selftest: saved tabs close and open again");
+}
+
+/// Commands that reach outside dsurf (the clipboard, other programs, sound,
+/// files, an AI model) or open a window: `outside_check` runs them against
+/// stand-ins and looks at what came out.
+const NOT_TRIED: &[&str] = &[
+    "agent_ask",
+    "agent_summarize",
+    "cast_screen",
+    "copy_url",
+    "copy_url_markdown",
+    "devtools",
+    "little_window",
+    "new_window",
+    "paste_files",
+    "read_aloud",
+    "save_pdf",
+    "screenshot_full",
+    "share_email",
+    "translate_page",
+    "vault_forget",
+];
+
+/// Selftest: the commands of `NOT_TRIED`, each with a harmless stand-in for
+/// what it reaches.
+fn outside_check(
+    window: dsurf_engine::WindowId,
+    agent_json: &std::path::Path,
+    shots: &std::path::Path,
+) {
+    let cmd = |v: serde_json::Value| browser::on_command(window, v.to_string());
+    let js = |tab: dsurf_engine::TabId, js: &str| {
+        devtools_eval(
+            tab,
+            serde_json::json!({"expression": js, "returnByValue": true, "userGesture": true}),
+        )["result"]["value"]
+            .clone()
+    };
+    let model_active = |t: dsurf_engine::TabId| {
+        browser::models().is_some_and(|m| m.iter().any(|m| m.active() == Some(t)))
+    };
+    let _ = browser::catch_outside();
+    let _ = browser::ui_troubles();
+    cmd(serde_json::json!({"cmd": "navigate", "text": "a.test/outside", "new_tab": true}));
+    let mut found = None;
+    pump_until("page for the last commands", 15, || {
+        found = browser::models()
+            .expect("models")
+            .remove(0)
+            .active()
+            .filter(|t| {
+                with_engine(|e| {
+                    e.tab_state(*t)
+                        .is_ok_and(|s| s.current().url.ends_with("a.test/outside"))
+                })
+            });
+        found.is_some_and(|t| js(t, "document.readyState") == "complete")
+    });
+    let t = found.expect("tab");
+    js(
+        t,
+        "document.title = 'Out [side]'; document.documentElement.lang = 'es'; \
+         document.body.innerHTML = '<article><h1>Una historia</h1>' + '<p>Esta es una frase larga para leer en voz alta, con palabras de sobra para un lector.</p>'.repeat(12) + '</article>'; \
+         window.__said = []; SpeechSynthesis.prototype.speak = (u) => { window.__said.push(u.text); setTimeout(() => u.onend && u.onend(), 5); }; \
+         document.addEventListener('paste', (e) => { window.__pasted = [...e.clipboardData.files].map((f) => f.name).join(); }); 1",
+    );
+    pump_for_ms(300);
+    let out = |want: &str| {
+        let mut got = Vec::new();
+        pump_until(want, 10, || {
+            got.extend(browser::catch_outside());
+            got.iter().any(|g: &String| g.starts_with(want))
+        });
+        got.into_iter()
+            .find(|g| g.starts_with(want))
+            .unwrap_or_default()
+    };
+    cmd(serde_json::json!({"cmd": "copy_url"}));
+    assert_eq!(out("copy "), "copy https://a.test/outside");
+    cmd(serde_json::json!({"cmd": "copy_url_markdown"}));
+    assert_eq!(out("copy "), "copy [Out side](https://a.test/outside)");
+    cmd(serde_json::json!({"cmd": "share_email"}));
+    assert!(out("mailto:").ends_with("body=https%3A%2F%2Fa.test%2Foutside"));
+    if cfg!(windows) {
+        cmd(serde_json::json!({"cmd": "cast_screen"}));
+        out("cast");
+    }
+    cmd(serde_json::json!({"cmd": "devtools"}));
+    out("devtools");
+    let _ = std::fs::create_dir_all(shots);
+    let file = shots.join("pasted.txt");
+    std::fs::write(&file, "hello").expect("file");
+    #[allow(unsafe_code)]
+    // SAFETY: selftest only; no other Rust thread reads the environment.
+    unsafe {
+        std::env::set_var("DSURF_TEST_FILE", &file);
+    }
+    cmd(serde_json::json!({"cmd": "paste_files"}));
+    pump_until("the file pasted into the page", 10, || {
+        js(t, "window.__pasted") == "pasted.txt"
+    });
+    unsafe_remove_env("DSURF_TEST_FILE");
+    eprintln!("dsurf selftest: copy, mail, cast, developer tools and pasted files");
+
+    // Files: a PDF and the whole page as a picture.
+    cmd(
+        serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": shots.display().to_string()}}),
+    );
+    let starts = |ext: &str, magic: &[u8]| {
+        std::fs::read_dir(shots)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|f| {
+                let name = f.file_name().to_string_lossy().into_owned();
+                name.contains("Out") && name.ends_with(ext)
+            })
+            .any(|f| std::fs::read(f.path()).is_ok_and(|b| b.starts_with(magic)))
+    };
+    cmd(serde_json::json!({"cmd": "save_pdf"}));
+    pump_until("page saved as PDF", 20, || starts(".pdf", b"%PDF"));
+    cmd(serde_json::json!({"cmd": "screenshot_full"}));
+    pump_until("whole page saved as a picture", 20, || {
+        starts(".png", b"\x89PNG")
+    });
+    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"download_dir": ""}}));
+    eprintln!("dsurf selftest: PDF and full-page picture");
+
+    // An AI model that runs here: translate, then two questions.
+    let (port, seen) = fake_openai_server(true);
+    std::fs::write(
+        agent_json,
+        serde_json::json!({"provider": "custom", "base_url": format!("http://127.0.0.1:{port}/v1"), "model": "fake-1"}).to_string(),
+    )
+    .expect("agent.json");
+    cmd(serde_json::json!({"cmd": "translate_page"}));
+    pump_until("page translated", 20, || {
+        js(t, "document.querySelector('h1').textContent") == "UNA HISTORIA"
+    });
+    assert_eq!(
+        seen.lock().expect("seen")[0]["model"],
+        "fake-1",
+        "translation uses the model you picked"
+    );
+    let heard = |words: &str| {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .any(|r| r["messages"].to_string().contains(words))
+    };
+    cmd(serde_json::json!({"cmd": "agent_ask", "text": "who wrote this story"}));
+    pump_until("the question reached the model", 30, || {
+        heard("who wrote this story")
+    });
+    pump_for_ms(1500);
+    cmd(serde_json::json!({"cmd": "agent_summarize"}));
+    pump_until("the summary was asked for", 30, || {
+        heard("Summarize this page")
+    });
+    pump_for_ms(1000);
+    cmd(serde_json::json!({"cmd": "dock_close"}));
+    let _ = std::fs::remove_file(agent_json);
+    eprintln!("dsurf selftest: translate, ask and summarize with another provider");
+
+    // Reading aloud, windows, a forgotten login.
+    cmd(serde_json::json!({"cmd": "activate", "tab": t.0}));
+    pump_until("the page in front again", 10, || model_active(t));
+    cmd(serde_json::json!({"cmd": "read_aloud"}));
+    pump_for_ms(1500);
+    let state = js(
+        t,
+        "JSON.stringify([window.__said, location.href, !!document.getElementById('dsurf-reader'), document.querySelectorAll('article p').length])",
+    );
+    eprintln!(
+        "dsurf selftest: reader {}",
+        state
+            .as_str()
+            .unwrap_or("?")
+            .chars()
+            .take(300)
+            .collect::<String>()
+    );
+    pump_until("the page is read", 15, || {
+        js(
+            t,
+            "(window.__said || []).join(' ').toLowerCase().includes('voz alta')",
+        ) == true
+    });
+    cmd(serde_json::json!({"cmd": "vault_forget"}));
+    for c in ["new_window", "little_window"] {
+        let before = browser::window_ids();
+        cmd(serde_json::json!({"cmd": c}));
+        let mut new = None;
+        pump_until(c, 15, || {
+            new = browser::window_ids()
+                .into_iter()
+                .find(|w| !before.contains(w));
+            new.is_some()
+        });
+        pump_for_ms(1500);
+        with_engine(|e| e.close_window(new.expect("window"))).expect("close");
+        pump_until("the extra window closed", 15, || {
+            browser::window_ids().len() == before.len()
+        });
+    }
+    let (unknown, errors) = browser::ui_troubles();
+    assert!(
+        unknown.is_empty() && errors.is_empty(),
+        "{unknown:?} {errors:?}"
+    );
+    eprintln!("dsurf selftest: read aloud, new and little window");
+}
+
+/// Visible controls that have no name for a screen reader, or that only a
+/// mouse can use (JS; "" = none).
+const UNNAMED: &str = r#"(() => {
+  const seen = (e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+  const name = (e) => (e.getAttribute('aria-label') || e.title || (e.getAttribute('aria-labelledby') || '').split(' ').map((i) => (document.getElementById(i) || {}).textContent || '').join('')
+    || [...(e.labels || [])].map((l) => l.textContent).join('') || (e.matches('input, textarea, select') ? '' : e.innerText || (e.querySelector('img[alt]') || {}).alt) || '').trim();
+  const show = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + '.' + String(e.className.baseVal ?? e.className).split(' ').join('.');
+  const out = [];
+  for (const e of document.querySelectorAll('button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=tab], [role=switch]')) {
+    if (!seen(e)) continue;
+    if (!name(e)) out.push('no name: ' + show(e));
+    if (e.matches('[role=button], [role=link]') && !e.matches('button, a') && !e.hasAttribute('tabindex')) out.push('no keyboard: ' + show(e));
+  }
+  return [...new Set(out)].join('\n');
+})()"#;
+
+/// The command ids of the command bar (`data.ts` COMMANDS).
+fn bar_commands() -> Vec<&'static str> {
+    let src = include_str!("../web/src/float/data.ts");
+    let list = src
+        .split_once("export const COMMANDS")
+        .and_then(|(_, r)| r.split_once("= ["))
+        .and_then(|(_, r)| r.split_once("\n];"))
+        .map_or("", |(l, _)| l);
+    list.lines()
+        .filter_map(|l| l.trim().strip_prefix('[')?.rsplit('"').nth(3))
+        .collect()
+}
+
+/// Selftest: every Settings pane and dsurf page draws, and every command of
+/// the command bar is one dsurf knows; none may end in a script error.
+fn every_button_check(window: dsurf_engine::WindowId) {
+    let cmd = |v: serde_json::Value| browser::on_command(window, v.to_string());
+    let text = |tab: dsurf_engine::TabId, js: &str| {
+        devtools_eval(
+            tab,
+            serde_json::json!({"expression": js, "returnByValue": true}),
+        )["result"]["value"]
+            .clone()
+    };
+    // What earlier steps provoked on purpose does not count.
+    let _ = browser::ui_troubles();
+    let calm = |what: &str| {
+        let (unknown, errors) = browser::ui_troubles();
+        assert!(unknown.is_empty(), "{what}: unknown commands {unknown:?}");
+        assert!(errors.is_empty(), "{what}: page errors {errors:?}");
+    };
+    let page = |name: &str| with_engine(|e| browser::page_tab(e, window, name));
+    // A screen reader needs a name for each control, and the keyboard a way
+    // to reach it.
+    let named = |tab: dsurf_engine::TabId, what: &str| {
+        let bad = text(tab, UNNAMED);
+        assert_eq!(bad, "", "{what}: controls without a name or keyboard");
+    };
+    cmd(serde_json::json!({"cmd": "open_settings"}));
+    pump_until("settings for the tour", 10, || {
+        page("settings.html").is_some()
+    });
+    let st = page("settings.html").expect("settings");
+    let count = "document.querySelectorAll('#nav-list .nav-item').length";
+    pump_until("settings list", 10, || {
+        text(st, count).as_u64().unwrap_or(0) > 10
+    });
+    let n = text(st, count).as_u64().unwrap_or(0);
+    for i in 0..n {
+        text(
+            st,
+            &format!("document.querySelectorAll('#nav-list .nav-item')[{i}].click(); 1"),
+        );
+        let mut name = String::new();
+        pump_until("settings pane drawn", 10, || {
+            let v = text(
+                st,
+                &format!(
+                    "(() => {{ const b = document.querySelectorAll('#nav-list .nav-item')[{i}]; const c = document.getElementById('content'); \
+                 return b.getAttribute('aria-selected') === 'true' && c && c.children.length > 1 && c.textContent.trim().length > 40 ? b.textContent.trim() : '' }})()"
+                ),
+            );
+            name = v.as_str().unwrap_or("").to_owned();
+            !name.is_empty()
+        });
+        calm(&name);
+        named(st, &name);
+    }
+    for (open, file) in [
+        ("open_library", "library.html"),
+        ("open_tasks", "tasks.html"),
+        ("open_notes", "notes.html"),
+        ("open_calendar", "calendar.html"),
+        ("open_agents", "agents.html"),
+        ("open_work", "work.html"),
+    ] {
+        cmd(serde_json::json!({"cmd": open}));
+        pump_until(file, 15, || {
+            page(file).is_some_and(|t| {
+                text(t, "document.body.innerText.trim().length")
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 40
+            })
+        });
+        if file == "library.html" {
+            let t = page(file).expect("library");
+            for i in 0..6 {
+                text(
+                    t,
+                    &format!("document.querySelectorAll('.lib-tab')[{i}].click(); 1"),
+                );
+                pump_for_ms(80);
+            }
+        }
+        calm(open);
+        named(page(file).expect("page"), open);
+        cmd(serde_json::json!({"cmd": "page_tab_close", "page": file}));
+    }
+    eprintln!("dsurf selftest: {n} settings panes and every page draw");
+    cmd(serde_json::json!({"cmd": "page_tab_close", "page": "settings.html"}));
+
+    let all = bar_commands();
+    assert!(all.len() > 80, "{} commands found", all.len());
+    for left in NOT_TRIED {
+        assert!(all.contains(left), "{left} is no command any more");
+    }
+    let mut tried = 0;
+    for c in all.iter().filter(|c| !NOT_TRIED.contains(c)) {
+        // A page to act on, whatever the last command did.
+        cmd(serde_json::json!({"cmd": "navigate", "text": "a.test/tour", "new_tab": true}));
+        pump_for_ms(60);
+        cmd(serde_json::json!({"cmd": c}));
+        pump_for_ms(60);
+        cmd(serde_json::json!({"cmd": "float_close"}));
+        assert!(
+            browser::window_ids().contains(&window),
+            "the window closed after {c}"
+        );
+        calm(c);
+        cmd(serde_json::json!({"cmd": "close_unpinned"}));
+        tried += 1;
+    }
+    pump_for_ms(500);
+    calm("all commands");
+    eprintln!(
+        "dsurf selftest: {tried} commands tried, {} more against stand-ins",
+        NOT_TRIED.len()
+    );
 }
 
 /// Pump until the DevTools reply for `call` arrives (selftest only).
@@ -4156,7 +4626,7 @@ fn start_shields(root_cache_path: &std::path::Path) -> Arc<dsurf_shields::Shield
 /// Interactive mode with dsurf's own Zen-style UI (Alloy-style views:
 /// several tabs per window, split view, sidebar).
 fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool) {
-    backup::apply_pending(&root_cache_path);
+    backup::apply_pending(&root_cache_path, &browser::notes_folder());
     prefs::init(root_cache_path.join("prefs.json"));
     // Before the first page view: it fixes the browser switches.
     dsurf_engine_tauri::set_keep_running(!prefs::with(|p| p.tab_sleep));
@@ -4213,6 +4683,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
             return;
         }
     };
+    engine.warm_pages(profile);
     let _ = browser::MODS_PATH.set(root_cache_path.join("chrome").join("dsurf.css"));
     vault::init(&root_cache_path);
     let _ = agent_host::MCP_CONFIG.set(root_cache_path.join("mcp-servers.json"));
@@ -4295,7 +4766,11 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     let mut urls = url.unwrap_or(&first).split('|').filter(|u| !u.is_empty());
     if !opened {
         let Some(window) = state.new_window(&mut engine, urls.next().unwrap_or(&first)) else {
-            eprintln!("dsurf: could not open the first window");
+            log("dsurf: could not open the first window");
+            dsurf_engine_tauri::fatal_box(
+                "dsurf could not open its window: the web view (WebView2) did not start.\n\n\
+                 Wait a moment and open dsurf again. If it keeps happening, restart Windows.",
+            );
             dsurf_engine_tauri::quit();
             return;
         };

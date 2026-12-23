@@ -59,7 +59,7 @@
       <div class="st"><Icon name="sliders-horizontal" cls="sm accent-ic" />Adjust</div>
       {#each [["brightness", "Brightness"], ["saturation", "Saturation"], ["contrast", "Contrast"]] as [k, label] (k)}
         {@const v = B ? (B as unknown as Record<string, number>)[k] : 0.5}
-        <div class="slider"><span>{label}</span><input type="range" class="range" id={k} min="0" max="100" value={Math.round(v * 100)} style:--fill={fill(Math.round(v * 100), 0, 100)}
+        <div class="slider"><span>{label}</span><input aria-label={label} type="range" class="range" id={k} min="0" max="100" value={Math.round(v * 100)} style:--fill={fill(Math.round(v * 100), 0, 100)}
           oninput={(e) => edit({ [k]: Number(e.currentTarget.value) / 100 })} /><span class="v" id="{k}-v">{delta(v)}</span></div>
       {/each}
       <div class="opt"><span class="grow">Dark mode (smart invert)</span><input type="checkbox" class="switch" id="invert" aria-label="Dark mode" checked={!!B && B.smart_invert} onchange={(e) => edit({ smart_invert: e.currentTarget.checked })} /></div>
@@ -72,7 +72,7 @@
           {#each bs.fonts as f (f)}<option value={f} selected={!!B && B.font === f}>{f.split(",")[0]}</option>{/each}
         </select>
       </div>
-      <div class="slider"><span>Size</span><input type="range" class="range" id="size" min="50" max="200" step="5" value={B ? B.size : 100} style:--fill={fill(B ? B.size : 100, 50, 200)}
+      <div class="slider"><span>Size</span><input aria-label="Text size" type="range" class="range" id="size" min="50" max="200" step="5" value={B ? B.size : 100} style:--fill={fill(B ? B.size : 100, 50, 200)}
         oninput={(e) => edit({ size: Number(e.currentTarget.value) })} /><span class="v" id="size-v">{B ? B.size : 100}%</span></div>
       <div class="opt"><span class="grow">Case</span>
         <div class="seg case-seg" id="case">{#each [["none", "As written", "Aa"], ["uppercase", "Upper case", "AA"], ["lowercase", "Lower case", "aa"], ["capitalize", "Capitalize", "Ab"]] as [v, t, l] (v)}<button data-v={v} title={t} aria-pressed={!!B && B.case === v} onclick={() => edit({ case: v })}>{l}</button>{/each}</div>
@@ -85,7 +85,7 @@
     <div class="bsec">
       <div class="st"><Icon name="code" cls="sm accent-ic" /><span>Code</span><span class="grow"></span>
         <button class="btn" id="code-toggle" onclick={() => { codeOpen = !codeOpen; if (codeOpen) setTimeout(() => css.focus(), 0); }}>{codeOpen ? "Hide" : "Show"}</button></div>
-      <textarea class="input code" id="css" hidden={!codeOpen} spellcheck="false" placeholder="/* CSS for this site */" bind:this={css}
+      <textarea aria-label="CSS for this site" class="input code" id="css" hidden={!codeOpen} spellcheck="false" placeholder="/* CSS for this site */" bind:this={css}
         oninput={(e) => edit({ css: e.currentTarget.value })}></textarea>
     </div>
     <div class="foot">

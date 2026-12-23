@@ -337,7 +337,10 @@ fn trace(msg: &str) {
             .append(true)
             .open(std::env::temp_dir().join("dsurf-trace.log"))
         {
-            let _ = writeln!(f, "{msg}");
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() % 1_000_000);
+            let _ = writeln!(f, "{ms} {msg}");
         }
     }
 }
@@ -406,6 +409,82 @@ fn dock_label(label: &str, page: &str) -> String {
         format!("{label}-dock-hub")
     } else {
         format!("{label}-dock")
+    }
+}
+
+/// How long dsurf's own hidden views wait before they use less memory.
+const UI_REST_MS: u64 = 15_000;
+
+thread_local! {
+    /// Labels of dsurf's own views told to use less memory.
+    static RESTING: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::default();
+}
+
+/// A message box, for when there is no dsurf window to say it in.
+pub fn fatal_box(text: &str) {
+    #[cfg(windows)]
+    win::message_box(text);
+    #[cfg(not(windows))]
+    eprintln!("{text}");
+}
+
+/// Into dsurf's log (stderr, and the file `DSURF_LOG_FILE` names).
+fn note(msg: &str) {
+    eprintln!("{msg}");
+    if let Some(path) = std::env::var_os("DSURF_LOG_FILE")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
+/// Make a web view, trying again for a moment when that fails: right after a
+/// crash (or an update that restarts dsurf) the old WebView2 processes may
+/// still be going away, and WebView2 then refuses new views. Without this
+/// dsurf quit at once, or showed an empty tab.
+fn insist<T, E: std::fmt::Display>(
+    what: &str,
+    root: &std::path::Path,
+    mut make: impl FnMut() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let starting = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        < 20;
+    // Up to ~8 s while starting; later a short wait only (the UI waits too).
+    let tries = if starting { 12 } else { 2 };
+    let mut n = 1;
+    loop {
+        match make() {
+            Err(e) if n < tries => {
+                note(&format!("dsurf: no {what} yet (try {n}): {e}"));
+                // One of them can stay for good and lock the data folder.
+                #[cfg(windows)]
+                if starting && n >= 3 {
+                    let ended = win::end_leftovers(root);
+                    if ended > 0 {
+                        note(&format!(
+                            "dsurf: ended {ended} left-over web view processes"
+                        ));
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = root;
+                std::thread::sleep(std::time::Duration::from_millis((n * 100).min(1000)));
+                n += 1;
+            }
+            Err(e) => {
+                note(&format!("dsurf: could not make the {what}: {e}"));
+                return Err(e);
+            }
+            made => return made,
+        }
     }
 }
 
@@ -1475,14 +1554,21 @@ impl WebEngine {
             // own opaque background when glass is off.
             // WebView2's own drop: links and images reach the page, files
             // come back with their paths (see win::attach_ui).
-            let b = ui_builder(&format!("{label}-ui"), url, &self.shared, window, true)
-                .disable_drag_drop_handler();
             timed("eng:sidebar_view", || {
-                native.add_child_fresh(
-                    b,
-                    LogicalPosition::new(0.0, 0.0),
-                    LogicalSize::new(f64::from(ui.width), 800.0),
-                )
+                insist("sidebar", &self.shared.config.root_cache_path, || {
+                    native.add_child_fresh(
+                        ui_builder(
+                            &format!("{label}-ui"),
+                            url.clone(),
+                            &self.shared,
+                            window,
+                            true,
+                        )
+                        .disable_drag_drop_handler(),
+                        LogicalPosition::new(0.0, 0.0),
+                        LogicalSize::new(f64::from(ui.width), 800.0),
+                    )
+                })
             })
             .map_err(|e| EngineError::Backend(format!("ui view: {e}")))?;
         }
@@ -1861,10 +1947,47 @@ fn release_spare_when_quiet(shared: Arc<Shared>, key: (WindowId, ProfileId, bool
 }
 
 impl WebEngine {
+    /// At start: bring up the page processes of `profile` while the window is
+    /// being made. Nothing waits for it; without it the first page view
+    /// starts them itself.
+    pub fn warm_pages(&self, profile: ProfileId) {
+        #[cfg(windows)]
+        if let Some(dir) = self
+            .shared
+            .state()
+            .profiles
+            .get(&profile)
+            .and_then(|p| p.data_dir.clone())
+        {
+            win::warm_pages(&dir, page_browser_args());
+        }
+        #[cfg(not(windows))]
+        let _ = profile;
+    }
+
     /// A new (blank, hidden-to-be) page view in `window`. Its events go to
     /// the tab `bind` names (none yet for a spare).
     #[allow(clippy::too_many_arguments)]
     fn make_page_view(
+        &self,
+        window: WindowId,
+        label: &str,
+        ui: bool,
+        data_dir: Option<&PathBuf>,
+        ephemeral: bool,
+        bind: &ViewBind,
+        popup: Option<u64>,
+    ) -> Result<tauri::Webview> {
+        if self.native(window).is_none() {
+            return Err(EngineError::UnknownWindow(window));
+        }
+        insist("page view", &self.shared.config.root_cache_path, || {
+            self.try_page_view(window, label, ui, data_dir, ephemeral, bind, popup)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_page_view(
         &self,
         window: WindowId,
         label: &str,
@@ -2077,6 +2200,7 @@ impl WebEngine {
 
     pub fn float_show(&self, window: WindowId) {
         self.float_prepare_view(window);
+        self.wake_ui(window, "-float");
         if let Some(w) = self.shared.state().windows.get_mut(&window) {
             w.float_visible = true;
             w.float_shown = Some(std::time::Instant::now());
@@ -2155,6 +2279,61 @@ impl WebEngine {
         }
     }
 
+    /// dsurf's own hidden views (command bar, side panels, menu) give back
+    /// memory they do not need once unused for a while; they stay loaded
+    /// and open as fast. Web pages are never touched here.
+    fn rest_ui_later(&self, window: WindowId) {
+        when_idle(self.shared.clone(), UI_REST_MS, 0, move |engine| {
+            let Some((label, float, dock)) = engine
+                .shared
+                .state()
+                .windows
+                .get(&window)
+                .map(|w| (w.label.clone(), w.float_visible, w.dock_visible))
+            else {
+                return;
+            };
+            for (end, shown) in [
+                ("-float", float),
+                ("-dock", dock),
+                ("-dock-hub", dock),
+                ("-menu", false),
+            ] {
+                let l = format!("{label}{end}");
+                if !shown
+                    && let Some(v) = engine.view(&l)
+                    && RESTING.with(|r| r.borrow_mut().insert(l))
+                {
+                    #[cfg(windows)]
+                    win::set_memory_low(&v, true);
+                    #[cfg(not(windows))]
+                    let _ = v;
+                }
+            }
+        });
+    }
+
+    /// The view is about to show: back to normal memory use.
+    fn wake_ui(&self, window: WindowId, end: &str) {
+        let Some(label) = self
+            .shared
+            .state()
+            .windows
+            .get(&window)
+            .map(|w| format!("{}{end}", w.label))
+        else {
+            return;
+        };
+        if RESTING.with(|r| r.borrow_mut().remove(&label))
+            && let Some(v) = self.view(&label)
+        {
+            #[cfg(windows)]
+            win::set_memory_low(&v, false);
+            #[cfg(not(windows))]
+            let _ = v;
+        }
+    }
+
     /// The command bar's own window (Windows 11), if it has one.
     fn float_host(&self, label: &str) -> Option<tauri::Window> {
         self.app().get_window(&format!("{label}-floatwin"))
@@ -2180,6 +2359,7 @@ impl WebEngine {
     pub fn float_prepare(&self, window: WindowId) {
         when_idle(self.shared.clone(), 1500, 0, move |engine| {
             engine.float_prepare_view(window);
+            engine.rest_ui_later(window);
         });
     }
 
@@ -2252,6 +2432,7 @@ impl WebEngine {
         script: &str,
     ) -> bool {
         self.menu_prepare(window);
+        self.wake_ui(window, "-menu");
         if !lock(&self.shared.menu_loaded).contains(&window) {
             // First menu in this window: shown once its page has loaded.
             lock(&self.shared.menu_pending).insert(window, (at, w, h, script.to_owned()));
@@ -2363,6 +2544,7 @@ impl WebEngine {
         ) {
             popup_hide(&host, &native);
         }
+        self.rest_ui_later(window);
     }
 
     /// Answer a `ContextMenu` event: the picked command, or `None`.
@@ -2416,6 +2598,7 @@ impl WebEngine {
             w.float_visible = false;
         }
         self.relayout(window);
+        self.rest_ui_later(window);
     }
 
     /// Whether the window is the foreground window.
@@ -2467,6 +2650,8 @@ impl WebEngine {
         };
         let dock_label = dock_label(&label, page);
         let own_view = dock_label != format!("{label}-dock");
+        self.wake_ui(window, "-dock");
+        self.wake_ui(window, "-dock-hub");
         let url = ui_url(window, page);
         match self.view(&dock_label) {
             Some(v) => {
@@ -2710,6 +2895,7 @@ impl WebEngine {
             w.dock_visible = false;
         }
         self.relayout(window);
+        self.rest_ui_later(window);
     }
 
     pub fn dock_visible(&self, window: WindowId) -> bool {

@@ -11,8 +11,9 @@
   import IconPanel from "./IconPanel.svelte";
   import CalCard from "./CalCard.svelte";
   import { api } from "../lib/bridge";
+  import { percent, progress } from "../lib/download";
   import { droppedImage, droppedTitle, droppedUrl, outside } from "./drops";
-  import { appMenu, ask, curSpace, domainOf, hideMenu, hideToast, label, profileItems, profileOf, sd, showMenu, splitMenu, tabMenu, wsMenu, type Json } from "./state.svelte";
+  import { appMenu, ask, BAD, curSpace, domainOf, hideMenu, hideToast, label, profileItems, profileOf, sd, showMenu, splitMenu, tabMenu, wsMenu, type Json, type MenuItem } from "./state.svelte";
   // Pointer on the agent button: its panel loads before the click.
   let agentWarmed = false;
   function warmAgent() { if (!agentWarmed) { agentWarmed = true; api("agent_warm"); } }
@@ -36,6 +37,20 @@
   const running = $derived((S.tasks || []).filter((t: Json) => t.status === "running" || t.status === "waiting").length);
   const working = $derived(S.dock === "work.html" || S.active_page === "work.html");
   const on = (page: string) => S.dock === page || S.active_page === page;
+  // Notes about this page, then others about its site.
+  const notes = $derived<Json[]>(S.page_notes || []);
+  const notesHere = $derived(notes.filter((n) => n.here));
+  function openPageNotes(e: MouseEvent) {
+    if (notes.length === 1) { api("page_note", { name: notes[0].name }); return; }
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    const rows = (list: Json[]): MenuItem[] => list.map((n) => [n.title, () => api("page_note", { name: n.name }), "note-pencil"]);
+    const rest = notes.filter((n) => !n.here);
+    showMenu([
+      ...(notesHere.length ? [{ head: "This page" }, ...rows(notesHere)] as MenuItem[] : []),
+      ...(rest.length ? [{ head: "This site" }, ...rows(rest)] as MenuItem[] : []),
+      "-", ["New note about this page", () => api("page_note"), "plus"],
+    ], r.left, r.bottom + 4);
+  }
   const hasCal = typeof dsurfCal !== "undefined";
   // With no calendar yet, a slim "Add calendar" row (✕ hides it for good).
   let calHint = $state(localStorage.getItem("dsurf.calHint") !== "off");
@@ -377,6 +392,11 @@
     <button id="shields" class="addr-shield" class:off={sh.enabled && sh.mode === "off"} title="Shields" aria-label="Shields" hidden={!sh.enabled} onclick={openSitePanel}><Icon name={sh.enabled && sh.mode === "off" ? "shield-slash" : "shield-check"} cls="sm" /><span id="shields-count" bind:this={countEl}>{blocked ? (blocked > 99 ? "99+" : String(blocked)) : ""}</span></button>
     <div id="load-bar" bind:this={loadBar}><i></i></div>
   </div>
+  {#if notes.length}
+    <button id="page-notes" aria-haspopup={notes.length > 1 ? "menu" : undefined} aria-label={notesHere.length ? `Note about this page: ${notesHere[0].title}${notes.length > 1 ? `, and ${notes.length - 1} more` : ""}` : `${notes.length} ${notes.length === 1 ? "note" : "notes"} about this site`} class:here={!!notesHere.length} title={notesHere.length ? "You wrote a note about this page" : "You have notes about other pages of this site"} onclick={openPageNotes}>
+      <Icon name="note-pencil" cls="sm" /><span>{notesHere.length ? notesHere[0].title : notes.length === 1 ? "1 note on this site" : `${notes.length} notes on this site`}</span>{#if notesHere.length && notes.length > 1}<span class="muted">+{notes.length - 1}</span>{/if}
+    </button>
+  {/if}
   <div id="find-bar" class="card" hidden={!sd.findOpen}>
     <Icon name="magnifying-glass" cls="sm muted-ic" />
     <input id="find" spellcheck="false" placeholder="Find in page" aria-label="Find in page" bind:value={findText} bind:this={findEl}
@@ -390,6 +410,7 @@
       <button id="sa-bookmark" class:on={bookmarked} title="Bookmark this page (Ctrl+D)" onclick={() => api("bookmark_toggle")}><Icon name={bookmarked ? "star-fill" : "star"} /><span>Bookmark</span></button>
       <button id="sa-boost" title="Boost this site (Ctrl+Alt+B)" onclick={() => { sd.sitePanel = null; api("boost_site"); }}><Icon name="magic-wand" /><span>Boost</span></button>
       <button id="sa-shot" title="Save a screenshot of the page" onclick={() => { sd.sitePanel = null; api("screenshot"); }}><Icon name="camera" /><span>Screenshot</span></button>
+      <button id="sa-note" title="Write a note about this page; it shows here when you come back" onclick={() => { sd.sitePanel = null; api("page_note"); }}><Icon name="note-pencil" /><span>Note</span></button>
       <button id="sa-share" title="Share page" onclick={() => { sd.sitePanel = null; api("share"); }}><Icon name="export" /><span>Share</span></button>
     </div>
     <div class="shields-only panel-title"><Icon name="shield-check" cls="accent-ic" /><span>Shields</span><span class="grow"></span><button id="shields-close" class="mini" aria-label="Close" onclick={() => (sd.sitePanel = null)}><Icon name="x" cls="sm" /></button></div>
@@ -466,7 +487,7 @@
       <div class="dl" class:failed class:done={!failed && d.state === "complete"}>
         <span class="dic"><Icon name={d.state === "complete" ? "check-circle" : failed ? "x-circle" : "download-simple"} cls="sm" /></span>
         <!-- A failed download can be tried again, or dropped from the list. -->
-        <div class="grow"><div class="n" title={failed ? `${d.url || d.path}\nDownload ${d.state}. Retry to try again.` : d.path}>{d.name || "download"}</div>{#if inProg}<div class="bar"><i style:width={d.total > 0 ? `${Math.round((100 * d.received) / d.total)}%` : "30%"}></i></div>{/if}</div>
+        <div class="grow"><div class="n" title={failed ? `${d.url || d.path}\nDownload ${d.state}. Retry to try again.` : d.path}>{d.name || "download"}</div>{#if inProg}{@const pct = percent(d)}<div class="how">{progress(d)}</div><div class="bar" class:unknown={pct === null}><i style:width={pct === null ? "30%" : `${pct}%`}></i></div>{/if}</div>
         {#if failed}
           <button class="mini" title="Retry" aria-label="Retry" onclick={(e) => { e.stopPropagation(); api("download_retry", { id: d.id }); }}><Icon name="arrow-clockwise" cls="sm" /></button><button class="mini" title="Remove from the list" aria-label="Remove from the list" onclick={(e) => { e.stopPropagation(); api("download_remove", { id: d.id }); }}><Icon name="x" cls="sm" /></button>
         {:else}
@@ -512,10 +533,12 @@
     <button id="app-btn" class="icon-btn" title="Menu" aria-label="Menu" onclick={(e) => appMenu(e.currentTarget)}><Icon name="dots-three" /></button>
   </div>
   {#if sd.menu}<Menu menu={sd.menu} />{/if}
+  <!-- Always there: screen readers miss a region that appears with its text. -->
+  <div class="sr-only" role="status" aria-live="polite">{sd.toast ? sd.toast.msg : ""}</div>
   {#if sd.toast}
     {@const tt = sd.toast}
     {#key tt.n}
-      <div id="toast" class:out={sd.toastOut} role="status" aria-live="polite"><Icon name={tt.action ? "info" : /remov|forgot|clear|cancel/i.test(tt.msg) ? "info" : "check-circle"} cls="sm" /><span>{tt.msg}</span>
+      <div id="toast" class:out={sd.toastOut}><Icon name={tt.action ? "info" : BAD.test(tt.msg) ? "warning" : /remov|forgot|clear|cancel/i.test(tt.msg) ? "info" : "check-circle"} cls="sm" /><span>{tt.msg}</span>
         <!-- One or two buttons; `args` go with the command. -->
         {#each [tt.action, tt.action && tt.action.alt] as a, i (i)}{#if a && a.cmd}<button class="toast-act" class:alt={i > 0} onclick={() => { api(a.cmd, a.args || {}); hideToast(); }}>{a.label || "Open"}</button>{/if}{/each}
       </div>

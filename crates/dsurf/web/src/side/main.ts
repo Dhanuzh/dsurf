@@ -230,6 +230,22 @@ window.dsurf = {
   doorbell(client: string, exe: string) { sd.doorbell = { client, exe }; },
   themePicker() { openThemePicker(); },
 };
-setInterval(() => sd.clock++, 30e3);
+setInterval(() => { sd.clock++; meetingSoon(); }, 30e3);
+
+// A meeting with a link starts in a few minutes: say so once, with Join.
+const told = new Set<string>();
+function meetingSoon() {
+  const NOTICE = (sd.S?.prefs?.meeting_notice ?? 5) * 60e3;
+  if (!NOTICE || !sd.cals.length || typeof dsurfCal === "undefined") return;
+  const now = Date.now();
+  for (const o of dsurfCal.between(sd.cals, now, now + NOTICE)) {
+    const key = `${o.start}|${o.title}`;
+    if (!o.link || o.allDay || o.free || told.has(key) || o.start < now || o.start > now + NOTICE) continue;
+    told.add(key);
+    const min = Math.max(1, Math.round((o.start - now) / 60e3));
+    toast(`${o.title} starts in ${min} min`, { label: "Join", cmd: "open_url", args: { url: o.link, new_tab: true }, stay: 60e3 });
+    return;
+  }
+}
 api("ready");
 api("calendar_get");

@@ -110,7 +110,11 @@ impl Browser {
             return;
         }
         let mut settings = dsurf_llm::Settings::load(&self.agent_settings);
-        settings.model = Some(MODEL.to_owned());
+        // Claude's small model is enough here; other providers (OpenAI,
+        // Ollama…) do not have it, so they use the model you picked.
+        if settings.provider().id == "anthropic" {
+            settings.model = Some(MODEL.to_owned());
+        }
         std::thread::spawn(move || {
             let reply = match translate(&settings, &texts, &name) {
                 Ok(out) => {

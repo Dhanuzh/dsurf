@@ -216,7 +216,7 @@
   </div>
   <form id="composer" autocomplete="off" onsubmit={submit}>
     <Icon name="sparkle" cls="accent-ic" />
-    <textarea id="goal" rows="1" placeholder="Describe an outcome… e.g. compare three uptime monitors for a small team" bind:this={goalEl} bind:value={wk.goal}
+    <textarea aria-label="What should come out" id="goal" rows="1" placeholder="Describe an outcome… e.g. compare three uptime monitors for a small team" bind:this={goalEl} bind:value={wk.goal}
       oninput={autosize} onkeydown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); (e.currentTarget.form as HTMLFormElement).requestSubmit(); } }}></textarea>
     <select id="skill" class="skill-pick" title="Method: a saved skill shapes the plan and the write-up" aria-label="Skill" value={skill}
       onchange={(e) => { const v = e.currentTarget.value; if (v === "__edit") { e.currentTarget.value = skill; editing = true; } else skill = v; }}>

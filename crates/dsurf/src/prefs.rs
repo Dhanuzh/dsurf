@@ -43,6 +43,9 @@ pub fn with<R>(f: impl FnOnce(&Prefs) -> R) -> R {
     }
 }
 
+/// The settings file could not be read at this start (told once).
+pub static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Change the settings and save them.
 pub fn update<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
     let lock = PREFS.get_or_init(|| RwLock::new(Prefs::default()));
@@ -52,9 +55,9 @@ pub fn update<R>(f: impl FnOnce(&mut Prefs) -> R) -> R {
         (r, p.clone())
     };
     if let Some(path) = PATH.get()
-        && let Err(e) = snapshot.save(path)
+        && let Err(e) = crate::bgwrite::write_soon(path, &snapshot.bytes())
     {
-        crate::log(&format!("dsurf: saving settings failed: {e}"));
+        crate::bgwrite::failed(path, &e);
     }
     r
 }
@@ -146,6 +149,9 @@ pub struct Prefs {
     /// Template with `{q}` for `search_engine == "custom"`.
     pub custom_search: String,
     pub search_suggestions: bool,
+    // ---- Calendar
+    /// Minutes before a meeting with a link to say so (0 = never).
+    pub meeting_notice: u32,
     // ---- Startup
     /// "restore" | "home" | "blank".
     pub startup: String,
@@ -164,6 +170,12 @@ pub struct Prefs {
     pub agent_profile: String,
     /// Sync folder (cloud drive or git checkout); empty = off.
     pub sync_dir: String,
+    /// Folder of the weekly encrypted backup (empty = off).
+    pub backup_dir: String,
+    /// When the last one was written (Unix seconds).
+    pub backup_at: u64,
+    /// Why the last try failed ("" = it did not).
+    pub backup_error: String,
     /// Offer to save a login when a sign-in form is sent.
     pub passwords_offer: bool,
     /// Naps: only the five most recent background tabs keep running.
@@ -252,6 +264,7 @@ impl Default for Prefs {
             search_engine: "duckduckgo".into(),
             custom_search: String::new(),
             search_suggestions: true,
+            meeting_notice: 5,
             startup: "restore".into(),
             home_url: "https://duckduckgo.com/".into(),
             shields_default: "standard".into(),
@@ -274,6 +287,9 @@ impl Default for Prefs {
             motion: "system".into(),
             seen_version: String::new(),
             sync_dir: String::new(),
+            backup_dir: String::new(),
+            backup_at: 0,
+            backup_error: String::new(),
             passwords_never: Vec::new(),
             focus_sites: [
                 "youtube.com",
@@ -334,22 +350,14 @@ impl Prefs {
                     "dsurf: settings file unreadable ({e}); using defaults"
                 ));
                 let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                 Self::default()
             }
         }
     }
 
-    /// Atomic write.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(self).expect("prefs serialize"),
-        )?;
-        std::fs::rename(&tmp, path)
+    fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("prefs serialize")
     }
 
     /// Clamp values into their allowed ranges / sets.
@@ -410,6 +418,9 @@ impl Prefs {
             self.search_engine = "duckduckgo".into();
         }
         self.ui_font_size = self.ui_font_size.clamp(11, 18);
+        if !matches!(self.meeting_notice, 0 | 1 | 5 | 10) {
+            self.meeting_notice = 5;
+        }
         self.glass_strength = self.glass_strength.min(100);
         self.sidebar_width = self.sidebar_width.clamp(200, 420);
         if !matches!(self.agent_profile.as_str(), "agent" | "default" | "window")
@@ -571,6 +582,7 @@ impl Prefs {
             "glance": self.glance,
             "glance_trigger": self.glance_trigger,
             "search_suggestions": self.search_suggestions,
+            "meeting_notice": self.meeting_notice,
         })
     }
 }

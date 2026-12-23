@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use super::{Browser, now_secs};
 use crate::prefs;
 
-const HUB_WIDTH: i32 = 380;
+pub(super) const HUB_WIDTH: i32 = 380;
 /// Where a blocked site goes during a focus round.
 const FOCUS_PAGE: &str = "about:blank#dsurf-focus=";
 
@@ -315,10 +315,7 @@ impl Browser {
             return;
         }
         let p = self.lists_path(key);
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(&p, serde_json::to_vec(lists).unwrap_or_default());
+        crate::bgwrite::save(&p, &serde_json::to_vec(lists).unwrap_or_default());
     }
 
     fn time_path(&self, key: &str) -> PathBuf {
@@ -341,10 +338,7 @@ impl Browser {
             return;
         }
         let p = self.tasks_path(key);
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(&p, serde_json::to_vec(tasks).unwrap_or_default());
+        crate::bgwrite::save(&p, &serde_json::to_vec(tasks).unwrap_or_default());
     }
 
     /// Add tasks (Work next steps, the composer); returns how many.
@@ -422,7 +416,7 @@ impl Browser {
                             log.days.remove(&k);
                         }
                     }
-                    let _ = std::fs::write(&path, serde_json::to_vec(&log).unwrap_or_default());
+                    crate::bgwrite::save(&path, &serde_json::to_vec(&log).unwrap_or_default());
                 }
             }
         }
@@ -542,6 +536,12 @@ impl Browser {
                     self.push_hub(engine, window);
                 }
                 self.dirty.insert(window);
+                false
+            }
+            // The panel opened where it was asked to.
+            "hub_seen" => {
+                self.hub_pane.clear();
+                self.hub_note = Value::Null;
                 false
             }
             "hub_ready" => {
@@ -731,7 +731,8 @@ impl Browser {
         }
         let key = self.win_profile(window);
         let data = json!({
-            "pane": std::mem::take(&mut self.hub_pane),
+            "pane": self.hub_pane,
+            "note": self.hub_note,
             "notes": self.notes_list(&key),
             "folders": self.note_folders(&key),
             "notes_dir": notes_dir(&key).display().to_string(),
@@ -817,7 +818,10 @@ impl Browser {
                 );
             }
         }
+        self.note_index_tick();
+        self.backup_tick();
         let Some(w) = self.user_window() else { return };
+        self.tell_restored(engine, w);
         let mut keys: Vec<String> = vec![String::new()];
         keys.extend(prefs::with(|p| {
             p.profiles.iter().map(|x| x.id.clone()).collect::<Vec<_>>()

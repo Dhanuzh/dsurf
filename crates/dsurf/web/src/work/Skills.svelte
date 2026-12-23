@@ -13,8 +13,8 @@
     <div id="sk-list" bind:this={list}>
       {#each draft as s, i (i)}
         <div class="sk-row">
-          <div class="top"><input placeholder="Name, e.g. Compare options" maxlength="60" bind:value={s.name} /><button class="btn small" type="button" onclick={() => draft.splice(i, 1)}>Remove</button></div>
-          <textarea maxlength="2000" placeholder="The method: what to check, and what the result should look like." bind:value={s.text}></textarea>
+          <div class="top"><input aria-label="Method name" placeholder="Name, e.g. Compare options" maxlength="60" bind:value={s.name} /><button class="btn small" type="button" onclick={() => draft.splice(i, 1)}>Remove</button></div>
+          <textarea aria-label="The method" maxlength="2000" placeholder="The method: what to check, and what the result should look like." bind:value={s.text}></textarea>
         </div>
       {/each}
     </div>

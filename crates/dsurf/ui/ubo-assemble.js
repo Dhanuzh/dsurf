@@ -5,7 +5,7 @@
 // that registry. Nothing here runs on web pages.
 const W = new URL(import.meta.url).searchParams.get("w") || new URLSearchParams(location.search).get("w");
 const api = (cmd, args) =>
-  fetch(`/api?w=${W}&c=${encodeURIComponent(JSON.stringify({ cmd, ...args }))}`);
+  fetch(`/api?w=${W}&c=${encodeURIComponent(JSON.stringify({ cmd, ...args }))}`).then((r) => r.text()).catch(() => {});
 const b64 = (s) => {
   const bytes = new TextEncoder().encode(s);
   let bin = "";

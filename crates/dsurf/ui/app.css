@@ -268,6 +268,14 @@ html[data-vt="l"]::view-transition-old(lists) { --vt-to: 18px; }
 .dl .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dl .bar { height: 3px; background: var(--active); border-radius: var(--radius-xs); overflow: hidden; margin-top: 3px; }
 .dl .bar > i { display: block; height: 100%; background: var(--accent); transition: width var(--d3) var(--ease); }
+.dl .how { color: var(--muted); font-size: .88em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.dl .bar.unknown > i { animation: dl-unknown 1.6s ease-in-out infinite alternate; }
+@keyframes dl-unknown { from { transform: translateX(0); } to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { .dl .bar.unknown > i { animation: none; } }
+#page-notes { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 0 9px; border: 0; border-radius: var(--radius-ctl); background: none; color: var(--muted); font: inherit; font-size: var(--t-label); text-align: left; cursor: pointer; }
+#page-notes.here { background: var(--hover); color: var(--text); }
+#page-notes:hover { background: var(--active); }
+#page-notes > span:first-of-type { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dl.failed .n { color: var(--danger); text-decoration: line-through; }
 .dl.failed .dic { color: var(--danger); }
 #downloads.pulse { animation: dlpulse .6s ease-out; }
@@ -420,7 +428,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 #menu .mi .fav img { width: 15px; height: 15px; }
 
 /* site panel (lock icon / shield button) */
-.site-acts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.site-acts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .site-acts button { height: 36px; padding: 0; display: grid; place-items: center; border-radius: var(--radius-ctl); background: var(--hover); color: var(--text-2); }
 .site-acts button:hover { background: var(--active); color: var(--text); }
 .site-acts button.on { color: var(--warn); }

@@ -61,7 +61,7 @@
 <h2>Compact mode</h2>
 <div class="group">
   <Row title="Compact mode" desc="Hide the sidebar; it slides in when the pointer touches the window edge. Ctrl+S; Ctrl+Alt+S shows it.">
-    <input class="switch" type="checkbox" checked={!!(app.S && app.S.compact)} onchange={() => apiRefresh("toggle_compact")} />
+    <input class="switch" type="checkbox" aria-label="Compact mode" checked={!!(app.S && app.S.compact)} onchange={() => apiRefresh("toggle_compact")} />
   </Row>
   <Toggle key="compact_flash" title="Flash the sidebar when switching tabs" desc="In compact mode, briefly show where you are." />
 </div>

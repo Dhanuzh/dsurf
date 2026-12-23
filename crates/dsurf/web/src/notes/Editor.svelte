@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "../lib/Icon.svelte";
   import { api } from "../lib/bridge";
-  import { flush, frontTags, nt, openNew, persist, popMenu, queue, setFrontTags, splitFront, tagsOf, toast, type Ed } from "./state.svelte";
+  import { discard, flush, frontTags, nt, openNew, persist, popMenu, queue, setFrontTags, splitFront, tagsOf, toast, type Ed } from "./state.svelte";
 
   const ed = $derived(nt.ed as Ed);
   let ta: HTMLTextAreaElement | undefined = $state();
@@ -129,7 +129,7 @@
       ["Copy as Markdown", () => navigator.clipboard?.writeText(ed.text).then(() => toast("Copied"))],
       ["Make a task from this note", () => { api("task_add", { text: ed.title || "Note", extra: { notes: splitFront(ed.text).body.slice(0, 4000) } }); toast("Added to Tasks"); }],
       ["Open notes folder", () => api("notes_folder")],
-      ["Delete note", () => { if (ed.old && confirm(`Move “${ed.title || ed.old}” to the trash?`)) { api("note_delete", { name: ed.old }); nt.ed = null; } }],
+      ["Delete note", () => { if (ed.old && confirm(`Move “${ed.title || ed.old}” to the trash?`)) { api("note_delete", { name: ed.old }); discard(); } }],
     ]);
   }
   function setMode(v: string) { nt.mode = v; persist(); }
@@ -157,6 +157,12 @@
     <button class="icon-btn" title="Version history" aria-label="Version history" onclick={(e) => { e.stopPropagation(); if (ed.old) api("note_history", { name: ed.old }); }}><Icon name="clock-counter-clockwise" cls="sm" /></button>
     <button class="icon-btn" title="More" aria-label="More" onclick={more}><Icon name="dots-three" cls="sm" /></button>
   </div>
+  {#if nt.unsaved}
+    <div class="unsaved" role="alert"><Icon name="warning" cls="sm" /><span>Not saved: {nt.unsaved}. Your text is kept here.</span>
+      <button class="btn small" onclick={() => flush({ force: true })}>Try again</button>
+      <button class="btn small" onclick={() => navigator.clipboard?.writeText(ed.text).then(() => toast("Copied"))}>Copy text</button>
+      <button class="btn small ghost" onclick={() => { if (confirm("Discard what was not saved?")) discard(); }}>Discard</button></div>
+  {/if}
   <input class="nt-title" id="nt-title" placeholder="Title" aria-label="Title" bind:value={ed.title} oninput={queue}
     onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); ta?.focus(); } }} />
   <!-- Tags: front matter ones can be removed; inline #tags stay in the text. -->
@@ -186,12 +192,12 @@
   {/if}
   <div class="nt-body {nt.mode}">
     {#if nt.mode !== "preview"}
-      <textarea class="nt-text" id="nt-text" placeholder="Write in Markdown…  # heading, - list, - [ ] to-do, **bold**" spellcheck="true" bind:this={ta} bind:value={ed.text} oninput={queue} onkeydown={onKey}></textarea>
+      <textarea aria-label="Note" class="nt-text" id="nt-text" placeholder="Write in Markdown…  # heading, - list, - [ ] to-do, **bold**" spellcheck="true" bind:this={ta} bind:value={ed.text} oninput={queue} onkeydown={onKey}></textarea>
     {/if}
     {#if nt.mode !== "write"}<div class="nt-preview md" {@attach preview}></div>{/if}
   </div>
   <div class="nt-foot">
-    <span id="nt-status">{words} word{words === 1 ? "" : "s"} · {ed.dirty ? "Saving…" : ed.old ? "Saved" : "Not saved yet"}</span>
+    <span id="nt-status">{words} word{words === 1 ? "" : "s"} · {nt.unsaved ? "Not saved" : ed.dirty ? "Saving…" : ed.old ? "Saved" : "Not saved yet"}</span>
     <span class="grow"></span>
     <span class="muted">{ed.old ? (ed.folder ? ed.folder + " / " : "") + (ed.title || ed.old.split("/").pop()) + ".md" : ""}</span>
   </div>

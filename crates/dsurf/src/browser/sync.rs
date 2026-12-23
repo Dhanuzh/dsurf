@@ -38,6 +38,7 @@ const KEYS: &[&str] = &[
     "new_tab_button",
     "start_page",
     "search_suggestions",
+    "meeting_notice",
 ];
 
 /// PBKDF2 rounds for the sync key (derived once per salt and cached).
@@ -373,7 +374,7 @@ impl Browser {
         local.bookmarks_hash = hash_of(&out.bookmarks);
         local.settings_hash = hash_of(&out.settings);
         if let Some(p) = state_path {
-            let _ = std::fs::write(p, serde_json::to_vec_pretty(&local).unwrap_or_default());
+            crate::bgwrite::save(&p, &serde_json::to_vec_pretty(&local).unwrap_or_default());
         }
         let when = "Synced just now";
         Ok((

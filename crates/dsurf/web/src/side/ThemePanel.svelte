@@ -75,8 +75,8 @@
   <div class="algos" id="algos">
     {#each ALGOS as [id, name] (id)}<button aria-pressed={t.algo === id} onclick={() => change(() => { t.algo = id; if (id !== "floating") t.dots = t.dots.slice(0, 1); })}>{name}</button>{/each}
   </div>
-  <div class="trow"><span>Opacity</span><input type="range" class="range" id="t-opacity" min="0" max="100" value={Math.round(t.opacity * 100)} style:--fill="{Math.round(t.opacity * 100)}%" oninput={(e) => change(() => (t.opacity = Number(e.currentTarget.value) / 100))} /></div>
-  <div class="trow"><span>Texture</span><input type="range" class="range" id="t-texture" min="0" max="100" value={Math.round(t.texture * 100)} style:--fill="{Math.round(t.texture * 100)}%" oninput={(e) => change(() => (t.texture = Number(e.currentTarget.value) / 100))} /></div>
+  <div class="trow"><span>Opacity</span><input aria-label="Opacity" type="range" class="range" id="t-opacity" min="0" max="100" value={Math.round(t.opacity * 100)} style:--fill="{Math.round(t.opacity * 100)}%" oninput={(e) => change(() => (t.opacity = Number(e.currentTarget.value) / 100))} /></div>
+  <div class="trow"><span>Texture</span><input aria-label="Texture" type="range" class="range" id="t-texture" min="0" max="100" value={Math.round(t.texture * 100)} style:--fill="{Math.round(t.texture * 100)}%" oninput={(e) => change(() => (t.texture = Number(e.currentTarget.value) / 100))} /></div>
   <div class="trow"><span>Mode</span><div class="seg" id="t-mode">{#each [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]] as [v, name] (v)}<button data-v={v} aria-pressed={t.mode === v} onclick={() => change(() => (t.mode = v))}>{name}</button>{/each}</div></div>
   <div class="presets" id="presets">
     {#each PRESETS as p, i (i)}<button title="Preset" aria-label="Preset" style:background={presetBg(p)} onclick={() => change(() => Object.assign(t, JSON.parse(JSON.stringify(p))))}></button>{/each}

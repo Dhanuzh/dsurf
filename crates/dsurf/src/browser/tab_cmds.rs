@@ -100,10 +100,11 @@ impl Browser {
             }
             // Sort this space's tabs (not pinned ones, not folders): by
             // name, by site, most recently used, or the order they opened.
-            "sort_tabs" => {
+            "sort_tabs" | "sort_tabs_name" | "sort_tabs_site" | "sort_tabs_recent" => {
                 let by = v
                     .get("by")
                     .and_then(Value::as_str)
+                    .or_else(|| cmd.strip_prefix("sort_tabs_"))
                     .unwrap_or("name")
                     .to_owned();
                 let tabs = self.windows.get_mut(&window).expect("window").loose_tabs();
@@ -448,6 +449,20 @@ impl Browser {
             "history_search" | "history_recent" => {
                 let q = Value::String(text.to_owned());
                 let key = self.win_profile(window);
+                // Saved tabs and page notes show even with history
+                // suggestions off ("saved_only").
+                let saved = if text.trim().chars().count() < 2 {
+                    json!({})
+                } else {
+                    json!({"sets": self.tab_sets_search(&key, text), "notes": self.page_notes_search(&key, text)})
+                };
+                if v.get("saved_only").and_then(Value::as_bool) == Some(true) {
+                    engine.float_execute(
+                        window,
+                        &format!("window.dsurf && dsurf.historyResults({q}, [], [], [], {saved})"),
+                    );
+                    return Some(false);
+                }
                 let store = self.stores.get(&key);
                 let mut hits = if cmd == "history_recent" || text.trim().is_empty() {
                     store.history.recent(30)
@@ -473,7 +488,7 @@ impl Browser {
                 let texts = serde_json::to_value(&texts).unwrap_or(Value::Null);
                 engine.float_execute(
                     window,
-                    &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks}, {texts})"),
+                    &format!("window.dsurf && dsurf.historyResults({q}, {list}, {marks}, {texts}, {saved})"),
                 );
                 if cmd == "history_search" {
                     self.web_suggest(window, text, true);

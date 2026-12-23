@@ -49,11 +49,11 @@
 <div id="icon-panel" class="card pop" role="dialog" aria-label="Choose an icon">
   <div class="head"><span>Choose an icon</span><span class="grow"></span><button class="mini" id="icon-close" aria-label="Close" onclick={() => (sd.iconFor = null)}><Icon name="x" cls="sm" /></button></div>
   <div class="icon-tools"><div class="seg" id="icon-kind">{#each [["sym", "Symbols"], ["emoji", "Emoji"]] as [v, name] (v)}<button data-v={v} aria-pressed={kind === v} onclick={() => (kind = v)}>{name}</button>{/each}</div>
-    <input id="icon-filter" class="input" spellcheck="false" placeholder="Filter" bind:value={filter} bind:this={filterEl}
+    <input aria-label="Filter icons" id="icon-filter" class="input" spellcheck="false" placeholder="Filter" bind:value={filter} bind:this={filterEl}
       onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); (grid.querySelector("button") as HTMLElement | null)?.click(); } if (e.key === "Escape") sd.iconFor = null; }} /></div>
   <div id="icon-grid" bind:this={grid}>
     {#each items as it (it.v)}<button title={it.title} aria-pressed={target.icon === it.v} onclick={() => pick(it.v)}>{#if it.sym}<Icon name={it.sym} />{:else}<span class="emoji">{it.v}</span>{/if}</button>{/each}
     {#if !items.length}<div class="muted">No match</div>{/if}
   </div>
-  <div class="foot"><button class="btn ghost" id="icon-default" hidden={target.kind !== "folder"} onclick={() => pick("")}>Default</button><input id="icon-text" class="input" maxlength="2" placeholder="Emoji or letter" bind:value={text} onkeydown={(e) => { if (e.key === "Enter" && text.trim()) pick(text.trim()); }} /><button class="btn" id="icon-use" onclick={() => { if (text.trim()) pick(text.trim()); }}>Use</button></div>
+  <div class="foot"><button class="btn ghost" id="icon-default" hidden={target.kind !== "folder"} onclick={() => pick("")}>Default</button><input aria-label="Emoji or letters" id="icon-text" class="input" maxlength="2" placeholder="Emoji or letter" bind:value={text} onkeydown={(e) => { if (e.key === "Enter" && text.trim()) pick(text.trim()); }} /><button class="btn" id="icon-use" onclick={() => { if (text.trim()) pick(text.trim()); }}>Use</button></div>
 </div>

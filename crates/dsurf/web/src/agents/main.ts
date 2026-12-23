@@ -15,6 +15,8 @@ window.dsurf = {
     if (s !== sig) { sig = s; ag.S = { tasks: state.tasks, schedules: state.schedules, agent: state.agent }; }
   },
   agents(data: Json) { ag.A = data; },
+  noteSaved(_name: string, key?: string) { if (key === "agents") toast("Saved to Notes"); },
+  noteFailed(d: Json) { if (d.note?.key === "agents") toast(`Not saved: ${d.why}`); },
   toast,
 };
 mount(App, { target: document.body });

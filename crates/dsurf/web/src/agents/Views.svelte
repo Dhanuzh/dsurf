@@ -20,7 +20,7 @@
   <div class="lib-head">
     <h1>History</h1>
     <div class="seg">{#each [["all", "All"], ["done", "Done"], ["failed", "Failed"], ["stopped", "Stopped"]] as [id, label] (id)}<button aria-pressed={ag.filter === id} onclick={() => (ag.filter = id)}>{label}</button>{/each}</div>
-    <input class="input" type="search" placeholder="Search runs" style:width="200px" bind:value={ag.q} />
+    <input aria-label="Search runs" class="input" type="search" placeholder="Search runs" style:width="200px" bind:value={ag.q} />
     {#if all.length}<Btn cls="icon-btn danger" icon="broom" title="Clear history" onclick={() => { if (confirm("Clear the agent history?")) api("task_history_clear"); }} />{/if}
   </div>
   {#if !list.length}<div class="empty">{all.length ? "No runs match." : "Finished agent runs show up here, with their answers and steps."}</div>{/if}

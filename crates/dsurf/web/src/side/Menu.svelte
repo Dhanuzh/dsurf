@@ -90,8 +90,8 @@
 
 {#snippet list(its: MenuItem[], nested: boolean)}
   {#each its as it, i (i)}
-    {#if it === "-"}<div class="msep"></div>
-    {:else if "head" in it}<div class="mhead">{it.head}</div>
+    {#if it === "-"}<div class="msep" role="separator"></div>
+    {:else if "head" in it}<div class="mhead" role="presentation">{it.head}</div>
     {:else if "zoom" in it}
       <div class="mzoom"><span class="lbl">Zoom</span><button title="Zoom out (Ctrl+-)" onclick={(e) => { e.stopPropagation(); api("zoom_out"); }}><Icon name="minus" cls="sm" /></button><span class="pct" title="Reset zoom (Ctrl+0)" role="button" tabindex="-1" onclick={() => api("zoom_reset")} onkeydown={() => {}}>{zoomPct}%</span><button title="Zoom in (Ctrl+=)" onclick={(e) => { e.stopPropagation(); api("zoom_in"); }}><Icon name="plus" cls="sm" /></button></div>
     {:else}
