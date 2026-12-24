@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.27 (2026-12-24)
+
+### Default browser
+- **Fixed: Windows could ask which app opens a link, with dsurf missing from the list**, even though dsurf was your default browser. It happened when dsurf's entries in the Windows registry were gone, for example after an uninstall and a new install. dsurf now checks them each time it starts and puts them back. Which browser is your default stays your choice.
+- dsurf shows up in Windows' list of browsers after its first start, without a click on *Make dsurf the default*.
+- Settings › About says that dsurf is the default only when links really open in it.
+
 ## 0.0.26 (2026-12-23)
 
 ### Downloads

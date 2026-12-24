@@ -4786,6 +4786,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     dsurf_engine_tauri::post_ui_delayed(WAKE_FIRST_MS, move || wake_restored(asleep, 0));
     control::start();
     default_browser::start_auto_update();
+    default_browser::keep_registered();
     // Debug builds: `DSURF_TEST_CMD=palette` (or JSON commands) runs dsurf
     // commands 7 s after start (one per second), for screenshots in tests.
     #[cfg(debug_assertions)]

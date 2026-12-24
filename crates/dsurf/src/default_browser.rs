@@ -29,9 +29,17 @@ fn exe() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// Register dsurf and open the OS page to make it the default.
+/// What Windows runs for a link that dsurf opens.
 #[cfg(windows)]
-pub fn make_default() -> Result<String, String> {
+const OPEN_KEY: &str = r"HKCU\Software\Classes\dsurfURL\shell\open\command";
+#[cfg(windows)]
+const APPS_KEY: &str = r"HKCU\Software\RegisteredApplications";
+
+/// Tell Windows that dsurf is a browser. Without these entries dsurf is in
+/// no list of browsers, and Windows asks for an app on every link even when
+/// dsurf was chosen as the default.
+#[cfg(windows)]
+fn register() -> Result<(), String> {
     let exe = exe().ok_or("cannot find dsurf.exe")?;
     let exe = exe.display().to_string();
     let open = format!("\"{exe}\" \"%1\"");
@@ -79,7 +87,7 @@ pub fn make_default() -> Result<String, String> {
             "dsurf".to_owned(),
         ),
         (
-            r"HKCU\Software\RegisteredApplications".to_owned(),
+            APPS_KEY.to_owned(),
             "dsurf",
             r"Software\Clients\StartMenuInternet\dsurf\Capabilities".to_owned(),
         ),
@@ -98,11 +106,7 @@ pub fn make_default() -> Result<String, String> {
             "",
             icon,
         ),
-        (
-            r"HKCU\Software\Classes\dsurfURL\shell\open\command".to_owned(),
-            "",
-            open,
-        ),
+        (OPEN_KEY.to_owned(), "", open),
     ];
     for (key, name, value) in entries {
         let mut cmd = std::process::Command::new("reg");
@@ -120,6 +124,63 @@ pub fn make_default() -> Result<String, String> {
             ));
         }
     }
+    // Windows keeps the old answer until it is told.
+    // SAFETY: this event takes no items; both pointers may be null.
+    unsafe {
+        use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+    Ok(())
+}
+
+/// Whether the registry value `name` ("" is the key's default one) holds
+/// `part`, whatever the case.
+#[cfg(windows)]
+fn reg_holds(key: &str, name: &str, part: &str) -> bool {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args(["query", key]);
+    if name.is_empty() {
+        cmd.arg("/ve");
+    } else {
+        cmd.args(["/v", name]);
+    }
+    no_window(&mut cmd).output().is_ok_and(|o| {
+        o.status.success()
+            && String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&part.to_lowercase())
+    })
+}
+
+/// The installed copy puts its entries back at start when they are gone
+/// (removed by an uninstall or a cleaning tool) or name another dsurf.exe.
+/// Which browser is the default stays the user's choice.
+pub fn keep_registered() {
+    #[cfg(windows)]
+    if auto_update_allowed() {
+        let _ = std::thread::Builder::new()
+            .name("dsurf-register".into())
+            .spawn(|| {
+                // Not while the first page loads.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let Some(exe) = exe() else { return };
+                if reg_holds(OPEN_KEY, "", &exe.display().to_string())
+                    && reg_holds(APPS_KEY, "dsurf", "StartMenuInternet")
+                {
+                    return;
+                }
+                crate::log(&match register() {
+                    Ok(()) => "dsurf: registered as a browser again".to_owned(),
+                    Err(e) => format!("dsurf: not registered as a browser: {e}"),
+                });
+            });
+    }
+}
+
+/// Register dsurf and open the OS page to make it the default.
+#[cfg(windows)]
+pub fn make_default() -> Result<String, String> {
+    register()?;
     let _ = no_window(std::process::Command::new("cmd").args([
         "/c",
         "start",
@@ -166,14 +227,12 @@ pub fn make_default() -> Result<String, String> {
 pub fn is_default() -> bool {
     #[cfg(windows)]
     {
-        let out = no_window(std::process::Command::new("reg").args([
-            "query",
+        // Chosen by the user, and still able to open a link.
+        reg_holds(
             r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
-            "/v",
             "ProgId",
-        ]))
-        .output();
-        out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("dsurfURL"))
+            "dsurfURL",
+        ) && reg_holds(OPEN_KEY, "", "dsurf.exe")
     }
     #[cfg(not(windows))]
     {
