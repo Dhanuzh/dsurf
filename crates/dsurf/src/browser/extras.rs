@@ -11,7 +11,7 @@ use super::{Browser, Meta, now_secs};
 use crate::{log, prefs};
 
 /// Mozilla Readability (Apache-2.0, page/readability-LICENSE.md).
-const READABILITY: &str = include_str!("../../page/readability.js");
+pub(super) const READABILITY: &str = include_str!("../../page/readability.js");
 /// The reader overlay that uses it.
 const READER: &str = include_str!("../../page/reader.js");
 

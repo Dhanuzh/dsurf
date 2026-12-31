@@ -120,7 +120,7 @@
             <div class="tt"><b>{o.title}</b>{#if where}<small>{where}</small>{/if}</div>
             {#if o.link}
               <button class="btn small" class:primary={o.start - now < 10 * 60e3 && o.end > now} title={o.link}
-                onclick={() => api("open_url", { url: o.link, new_tab: true })}><Icon name="camera" cls="sm" /> Join</button>
+                onclick={() => api("meeting_join", dsurfCal.join(o))}><Icon name="camera" cls="sm" /> Join</button>
             {:else if o.url}
               <button class="icon-btn" title="Open the event's link" aria-label="Open the event's link"
                 onclick={(e) => { e.stopPropagation(); api("open_url", { url: o.url, new_tab: true }); }}><Icon name="link-simple" cls="sm" /></button>

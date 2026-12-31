@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Select from "../ui/Select.svelte";
   import Row from "../ui/Row.svelte";
   import Toggle from "../ui/Toggle.svelte";
   import Seg from "../ui/Seg.svelte";
@@ -46,7 +47,8 @@
 <h2>Layout</h2>
 <div class="group">
   <Range key="sidebar_width" title="Sidebar width" min={200} max={420} step={4} unit=" px" />
-  <Range key="ui_font_size" title="Interface text size" desc="Sidebar, address bar and panels." min={11} max={18} step={1} unit=" px" />
+  <Range key="ui_font_size" title="Interface text size" desc="Sidebar, address bar and panels." min={11} max={20} step={1} unit=" px" />
+  <Select key="language" title="Language" desc="The most used words of dsurf's own screens; the rest stays in English. Web pages are not changed (use Translate page)." options={[["", "English"], ["ta", "தமிழ் (Tamil)"], ["hi", "हिन्दी (Hindi)"], ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"]]} />
   <Seg key={(v) => { if (v !== right) apiRefresh("toggle_sidebar_side"); }} title="Sidebar position" options={[[false, "Left"], [true, "Right"]]} value={right} />
   <Seg key="new_tab_button" title="New tab button" options={[["list", "After the tabs"], ["top", "Above the tabs"], ["hidden", "Hidden"]]} />
   <Toggle key="domain_only" title="Show only the domain in the address pill" desc="Off shows the full address." />

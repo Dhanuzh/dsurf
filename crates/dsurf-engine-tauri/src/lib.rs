@@ -75,7 +75,23 @@ pub struct EngineConfig {
     /// Early document script per main-frame navigation. When set it
     /// replaces the built-in Alt+click Glance hook.
     pub page_hook: Option<PageHook>,
+    /// Looks at every main-frame load before it is sent (see [`NavCheck`]).
+    pub nav_guard: Option<NavGuard>,
 }
+
+/// What [`EngineConfig::nav_guard`] says about a load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavCheck {
+    Go,
+    /// Load this secure address first; if the site cannot be reached that
+    /// way the load is held with the reason `http`.
+    Secure(String),
+    /// Do not load it: [`EngineEvent::NavigationHeld`] with this reason.
+    Hold(String),
+}
+
+/// Called on the UI thread; it must not call back into the engine.
+pub type NavGuard = Arc<dyn Fn(&str) -> NavCheck + Send + Sync>;
 
 impl std::fmt::Debug for EngineConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -369,6 +385,13 @@ struct Shared {
     /// Memory of each page tab (bytes): its renderer's private working
     /// set, split between the tabs that share the renderer.
     tab_mem: Mutex<HashMap<TabId, u64>>,
+    /// Tab → its page process and how many tabs share it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    tab_pid: Mutex<HashMap<TabId, (u32, u64)>>,
+    /// Process → (processor time, when) at the last look.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    cpu_seen: Mutex<HashMap<u32, (u64, std::time::Instant)>>,
+    download_sort: Mutex<String>,
 }
 
 #[derive(Default)]
@@ -386,6 +409,11 @@ struct State {
     /// A ready page view per window and profile: (label, its binding).
     /// Spare views made ahead: (window, profile, dsurf's own page?).
     spares: HashMap<(WindowId, ProfileId, bool), (String, ViewBind)>,
+    /// The dsurf page a window's spare for dsurf pages loads ahead of time
+    /// (see [`WebEngine::prepare_page`]).
+    ahead: HashMap<WindowId, String>,
+    /// What a spare already shows: view label → (address, loaded).
+    ahead_views: HashMap<String, (String, bool)>,
     /// When a page last started loading (any tab): spares are let go once
     /// browsing has been quiet for [`SPARE_QUIET_MS`].
     last_browse: Option<std::time::Instant>,
@@ -629,6 +657,8 @@ impl Shared {
         }
         let st = self.state();
         st.tabs.iter().any(|(id, t)| t.ui && t.label(*id) == label)
+            // dsurf's own page, loaded ahead of its tab.
+            || st.ahead_views.contains_key(label)
     }
 
     fn emit(&self, event: EngineEvent) {
@@ -669,6 +699,36 @@ impl Shared {
     }
 
     /// A page committed a URL: history bookkeeping and the event.
+    /// A page arrived for the tab's last load.
+    #[cfg(windows)]
+    fn is_committed(&self, tab: TabId, generation: u64) -> bool {
+        self.state()
+            .tabs
+            .get(&tab)
+            .is_some_and(|t| t.generation == generation && t.pending == Pending::None)
+    }
+
+    /// A load was held back while the view shows `shown`: the history goes
+    /// back to that page.
+    #[cfg(windows)]
+    fn held(&self, tab: TabId, generation: u64, shown: &str) {
+        let mut st = self.state();
+        let Some(t) = st.tabs.get_mut(&tab).filter(|t| t.generation == generation) else {
+            return;
+        };
+        if t.pending == Pending::None || shown.is_empty() || shown == "about:blank" {
+            return;
+        }
+        if let Some(i) = t.history[..=t.index].iter().rposition(|e| e.url == shown) {
+            if t.pending == Pending::Load && i < t.index {
+                t.history.truncate(t.index);
+                t.live_end = i;
+            }
+            t.index = i;
+        }
+        t.pending = Pending::None;
+    }
+
     fn on_commit(&self, tab: TabId, generation: u64, url: &str) {
         if url.is_empty() {
             return;
@@ -943,6 +1003,9 @@ impl WebEngine {
             menu_pending: Mutex::new(HashMap::new()),
             menu_loaded: Mutex::new(HashSet::new()),
             tab_mem: Mutex::new(HashMap::new()),
+            tab_pid: Mutex::new(HashMap::new()),
+            cpu_seen: Mutex::new(HashMap::new()),
+            download_sort: Mutex::new(String::new()),
         });
         // Memory per tab, read every 8 s (DSURF_TAB_MEMORY=0 turns it off).
         #[cfg(windows)]
@@ -1726,9 +1789,13 @@ impl WebEngine {
             let _ = view.hide();
             view
         };
-        if let Some(t) = self.shared.state().tabs.get_mut(&tab) {
-            t.view_label = Some(view.label().to_owned());
-        }
+        let ahead = {
+            let mut st = self.shared.state();
+            if let Some(t) = st.tabs.get_mut(&tab) {
+                t.view_label = Some(view.label().to_owned());
+            }
+            st.ahead_views.remove(view.label())
+        };
         #[cfg(windows)]
         {
             if ui {
@@ -1745,11 +1812,62 @@ impl WebEngine {
                 return Ok(());
             }
         }
-        let _ = view.navigate(parsed);
+        match ahead {
+            // The page is there already: say what its load would have said.
+            Some((there, loaded)) if there == url => {
+                trace(&format!("[spare] page ready ahead, loaded {loaded}"));
+                self.shared.on_commit(tab, generation, url);
+                if loaded {
+                    self.shared.emit(EngineEvent::LoadingChanged {
+                        tab,
+                        loading: false,
+                    });
+                }
+            }
+            // Another dsurf page: it takes the prepared page's place in the
+            // view's history, and the prepared page must not be seen.
+            Some((_, true)) => {
+                let to = serde_json::Value::from(url);
+                let _ = view.eval(format!(
+                    "document.documentElement.style.visibility = 'hidden'; location.replace({to})"
+                ));
+            }
+            _ => {
+                let _ = view.navigate(parsed);
+            }
+        }
         if spares {
             self.spare_soon(window, profile, ui);
         }
         Ok(())
+    }
+
+    /// Keep `url` (a dsurf page) loaded and drawn in `window`'s spare view,
+    /// so a tab opened on exactly that address shows it at once.
+    /// `None`: nothing is prepared from now on.
+    pub fn prepare_page(&self, window: WindowId, url: Option<&str>) {
+        let mut st = self.shared.state();
+        match url {
+            Some(u) => st.ahead.insert(window, u.to_owned()),
+            None => st.ahead.remove(&window),
+        };
+    }
+
+    /// Run `script` in the page prepared for `window` ([`Self::prepare_page`]).
+    pub fn prepared_execute(&self, window: WindowId, script: &str) {
+        let labels: Vec<String> = {
+            let st = self.shared.state();
+            st.spares
+                .iter()
+                .filter(|((w, _, ui), (l, _))| {
+                    *w == window && *ui && st.ahead_views.contains_key(l)
+                })
+                .map(|(_, (l, _))| l.clone())
+                .collect()
+        };
+        for v in labels.iter().filter_map(|l| self.view(l)) {
+            let _ = v.eval(script);
+        }
     }
 
     /// Take the spare page view of `window` for `profile`, if one is ready.
@@ -1907,11 +2025,23 @@ fn spare_when_idle(
             engine.make_page_view(window, &label, ui, data_dir.as_ref(), false, &bind, None)
         }) {
             let _ = view.hide();
-            engine
-                .shared
-                .state()
-                .spares
-                .insert((window, profile, ui), (label.clone(), bind));
+            let ahead = {
+                let mut st = engine.shared.state();
+                st.spares
+                    .insert((window, profile, ui), (label.clone(), bind));
+                let url = st.ahead.get(&window).filter(|_| ui).cloned();
+                if let Some(u) = &url {
+                    st.ahead_views.insert(label.clone(), (u.clone(), false));
+                }
+                url
+            };
+            if let Some(url) = ahead.and_then(|u| Url::parse(&u).ok()) {
+                // Laid out at its real size, so nothing moves when it shows.
+                engine.card_rect(window).place(&view);
+                #[cfg(windows)]
+                win::prepare_ui_view(&view);
+                let _ = view.navigate(url);
+            }
             release_spare_when_quiet(engine.shared, (window, profile, ui), label);
         }
     });
@@ -1925,6 +2055,11 @@ fn release_spare_when_quiet(shared: Arc<Shared>, key: (WindowId, ProfileId, bool
             let mut st = shared.state();
             if st.spares.get(&key).is_none_or(|(l, _)| *l != label) {
                 return; // taken or replaced
+            }
+            // A prepared page stays: it is what makes a new tab instant, and
+            // a new tab after a long read is the usual case.
+            if st.ahead_views.contains_key(&label) {
+                return;
             }
             let quiet = st
                 .last_browse
@@ -2008,7 +2143,17 @@ impl WebEngine {
             .use_https_scheme(true)
             .devtools(true)
             .zoom_hotkeys_enabled(false)
-            .background_color(argb_color(0xFF_FF_FF_FF));
+            // The window's colour until the page is there (then white, see
+            // `attach_tab`): no white card while a site is still loading.
+            .background_color(argb_color(if cfg!(windows) {
+                self.shared
+                    .state()
+                    .windows
+                    .get(&window)
+                    .map_or_else(start_background, |w| w.background)
+            } else {
+                0xFF_FF_FF_FF
+            }));
         if ui {
             // dsurf's own pages paint their background (glass: partly
             // see-through over the window's glass).
@@ -2047,8 +2192,15 @@ impl WebEngine {
             }
         });
         let (s, bound) = (self.shared.clone(), bind.clone());
-        b = b.on_page_load(move |_, p| {
+        b = b.on_page_load(move |view, p| {
             let Some((tab, generation)) = bound_to(&bound) else {
+                // A page made ahead of time is ready.
+                if matches!(p.event(), PageLoadEvent::Finished)
+                    && let Some(a) = s.state().ahead_views.get_mut(view.label())
+                    && p.url().as_str() == a.0
+                {
+                    a.1 = true;
+                }
                 return;
             };
             if !s.is_current(tab, generation) {
@@ -2166,6 +2318,46 @@ impl WebEngine {
                 self.float_host_glass(&h);
             }
         }
+    }
+
+    /// Put downloads in folders by file "type" or by "site" ("" = no).
+    pub fn set_download_sort(&self, how: &str) {
+        how.clone_into(&mut lock(&self.shared.download_sort));
+    }
+
+    /// How much of the processor each tab's page used since the last call
+    /// (percent of the whole computer, as Task Manager shows it).
+    pub fn tab_cpu(&self) -> HashMap<TabId, f64> {
+        #[cfg(windows)]
+        {
+            let pids = lock(&self.shared.tab_pid).clone();
+            let mut seen = lock(&self.shared.cpu_seen);
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+            let mut used: HashMap<u32, f64> = HashMap::new();
+            let mut next = HashMap::new();
+            for (pid, _) in pids.values() {
+                if next.contains_key(pid) {
+                    continue;
+                }
+                let Some(t) = win::cpu_time(*pid) else {
+                    continue;
+                };
+                let now = std::time::Instant::now();
+                if let Some((was, at)) = seen.get(pid) {
+                    let wall = now.duration_since(*at).as_secs_f64() * 1e7 * cores;
+                    if wall > 0.0 {
+                        used.insert(*pid, t.saturating_sub(*was) as f64 / wall * 100.0);
+                    }
+                }
+                next.insert(*pid, (t, now));
+            }
+            *seen = next;
+            pids.iter()
+                .filter_map(|(t, (pid, share))| Some((*t, used.get(pid)? / *share as f64)))
+                .collect()
+        }
+        #[cfg(not(windows))]
+        HashMap::new()
     }
 
     pub fn set_download_dir(&self, dir: PathBuf) {
@@ -2927,6 +3119,14 @@ impl WebEngine {
         }
     }
 
+    /// Run `script` in the dsurf page of `tab` (a UI tab).
+    pub fn tab_ui_execute(&self, tab: TabId, script: &str) {
+        let ui = self.shared.state().tabs.get(&tab).is_some_and(|t| t.ui);
+        if ui && let Some(v) = self.tab_view(tab) {
+            let _ = v.eval(script);
+        }
+    }
+
     /// The dsurf page a UI tab shows (e.g. `settings.html`).
     pub fn ui_tab_page(&self, tab: TabId) -> Option<String> {
         let st = self.shared.state();
@@ -3567,6 +3767,34 @@ impl WebEngine {
         Ok(())
     }
 
+    /// Delete the cookies of `site` and its subdomains in `tab`'s profile.
+    pub fn clear_site_cookies(
+        &self,
+        tab: TabId,
+        site: &str,
+        done: impl FnOnce(usize) + Send + 'static,
+    ) -> Result<()> {
+        let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
+        #[cfg(windows)]
+        win::clear_site_cookies(&v, site.to_owned(), done);
+        #[cfg(not(windows))]
+        {
+            let _ = (v, site);
+            done(0);
+        }
+        Ok(())
+    }
+
+    /// Every permission `site` was given or refused goes back to "ask".
+    pub fn forget_site_permissions(&self, tab: TabId, site: &str) {
+        #[cfg(windows)]
+        if let Some(v) = self.tab_view(tab) {
+            win::forget_site_permissions(&v, self.shared.clone(), tab, site.to_owned());
+        }
+        #[cfg(not(windows))]
+        let _ = (tab, site);
+    }
+
     pub fn show_devtools(&self, tab: TabId) -> Result<()> {
         let v = self.tab_view(tab).ok_or(EngineError::TabDiscarded(tab))?;
         v.open_devtools();
@@ -3847,6 +4075,21 @@ fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bo
                         .filter(|n| !n.is_empty())
                 })
                 .unwrap_or_else(|| "download".into());
+            let site = {
+                let st = shared.state();
+                st.tabs
+                    .get(&tab)
+                    .and_then(|t| Url::parse(&t.history.get(t.index)?.url).ok())
+            };
+            let site = site.as_ref().unwrap_or(&url);
+            let dir = match sort_folder(
+                &lock(&shared.download_sort),
+                &name,
+                site.host_str().unwrap_or(""),
+            ) {
+                Some(sub) if std::fs::create_dir_all(dir.join(&sub)).is_ok() => dir.join(sub),
+                _ => dir,
+            };
             let path = unique_path(&dir.join(name));
             *destination = path.clone();
             let id = {
@@ -3906,6 +4149,46 @@ fn on_download(shared: &Arc<Shared>, tab: TabId, event: DownloadEvent<'_>) -> bo
             true
         }
         _ => true,
+    }
+}
+
+/// The folder a download goes into: by its kind of file or by its site.
+fn sort_folder(how: &str, name: &str, host: &str) -> Option<String> {
+    match how {
+        "type" => {
+            let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
+            Some(
+                match ext.as_str() {
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico"
+                    | "heic" | "tif" | "tiff" => "Pictures",
+                    "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" => "Videos",
+                    "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" => "Music",
+                    "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "epub" | "ppt"
+                    | "pptx" | "odp" => "Documents",
+                    "xls" | "xlsx" | "csv" | "ods" | "tsv" => "Sheets",
+                    "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "bz2" | "tgz" => "Archives",
+                    "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" | "deb" | "rpm" => "Programs",
+                    _ => "Other",
+                }
+                .to_owned(),
+            )
+        }
+        "site" => {
+            let host: String = host
+                .trim_start_matches("www.")
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || matches!(c, '.' | '-') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let host = host.trim_matches('.').to_owned();
+            (!host.is_empty()).then_some(host)
+        }
+        _ => None,
     }
 }
 
@@ -4085,6 +4368,13 @@ impl Engine for WebEngine {
             let mut st = self.shared.state();
             st.windows.remove(&window);
             st.spares.retain(|(w, _, _), _| *w != window);
+            st.ahead.remove(&window);
+            let State {
+                spares,
+                ahead_views,
+                ..
+            } = &mut *st;
+            ahead_views.retain(|l, _| spares.values().any(|(s, _)| s == l));
         }
         if let Some(n) = self.app().get_window(&label) {
             let _ = n.destroy();
@@ -4523,6 +4813,21 @@ impl Engine for WebEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_find_their_folder() {
+        let f = |how, name, host| sort_folder(how, name, host);
+        assert_eq!(f("", "a.png", "x.test"), None);
+        assert_eq!(f("type", "a.PNG", "x.test").as_deref(), Some("Pictures"));
+        assert_eq!(f("type", "a.tar.gz", "").as_deref(), Some("Archives"));
+        assert_eq!(f("type", "noext", "").as_deref(), Some("Other"));
+        assert_eq!(f("site", "a", "www.x.test").as_deref(), Some("x.test"));
+        assert_eq!(f("site", "a", ".."), None);
+        assert_eq!(
+            f("site", "a", "[::1]").as_deref(),
+            Some("_::1_".replace(':', "_").as_str())
+        );
+    }
 
     #[test]
     fn colors_and_labels() {

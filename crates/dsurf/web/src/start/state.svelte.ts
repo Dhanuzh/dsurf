@@ -47,6 +47,12 @@ class Start {
 }
 export const st = new Start();
 
+/** The layout, background and tiles as saved (another page changed them). */
+export function rereadChoices(): void {
+  st.layout = readLayout();
+  st.bg = readBg();
+  st.tiles = readTiles();
+}
 export function saveLayout(l: Layout): void {
   localStorage.setItem("dsurf.start.layout", JSON.stringify(l));
   st.layout = l;

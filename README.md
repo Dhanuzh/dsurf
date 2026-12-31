@@ -58,12 +58,12 @@ Your profile is in `%LOCALAPPDATA%\dsurf` (Windows) or `~/.config/dsurf` (Linux)
 | | |
 |---|---|
 | 🧭 **Browse** | Spaces, pinned tabs and folders · split view with up to four pages · Alt+click to peek at a link · reader view that can read aloud |
-| 🔎 **Find** | One bar (`Ctrl+L`) for tabs, history, bookmarks, saved tabs, page notes and commands |
-| 🛡️ **Private** | uBlock Origin lists · separate profiles · private windows · hide any element for good |
+| 🔎 **Find** | One bar (`Ctrl+L`) for tabs, history, bookmarks, saved tabs, page notes and commands · words in any open tab |
+| 🛡️ **Private and safe** | uBlock Origin lists · a warning before dangerous and lookalike sites · secure connection first · forget a site in one step · separate profiles · private windows · hide any element for good |
 | 🧩 **Extend** | Chrome Web Store extensions (Windows) · restyle any site with colours, fonts or dark mode |
-| 📝 **Notes and tasks** | Markdown notes you own · notes that come back with their page · tasks in plain words ("call Anna tomorrow 3pm") · focus timer |
-| 📅 **Meetings** | Your calendar in the sidebar · a reminder with a Join button · a question before a call is closed by accident |
-| 📦 **Keep** | Save a set of tabs and reopen it in one click · encrypted weekly backup, checked after each run |
+| 📝 **Notes and tasks** | Markdown notes you own · notes that come back with their page · tasks in plain words ("call Anna tomorrow 3pm") · focus timer · highlights that stay on the page |
+| 📅 **Meetings** | Your calendar in the sidebar · a reminder with a Join button · a note with title, time and people · quiet during calls |
+| 📦 **Keep** | Articles to read offline · Save a set of tabs and reopen it in one click · encrypted weekly backup, checked after each run |
 | ✨ **Ask** | An AI agent that reads the page or does the task, and stops to ask first |
 
 <table>

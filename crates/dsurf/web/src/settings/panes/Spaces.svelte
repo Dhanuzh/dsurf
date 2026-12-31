@@ -7,6 +7,11 @@
 
   const profiles = $derived([["", "Default profile"], ...app.D.prefs.profiles.map((p: { id: string; name: string }) => [p.id, p.name])]);
   let newName = $state("");
+  // "Always open this site in that space".
+  let site = $state(""), into = $state(app.D.spaces[0]?.name || "");
+  function rule() {
+    if (site.trim()) { apiRefresh("route_add", { site: site.trim(), space: into }); site = ""; }
+  }
   function add() {
     if (newName.trim()) { apiRefresh("new_workspace", { text: newName.trim() }); newName = ""; }
   }
@@ -34,7 +39,11 @@
 </div>
 <h2>Site routing</h2>
 <div class="group">
-  {#if !app.D.routes.length}<div class="empty">No site rules. Use the command palette: “Always open this site in this workspace”.</div>{/if}
+  <div class="item-row" use:words={["always open site in space rule route", app.query]}>
+    <input class="input name" aria-label="Site" placeholder="jira.example.com" bind:value={site} onkeydown={(e) => e.key === "Enter" && rule()} />
+    <select class="input" aria-label="Space it opens in" bind:value={into}>{#each app.D.spaces as sp (sp.id)}<option value={sp.name}>{sp.name}</option>{/each}</select>
+    <button class="btn primary" onclick={rule}>Add rule</button>
+  </div>
   {#each app.D.routes as r (r.site)}
     <div class="item-row" use:words={["route " + r.site + " " + r.space, app.query]}>
       <span class="grow">{r.site}</span><span class="chip">{r.space}</span>

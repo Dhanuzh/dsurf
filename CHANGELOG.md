@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.0.28 (2026-12-31)
+
+### Smoother
+- **A new tab opens complete**: the Start page is made ready beforehand, so nothing pops in after the tab shows (it took about a fifth of a second before).
+
+### Safer
+- **Warning before dangerous sites**, from two public lists that dsurf downloads twice a day. The addresses you visit are not sent anywhere.
+- **Warning for lookalike addresses** such as `paypa1.com`.
+- **Secure connection first**: dsurf tries https, and asks before it opens a site that has none. Local addresses are left alone.
+- **Forget this site** (command bar): its cookies, stored data, history, permissions and zoom, in one step.
+- Settings › Privacy opens the Windows setting for private DNS. (WebView2 has no switch of its own for it.)
+
+### On the page
+- **Highlight text** (right-click, or the command bar). Highlights are there again on your next visit, and can become a note.
+- **Fill in my details**: name, address, email and phone from Settings › Your Details, into empty fields you can see, only when you ask.
+- **Read later works offline**: the text of the article is saved with it.
+- **Find in open tabs**: words in any open tab, in the Library.
+- **Screenshot: cut out, draw, blur** before you save or copy it.
+
+### Tabs and downloads
+- **Sound list** (Settings › Open Tabs): every tab that plays, with its own volume.
+- **Processor use per tab**, next to its memory. dsurf still closes and pauses nothing by itself.
+- **Site rules by hand**: "always open this site in this space", in Settings › Spaces.
+- **Downloads in folders** by kind of file or by site, if you want.
+
+### Your day
+- **Joining a meeting opens a note** with its title, time and people (off with one switch).
+- **Quiet during calls**: task and focus alerts wait until the call is over.
+- **Your day**: tasks done, tabs still open and tomorrow's first meeting; dsurf can offer it at an hour you choose.
+
+### Easier to read
+- **dsurf's text size** now changes all of its screens, up to 20 px.
+- **Windows contrast themes** are supported.
+- **Tamil, Hindi, Spanish, French and German** for the most used words of dsurf's screens (Settings › Look and Feel). The rest stays in English for now.
+
 ## 0.0.27 (2026-12-24)
 
 ### Default browser

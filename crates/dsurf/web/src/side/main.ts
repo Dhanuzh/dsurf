@@ -230,7 +230,16 @@ window.dsurf = {
   doorbell(client: string, exe: string) { sd.doorbell = { client, exe }; },
   themePicker() { openThemePicker(); },
 };
-setInterval(() => { sd.clock++; meetingSoon(); }, 30e3);
+setInterval(() => { sd.clock++; meetingSoon(); dayOver(); }, 30e3);
+
+// At the hour picked in Settings: offer the day's summary, once a day.
+function dayOver() {
+  const hour = sd.S?.prefs?.day_summary_hour || 0, now = new Date(), day = now.toDateString();
+  if (!hour || now.getHours() !== hour || localStorage.getItem("dsurf.dayTold") === day) return;
+  if (sd.S?.prefs?.call_quiet && sd.S?.in_call) return;
+  localStorage.setItem("dsurf.dayTold", day);
+  toast("Your day is ready to look at", { label: "Show", cmd: "day_page", args: {}, stay: 60e3 });
+}
 
 // A meeting with a link starts in a few minutes: say so once, with Join.
 const told = new Set<string>();
@@ -243,7 +252,7 @@ function meetingSoon() {
     if (!o.link || o.allDay || o.free || told.has(key) || o.start < now || o.start > now + NOTICE) continue;
     told.add(key);
     const min = Math.max(1, Math.round((o.start - now) / 60e3));
-    toast(`${o.title} starts in ${min} min`, { label: "Join", cmd: "open_url", args: { url: o.link, new_tab: true }, stay: 60e3 });
+    toast(`${o.title} starts in ${min} min`, { label: "Join", cmd: "meeting_join", args: dsurfCal.join(o), stay: 60e3 });
     return;
   }
 }

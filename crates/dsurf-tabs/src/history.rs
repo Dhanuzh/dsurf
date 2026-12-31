@@ -24,6 +24,15 @@ pub struct History {
     entries: HashMap<String, Visit>,
 }
 
+/// Whether `url` is a page of `site` or one of its subdomains.
+fn on_site(url: &str, site: &str) -> bool {
+    crate::omnibox::host_of(url).is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        h.strip_suffix(site)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
 impl History {
     pub fn load(path: &Path) -> Self {
         std::fs::read(path)
@@ -144,6 +153,20 @@ impl History {
         let before = self.entries.len();
         self.entries.retain(|_, v| v.last < since);
         before - self.entries.len()
+    }
+
+    /// Forget every page of `site` and its subdomains; the pages forgotten.
+    pub fn forget_site(&mut self, site: &str) -> Vec<String> {
+        let gone: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|u| on_site(u, site))
+            .cloned()
+            .collect();
+        for u in &gone {
+            self.entries.remove(u);
+        }
+        gone
     }
 
     /// Best matches for `q`: every word must appear in the URL or title;

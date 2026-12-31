@@ -30,6 +30,8 @@ export default defineConfig({
         agent: "src/agent/main.ts",
         tasks: "src/tasks/main.ts",
         whatsnew: "src/whatsnew/main.ts",
+        warn: "src/warn/main.ts",
+        tools: "src/tools/main.ts",
         float: "src/float/main.ts",
         app: "src/side/main.ts",
       },

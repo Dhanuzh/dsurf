@@ -26,7 +26,7 @@
   <div class="cal-ev" class:now={o.start <= view.now && view.now < o.end} role="button" tabindex="-1" onclick={() => api("open_calendar")} onkeydown={() => {}}>
     <span class="cal-bar" style:background={o.cal.color}></span>
     <div class="cal-txt"><b title={o.title + (o.location ? ` · ${o.location}` : "")}>{o.title}</b><small>{(lbl ? lbl + " " : "") + dsurfCal.span(o) + (soon ? ` · ${soon}` : "")}</small></div>
-    {#if o.link && o.start - view.now < 15 * 60e3 && o.end > view.now}<button class="cal-join" title={o.link} onclick={(e) => { e.stopPropagation(); api("open_url", { url: o.link, new_tab: true }); }}>Join</button>{/if}
+    {#if o.link && o.start - view.now < 15 * 60e3 && o.end > view.now}<button class="cal-join" title={o.link} onclick={(e) => { e.stopPropagation(); api("meeting_join", dsurfCal.join(o)); }}>Join</button>{/if}
   </div>
 {/snippet}
 

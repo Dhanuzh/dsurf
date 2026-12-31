@@ -925,14 +925,9 @@ impl Browser {
         if engine.dock_page(window).as_deref() == Some("start.html") {
             engine.dock_hide(window);
         }
-        let url = format!(
-            "{}/start.html?w={}&tab=1",
-            dsurf_engine_tauri::ui_origin(),
-            window.0
-        );
         let Ok(t) = engine.open_tab(
             window,
-            &url,
+            &start_url(window),
             dsurf_engine::TabOptions {
                 background: true,
                 ui: true,
@@ -946,9 +941,27 @@ impl Browser {
         if let Some(m) = self.windows.get_mut(&window) {
             m.add_tab(t, false);
         }
+        // The page was drawn ahead of time: what changed since then goes in
+        // before it shows.
+        self.push_start(engine, window);
+        engine.dock_execute(
+            window,
+            &format!("window.dsurf && dsurf.tabShown && dsurf.tabShown({})", t.0),
+        );
         self.apply(engine, window);
         engine.focus_tab_soon(t);
         self.dirty.insert(window);
+    }
+
+    /// Have the engine keep a finished Start page ready in `window`, so a
+    /// new tab shows it whole.
+    pub(super) fn prepare_start(&self, engine: &WebEngine, window: WindowId) {
+        let wanted = prefs::with(|p| p.start_page)
+            && !self.private_windows.contains(&window)
+            && !self.little.contains(&window)
+            && Some(window) != self.mcp_window;
+        let url = start_url(window);
+        engine.prepare_page(window, wanted.then_some(url.as_str()));
     }
 
     /// Show `page` in the dock, or hide the dock if it already shows it.
@@ -1009,6 +1022,9 @@ impl Browser {
             };
             engine.set_download_dir(dir);
         }
+        if has("download_sort") {
+            engine.set_download_sort(&p.download_sort);
+        }
         if has("sleep_after_minutes") || has("memory_mode") || has("tab_sleep") {
             crate::set_sleep_after(p.tab_sleep, p.sleep_after_minutes, &p.memory_mode);
         }
@@ -1024,6 +1040,11 @@ impl Browser {
                 "off" => Some(false),
                 _ => None,
             });
+        }
+        if has("start_page") {
+            for w in self.windows.keys() {
+                self.prepare_start(engine, *w);
+            }
         }
         if has("recent_on_close") {
             for m in self.windows.values_mut() {
@@ -1204,6 +1225,7 @@ impl Browser {
         });
         let data = json!({
             "q": q,
+            "tab": std::mem::take(&mut self.library_tab),
             "history": history,
             "bookmarks": bookmarks,
             "profile": prefs::with(|p| p.profiles.iter().find(|x| x.id == key).map(|x| x.name.clone())).unwrap_or_default(),
@@ -1369,6 +1391,15 @@ impl Browser {
             engine.dock_execute(*w, js);
         }
     }
+}
+
+/// The Start page of a new tab in `window`.
+fn start_url(window: WindowId) -> String {
+    format!(
+        "{}/start.html?w={}&tab=1",
+        dsurf_engine_tauri::ui_origin(),
+        window.0
+    )
 }
 
 #[cfg(test)]

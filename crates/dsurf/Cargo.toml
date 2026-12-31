@@ -25,6 +25,7 @@ dsurf-mcp.workspace = true
 dsurf-import.workspace = true
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 url = "2"
+idna = "1"
 interprocess = "2"
 getrandom = "0.4"
 ureq = "3"

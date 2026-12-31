@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{BOOL, HSTRING, Interface, PWSTR};
 
-use super::{KeyPress, LINK_MENU, PAGE_MENU, Shared};
+use super::{KeyPress, LINK_MENU, NavCheck, PAGE_MENU, Shared};
 use crate::test_hosts;
 
 /// Shortest time between two progress reports of one download.
@@ -495,6 +495,7 @@ pub(crate) fn attach_tab(
         let mut token = 0i64;
 
         // Committed URL → history and NavigationCommitted.
+        let page_background = controller.cast::<ICoreWebView2Controller2>().ok();
         let s = shared.clone();
         let h = SourceChangedEventHandler::create(Box::new(move |sender, args| {
             if let Some(core) = sender {
@@ -507,6 +508,20 @@ pub(crate) fn attach_tab(
                     let mut new_doc = BOOL(1);
                     if let Some(a) = args {
                         let _ = unsafe { a.IsNewDocument(&mut new_doc) };
+                    }
+                    if new_doc.as_bool() && !ui && url != "about:blank" {
+                        // The page is here: pages without a colour of their
+                        // own count on white.
+                        if let Some(c) = &page_background {
+                            let _ = unsafe {
+                                c.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                                    A: 255,
+                                    R: 255,
+                                    G: 255,
+                                    B: 255,
+                                })
+                            };
+                        }
                     }
                     if !new_doc.as_bool() {
                         let title = string(|p| unsafe { core.DocumentTitle(p) });
@@ -551,6 +566,24 @@ pub(crate) fn attach_tab(
             if super::ui_host::is_ui_url(&url) {
                 return Ok(());
             }
+            match guard_check(&s, (tab.0, generation), &url, sends_data(&args)) {
+                NavCheck::Go => {
+                    STOPPED.with(|m| m.borrow_mut().remove(&(tab.0, generation)));
+                }
+                NavCheck::Secure(to) => {
+                    stop_request(tab, generation, &url);
+                    unsafe { args.SetCancel(true)? };
+                    secure_first(&core, &s, tab, generation, &url, &to);
+                    renavigate(&core, &args, tab, generation, to);
+                    return Ok(());
+                }
+                NavCheck::Hold(reason) => {
+                    stop_request(tab, generation, &url);
+                    unsafe { args.SetCancel(true)? };
+                    hold(&core, &s, tab, generation, url, reason);
+                    return Ok(());
+                }
+            }
             let changed = set_doc_script(&core, &s, tab, &s.doc_script_for(&url));
             // A script added now is too late for this document: load it
             // again once the script is in (new loads only; history moves
@@ -579,6 +612,7 @@ pub(crate) fn attach_tab(
         }
         // A load cancelled above starts again once WebView2 is done with
         // the cancelled one (see `renavigate`).
+        let s2 = shared.clone();
         let h = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let (Some(core), Some(args)) = (sender, args) else {
                 return Ok(());
@@ -597,6 +631,7 @@ pub(crate) fn attach_tab(
             if unsafe { args.NavigationId(&mut id) }.is_ok() {
                 renavigate_now(&core, (tab.0, generation), Some(id));
             }
+            secure_done(&core, &s2, tab, generation, ok.as_bool(), status.0);
             Ok(())
         }));
         unsafe {
@@ -725,6 +760,29 @@ pub(crate) fn attach_tab(
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                 unsafe { args.ResourceContext(&mut ctx)? };
                 let kind = kind_of(ctx);
+                if kind == ResourceKind::Document {
+                    // WebView2 sends a page's request without waiting for the
+                    // answer of NavigationStarting: a load held back there is
+                    // stopped here. Frames of dangerous sites too.
+                    let held = STOPPED.with(|m| {
+                        m.borrow()
+                            .get(&(tab.0, generation))
+                            .is_some_and(|(u, at)| *u == url && at.elapsed().as_secs() < 5)
+                    });
+                    let danger = || {
+                        s.config
+                            .nav_guard
+                            .as_ref()
+                            .is_some_and(|g| g(&url) == NavCheck::Hold("danger".into()))
+                    };
+                    super::trace(&format!("[nav] request held {held} {url}"));
+                    if held || danger() {
+                        if let Some(r) = response(&env2, 403, "Blocked", b"", "") {
+                            unsafe { args.SetResponse(&r)? };
+                        }
+                        return Ok(());
+                    }
+                }
                 let lite = s.state().tabs.get(&tab).is_some_and(|t| t.lite_mode)
                     && matches!(
                         kind,
@@ -946,6 +1004,11 @@ pub(crate) fn attach_tab(
                         page.clone(),
                     ));
                     items.push((
+                        "Highlight / remove highlight".into(),
+                        "highlight",
+                        page.clone(),
+                    ));
+                    items.push((
                         "Copy link to highlight".into(),
                         "copy_highlight_link",
                         page.clone(),
@@ -954,6 +1017,9 @@ pub(crate) fn attach_tab(
                     for (label, cmd) in PAGE_MENU {
                         items.push((label.to_owned(), cmd, page.clone()));
                     }
+                }
+                if editable && !has_sel && page.starts_with("http") {
+                    items.push(("Fill in my details".into(), "fill_details", page.clone()));
                 }
                 let list = unsafe { args.MenuItems()? };
                 if items.is_empty() {
@@ -1080,6 +1146,174 @@ fn renavigate_now(core: &ICoreWebView2, key: (u64, u64), completed: Option<u64>)
             let _ = core.Navigate(&HSTRING::from(url.as_str()));
         });
     }
+}
+
+/// A load that went to `https` first: the address asked for, and whether
+/// the end of the cancelled `http` load was seen.
+struct Secured {
+    asked: String,
+    to: String,
+    started: bool,
+}
+
+thread_local! {
+    static SECURED: RefCell<std::collections::HashMap<(u64, u64), Secured>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+thread_local! {
+    /// Tab → (URL, when) of the load just held back: its request, already on
+    /// the way, is answered by dsurf.
+    static STOPPED: RefCell<std::collections::HashMap<(u64, u64), (String, Instant)>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn stop_request(tab: TabId, generation: u64, url: &str) {
+    STOPPED.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, (_, at)| at.elapsed().as_secs() < 5);
+        m.insert((tab.0, generation), (url.to_owned(), Instant::now()));
+    });
+}
+
+/// How long a site gets to answer over `https`.
+const SECURE_WAIT_MS: u64 = 8000;
+
+/// Whether a load carries form data (it would be lost in a second try).
+fn sends_data(args: &ICoreWebView2NavigationStartingEventArgs) -> bool {
+    let mut has = BOOL::default();
+    unsafe {
+        args.RequestHeaders()
+            .and_then(|h| h.Contains(windows_core::w!("Content-Type"), &mut has))
+    }
+    .is_ok()
+        && has.as_bool()
+}
+
+fn guard_check(s: &Arc<Shared>, key: (u64, u64), url: &str, data: bool) -> NavCheck {
+    let Some(guard) = &s.config.nav_guard else {
+        return NavCheck::Go;
+    };
+    let pending = SECURED.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get_mut(&key) {
+            Some(p) if p.to == url => {
+                p.started = true;
+                Some(true)
+            }
+            // The secure site sends us back to http.
+            Some(p) if p.started && url.starts_with("http://") && same_host(&p.asked, url) => {
+                Some(false)
+            }
+            // Within the secure site (a redirect), or somewhere else.
+            Some(_) if url.starts_with("https://") => None,
+            _ => {
+                m.remove(&key);
+                None
+            }
+        }
+    });
+    match (guard(url), pending) {
+        (NavCheck::Secure(_), Some(false)) => {
+            SECURED.with(|m| m.borrow_mut().remove(&key));
+            NavCheck::Hold("http".into())
+        }
+        (NavCheck::Secure(_), _) if data => NavCheck::Go,
+        (c, _) => c,
+    }
+}
+
+fn same_host(a: &str, b: &str) -> bool {
+    let host = |u: &str| tauri::Url::parse(u).ok()?.host_str().map(str::to_owned);
+    host(a).is_some_and(|h| host(b).is_some_and(|o| o == h))
+}
+
+/// `asked` is about to load over https as `to`: give up on that when it
+/// fails or takes too long.
+fn secure_first(
+    core: &ICoreWebView2,
+    s: &Arc<Shared>,
+    tab: TabId,
+    generation: u64,
+    asked: &str,
+    to: &str,
+) {
+    let key = (tab.0, generation);
+    SECURED.with(|m| {
+        m.borrow_mut().insert(
+            key,
+            Secured {
+                asked: asked.to_owned(),
+                to: to.to_owned(),
+                started: false,
+            },
+        )
+    });
+    let (core, s, to) = (core.clone(), s.clone(), to.to_owned());
+    post_ui_local_delayed(SECURE_WAIT_MS, move || {
+        let late = SECURED.with(|m| m.borrow().get(&key).is_some_and(|p| p.to == to));
+        // Arrived, but still loading its pictures: fine.
+        if !late || s.is_committed(tab, generation) {
+            SECURED.with(|m| m.borrow_mut().remove(&key));
+            return;
+        }
+        let _ = unsafe { core.Stop() };
+        secure_failed(&core, &s, tab, generation);
+    });
+}
+
+/// A load ended: did the secure try fail?
+fn secure_done(
+    core: &ICoreWebView2,
+    s: &Arc<Shared>,
+    tab: TabId,
+    generation: u64,
+    ok: bool,
+    status: i32,
+) {
+    let key = (tab.0, generation);
+    if !SECURED.with(|m| m.borrow().get(&key).is_some_and(|p| p.started)) {
+        return;
+    }
+    // No encryption there (0), certificate problems, unreachable, timed out,
+    // refused, reset. (Not: an HTTP error page, a name that does not exist,
+    // a stop, or 9: the load became a download.)
+    if !ok && matches!(status, 0..=8 | 10..=12 | 15 | 16) {
+        secure_failed(core, s, tab, generation);
+    } else {
+        SECURED.with(|m| m.borrow_mut().remove(&key));
+    }
+}
+
+fn secure_failed(core: &ICoreWebView2, s: &Arc<Shared>, tab: TabId, generation: u64) {
+    if let Some(p) = SECURED.with(|m| m.borrow_mut().remove(&(tab.0, generation)))
+        && s.is_current(tab, generation)
+    {
+        hold(core, s, tab, generation, p.asked, "http".into());
+    }
+}
+
+/// Tell the shell a load was held back; the tab's history goes back to the
+/// page it still shows.
+fn hold(
+    core: &ICoreWebView2,
+    s: &Arc<Shared>,
+    tab: TabId,
+    generation: u64,
+    url: String,
+    reason: String,
+) {
+    let shown = string(|p| unsafe { core.Source(p) });
+    s.held(tab, generation, &shown);
+    let s = s.clone();
+    // Not from inside WebView2's own callback.
+    post_ui_local(move || {
+        s.emit(EngineEvent::LoadingChanged {
+            tab,
+            loading: false,
+        });
+        s.emit(EngineEvent::NavigationHeld { tab, url, reason });
+    });
 }
 
 thread_local! {
@@ -1448,6 +1682,83 @@ pub(crate) fn clear_cookies(
     keep: Vec<String>,
     done: impl FnOnce(usize) + Send + 'static,
 ) {
+    delete_cookies(
+        view,
+        move |domain| !keep.iter().any(|k| on_site(domain, k)),
+        done,
+    );
+}
+
+/// `host` is `site` or one of its subdomains.
+fn on_site(host: &str, site: &str) -> bool {
+    host.strip_suffix(site)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// Delete the cookies of `site` and its subdomains.
+pub(crate) fn clear_site_cookies(
+    view: &tauri::Webview,
+    site: String,
+    done: impl FnOnce(usize) + Send + 'static,
+) {
+    delete_cookies(view, move |domain| on_site(domain, &site), done);
+}
+
+/// Permissions of `site` back to "ask".
+pub(crate) fn forget_site_permissions(
+    view: &tauri::Webview,
+    shared: Arc<Shared>,
+    tab: TabId,
+    site: String,
+) {
+    let v = view.clone();
+    let _ = view.with_webview(move |pw| unsafe {
+        let Some(profile) = pw
+            .controller()
+            .CoreWebView2()
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_13>().ok())
+            .and_then(|c| c.Profile().ok())
+            .and_then(|p| p.cast::<ICoreWebView2Profile4>().ok())
+        else {
+            return;
+        };
+        let h =
+            GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |_, list| {
+                let Some(list) = list else { return Ok(()) };
+                let mut n = 0u32;
+                let _ = list.Count(&mut n);
+                for i in 0..n {
+                    let Ok(p) = list.GetValueAtIndex(i) else {
+                        continue;
+                    };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    let _ = p.PermissionKind(&mut kind);
+                    let origin = string(|x| p.PermissionOrigin(x));
+                    let ours = tauri::Url::parse(&origin)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| on_site(h, &site)))
+                        .unwrap_or(false);
+                    let name = PERMISSION_KINDS.iter().find(|(k, _)| *k == kind.0);
+                    if let Some((_, name)) = name.filter(|_| ours) {
+                        let (v, shared) = (v.clone(), shared.clone());
+                        // Outside this handler: a nested call does not complete.
+                        super::post_ui_delayed(20, move || {
+                            set_site_permission(&v, shared, tab, &origin, name, "ask");
+                        });
+                    }
+                }
+                Ok(())
+            }));
+        let _ = profile.GetNonDefaultPermissionSettings(&h);
+    });
+}
+
+fn delete_cookies(
+    view: &tauri::Webview,
+    gone: impl Fn(&str) -> bool + Send + 'static,
+    done: impl FnOnce(usize) + Send + 'static,
+) {
     let _ = view.with_webview(move |pw| unsafe {
         let Some(manager) = pw
             .controller()
@@ -1461,7 +1772,7 @@ pub(crate) fn clear_cookies(
         };
         let m2 = manager.clone();
         let h = webview2_com::GetCookiesCompletedHandler::create(Box::new(move |_, list| {
-            let mut gone = 0;
+            let mut deleted = 0;
             if let Some(list) = list {
                 let mut n = 0u32;
                 let _ = list.Count(&mut n);
@@ -1472,16 +1783,13 @@ pub(crate) fn clear_cookies(
                     let domain = string(|p| c.Domain(p))
                         .trim_start_matches('.')
                         .to_ascii_lowercase();
-                    let kept = keep
-                        .iter()
-                        .any(|k| domain == *k || domain.ends_with(&format!(".{k}")));
-                    if !kept && m2.DeleteCookie(&c).is_ok() {
-                        gone += 1;
+                    if gone(&domain) && m2.DeleteCookie(&c).is_ok() {
+                        deleted += 1;
                     }
                 }
-                super::trace(&format!("[cookies] {n} found, {gone} deleted"));
+                super::trace(&format!("[cookies] {n} found, {deleted} deleted"));
             }
-            done(gone);
+            done(deleted);
             Ok(())
         }));
         // An empty URI lists every cookie of the profile.
@@ -1829,12 +2137,15 @@ fn post_ui_local(f: impl FnOnce() + 'static) {
 /// [`post_ui_local`] after `ms` milliseconds.
 fn post_ui_local_delayed(ms: u64, f: impl FnOnce() + 'static) {
     thread_local! {
-        static JOBS: RefCell<Vec<Box<dyn FnOnce()>>> = RefCell::new(Vec::new());
+        static JOBS: RefCell<std::collections::HashMap<u64, Box<dyn FnOnce()>>> =
+            RefCell::new(std::collections::HashMap::new());
+        static NEXT: Cell<u64> = const { Cell::new(0) };
     }
-    JOBS.with(|j| j.borrow_mut().push(Box::new(f)));
-    super::post_ui_delayed(ms, || {
-        let jobs = JOBS.with(|j| std::mem::take(&mut *j.borrow_mut()));
-        for job in jobs {
+    // Each job at its own time: a waiting one must not run with the next.
+    let id = NEXT.with(|n| n.replace(n.get() + 1));
+    JOBS.with(|j| j.borrow_mut().insert(id, Box::new(f)));
+    super::post_ui_delayed(ms, move || {
+        if let Some(job) = JOBS.with(|j| j.borrow_mut().remove(&id)) {
             job();
         }
     });
@@ -2452,6 +2763,10 @@ fn mem_query(job: MemJob) {
             .filter_map(|(t, pid)| Some((*t, bytes.get(pid)? / sharing[pid].max(1))))
             .collect();
         *super::lock(&a.3.tab_mem) = mem;
+        *super::lock(&a.3.tab_pid) = tabs
+            .iter()
+            .map(|(t, pid)| (*t, (*pid, sharing[pid].max(1))))
+            .collect();
     };
     for env in envs {
         let a = acc.clone();
@@ -2467,6 +2782,22 @@ fn mem_query(job: MemJob) {
         if unsafe { env.GetProcessExtendedInfos(&handler) }.is_err() {
             finish_one(&acc);
         }
+    }
+}
+
+/// Processor time a process has used so far (100 ns).
+pub(crate) fn cpu_time(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let of = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut made, mut end, mut kernel, mut user) = Default::default();
+        let ok = GetProcessTimes(h, &mut made, &mut end, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| of(kernel) + of(user))
     }
 }
 
@@ -2507,6 +2838,16 @@ fn apply_motion(core: &ICoreWebView2) {
         None => r#"{"features":[]}"#,
     };
     call(core, "Emulation.setEmulatedMedia", params, |_| {});
+}
+
+/// A dsurf page loading ahead of its tab: the motion choice, as in a tab.
+pub(crate) fn prepare_ui_view(view: &tauri::Webview) {
+    note_ui_tab(view.label());
+    let _ = view.with_webview(|pw| {
+        if let Ok(core) = unsafe { pw.controller().CoreWebView2() } {
+            apply_motion(&core);
+        }
+    });
 }
 
 /// Remember a UI tab's view, for [`motion_changed`].

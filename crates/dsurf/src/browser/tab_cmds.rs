@@ -446,6 +446,26 @@ impl Browser {
                 }
                 false
             }
+            // Settings › Spaces: a rule typed in.
+            "route_add" => {
+                let host = crate::prefs::site_host(&vs(v, "site"));
+                let ws = vs(v, "space");
+                let known = self
+                    .windows
+                    .values()
+                    .any(|m| m.workspaces.iter().any(|s| s.name == ws));
+                if host.is_empty() || host.contains(char::is_whitespace) || !known {
+                    self.toast(engine, window, "Type a site, like jira.example.com");
+                    return Some(false);
+                }
+                self.routes.retain(|(site, _)| *site != host);
+                self.toast(engine, window, &format!("{host} will open in {ws}"));
+                self.routes.push((host, ws));
+                self.save_routes();
+                self.refresh_settings(engine);
+                self.dirty.insert(window);
+                false
+            }
             "history_search" | "history_recent" => {
                 let q = Value::String(text.to_owned());
                 let key = self.win_profile(window);

@@ -42,6 +42,7 @@ pub(crate) use calendar::ics_utc;
 pub use open_tabs::stale_count;
 pub use page_notes::NoteIndex;
 pub(crate) use sync::{open_text, seal_text};
+mod day;
 mod debug_cmds;
 mod extensions;
 mod extras;
@@ -52,10 +53,12 @@ mod notes;
 mod open_tabs;
 mod page_cmds;
 mod page_notes;
+mod page_tools;
 mod pagetext;
 mod panels;
 mod passwords;
 mod shared;
+mod site_guard;
 mod site_prefs;
 mod stores;
 mod suggest;
@@ -466,6 +469,19 @@ pub struct Browser {
     private_windows: HashSet<WindowId>,
     /// Little windows: one page, small, the sidebar folded to an edge.
     little: HashSet<WindowId>,
+    /// Warning pages (dsurf tabs) → the load each one asks about.
+    held: HashMap<TabId, site_guard::Held>,
+    /// Page scripts whose answer is on the way.
+    tool_calls: HashMap<dsurf_engine::CallId, page_tools::ToolCall>,
+    /// Highlights by profile, read on first use.
+    marks: HashMap<String, page_tools::Marks>,
+    /// Tabs turned down (percent).
+    volumes: HashMap<TabId, u8>,
+    /// The screenshot and the article their pages show.
+    shot: Value,
+    article: Value,
+    /// Library section to show at the next push.
+    library_tab: String,
     /// "Updated to x.y.z" shown (once per run).
     update_announced: bool,
     private_profile: Option<ProfileId>,
@@ -607,6 +623,7 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "agent.html" => (include_bytes!("../ui/agent.html"), "text/html"),
         "agent.css" => (include_bytes!("../ui/agent.css"), "text/css"),
         "theme.css" => (include_bytes!("../ui/theme.css"), "text/css"),
+        "lang.js" => (include_bytes!("../ui/lang.js"), "text/javascript"),
         "theme.js" => (include_bytes!("../ui/theme.js"), "text/javascript"),
         "md.js" => (include_bytes!("../ui/md.js"), "text/javascript"),
         "when.js" => (include_bytes!("../ui/when.js"), "text/javascript"),
@@ -639,6 +656,15 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "gen/pick.js" => (include_bytes!("../ui/gen/pick.js"), "text/javascript"),
         "gen/menu.js" => (include_bytes!("../ui/gen/menu.js"), "text/javascript"),
         "gen/whatsnew.js" => (include_bytes!("../ui/gen/whatsnew.js"), "text/javascript"),
+        "gen/warn.js" => (include_bytes!("../ui/gen/warn.js"), "text/javascript"),
+        "gen/warn.css" => (include_bytes!("../ui/gen/warn.css"), "text/css"),
+        "gen/tools.js" => (include_bytes!("../ui/gen/tools.js"), "text/javascript"),
+        "gen/library.css" => (include_bytes!("../ui/gen/library.css"), "text/css"),
+        "gen/tools.css" => (include_bytes!("../ui/gen/tools.css"), "text/css"),
+        "shot.html" => (include_bytes!("../ui/shot.html"), "text/html"),
+        "article.html" => (include_bytes!("../ui/article.html"), "text/html"),
+        "day.html" => (include_bytes!("../ui/day.html"), "text/html"),
+        "warn.html" => (include_bytes!("../ui/warn.html"), "text/html"),
         "whatsnew.html" => (include_bytes!("../ui/whatsnew.html"), "text/html"),
         // The release notes, shown by What's new.
         "changelog.md" => (
@@ -1830,6 +1856,13 @@ impl Browser {
             full_shot_calls: HashMap::new(),
             private_windows: HashSet::new(),
             little: HashSet::new(),
+            held: HashMap::new(),
+            tool_calls: HashMap::new(),
+            marks: HashMap::new(),
+            volumes: HashMap::new(),
+            shot: Value::Null,
+            article: Value::Null,
+            library_tab: String::new(),
             update_announced: false,
             private_profile: None,
             save_page_calls: HashMap::new(),
@@ -2602,6 +2635,9 @@ impl Browser {
                 }
             }
             "translate_page" => self.translate_page(engine, tab),
+            c @ ("highlight" | "highlights_clear" | "fill_details") => {
+                self.run_page_tools(engine, window, c, &Value::Null, Some(tab));
+            }
             _ => {}
         }
     }
@@ -3698,6 +3734,8 @@ impl Browser {
                         let _ = tx.send((tab, TAB_CLOSED.to_owned(), Value::Null));
                     }
                 }
+                self.held_closed(engine, tab);
+                self.volumes.remove(&tab);
                 self.meta.remove(&tab);
                 self.playing.remove(&tab);
                 self.openers.remove(&tab);
@@ -3809,6 +3847,8 @@ impl Browser {
                         self.thumbs
                             .insert(tab, format!("data:image/jpeg;base64,{data}"));
                     }
+                } else if let Some(c) = self.tool_calls.remove(&call) {
+                    self.on_tool_result(engine, c, result.ok());
                 } else if let Some(tab) = self.translate_calls.remove(&call) {
                     self.on_translate_text(engine, tab, result.ok());
                 } else if let Some(tab) = self.pip_calls.remove(&call) {
@@ -3971,6 +4011,10 @@ impl Browser {
                 self.show_page_menu(engine, tab, id, &items, (x, y));
                 false
             }
+            EngineEvent::NavigationHeld { tab, url, reason } => {
+                self.on_held(engine, tab, url, reason);
+                false
+            }
             EngineEvent::SitePermissions { tab, list } => {
                 self.site_perms_last.clone_from(&list);
                 if let Some(w) = self.window_of(tab) {
@@ -4130,6 +4174,9 @@ impl Browser {
             }
             EngineEvent::LoadingChanged { tab, loading } => {
                 self.meta.entry(tab).or_default().loading = loading;
+                if !loading {
+                    self.tools_loaded(engine, tab);
+                }
                 // A new page starts outside any call the last one was in.
                 if loading {
                     engine.set_in_call(tab, false);
@@ -4451,6 +4498,7 @@ impl Browser {
             }
             "ready" => {
                 UI_READY.with(|r| *r.borrow_mut().entry(window).or_default() += 1);
+                self.prepare_start(engine, window);
                 self.icons.forget_window(window);
                 self.send_icons(engine, window);
                 crate::perf::sidebar_ready();
@@ -5054,6 +5102,15 @@ impl Browser {
                 if let Some(changed) = self.run_open_tabs(engine, window, c, v) {
                     return changed;
                 }
+                if let Some(changed) = self.run_site_guard(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_page_tools(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_day(engine, window, c, v, tab) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_extras(engine, window, c, v, tab) {
                     return changed;
                 }
@@ -5192,8 +5249,24 @@ impl Browser {
     }
 
     fn push_state(&self, engine: &WebEngine, window: WindowId) {
-        let Some(m) = self.windows.get(&window) else {
+        let script = self.state_script(engine, window);
+        if script.is_empty() {
             return;
+        }
+        engine.ui_execute(window, &script);
+        engine.float_execute(window, &script);
+        engine.menu_execute(window, &script);
+        engine.dock_execute(window, &script);
+        if engine.topbar_visible(window) {
+            engine.topbar_execute(window, &script);
+        }
+    }
+
+    /// The call that gives a dsurf page the state of `window` ("" = the
+    /// window is gone).
+    fn state_script(&self, engine: &WebEngine, window: WindowId) -> String {
+        let Some(m) = self.windows.get(&window) else {
+            return String::new();
         };
         let tabs =
             |v: &[TabId]| -> Vec<Value> { v.iter().map(|t| self.tab_json(engine, *t)).collect() };
@@ -5239,6 +5312,8 @@ impl Browser {
             "active": active.map(|t| t.0),
             "active_page": active.and_then(|t| engine.ui_tab_page(t)),
             "page_notes": active_state.as_ref().map(|s| self.page_notes_json(window, &s.current().url)),
+            "in_call": m.all_tabs().iter().any(|t| engine.is_in_call(*t)),
+            "highlights": active_state.as_ref().map_or(0, |s| self.marks_count(&m.workspace().profile, &s.current().url)),
             "tab_sets": self.tab_sets_json(&m.workspace().profile, true),
             "nav": active_state.as_ref().map(|s| json!({
                 "url": s.current().url,
@@ -5307,14 +5382,7 @@ impl Browser {
             "prof": crate::perf::prof_on(),
             "present": self.presenting.get(&window).map(|p| p.0),
         });
-        let script = format!("window.dsurf && dsurf.update({state})");
-        engine.ui_execute(window, &script);
-        engine.float_execute(window, &script);
-        engine.menu_execute(window, &script);
-        engine.dock_execute(window, &script);
-        if engine.topbar_visible(window) {
-            engine.topbar_execute(window, &script);
-        }
+        format!("window.dsurf && dsurf.update({state})")
     }
 }
 
@@ -5391,6 +5459,34 @@ mod reader_prefs_tests {
 
 #[cfg(test)]
 mod ui_command_tests {
+    /// A screen that names a file nobody serves shows up without its style.
+    #[test]
+    fn every_file_a_screen_names_is_served() {
+        for page in [
+            "index", "float", "settings", "library", "warn", "shot", "article", "day", "start",
+            "notes", "tasks", "calendar", "hub", "work", "whatsnew", "welcome",
+        ] {
+            let Some((html, _)) = super::ui_file(&format!("{page}.html")) else {
+                continue;
+            };
+            let html = String::from_utf8(html).unwrap();
+            for part in html.split(['"', '\'']) {
+                let file = part.ends_with(".css") || part.ends_with(".js");
+                if file && !part.contains([' ', '<', ':']) {
+                    assert!(super::ui_file(part).is_some(), "{page}.html names {part}");
+                }
+            }
+            // The built style of a screen must be linked by it.
+            if html.contains("gen/tools.js") {
+                assert!(html.contains("gen/tools.css"), "{page}.html");
+            }
+            let own = format!("gen/{page}.css");
+            if super::ui_file(&own).is_some() {
+                assert!(html.contains(&own), "{page}.html does not link {own}");
+            }
+        }
+    }
+
     use std::path::Path;
 
     fn read(dir: &Path, ext: &[&str], out: &mut Vec<(String, String)>) {

@@ -19,6 +19,8 @@ class Settings {
   query = $state("");
   /** Open tabs with memory and last use (Open Tabs pane). */
   tabs = $state.raw(null as Json[] | null);
+  /** Tabs making sound, in every window. */
+  sounds = $state.raw([] as Json[]);
   passwords = $state.raw(null as Json[] | null);
   sitePerms = $state.raw(null as Json[] | null);
   agentLog = $state.raw(null as Json[] | null);
@@ -62,6 +64,7 @@ export const PANES: [string, string, string, string][] = [
   ["agent", "sparkle", "AI Agent", "AI"],
   ["privacy", "shield-check", "Privacy & Shields", "Privacy and data"],
   ["passwords", "key", "Passwords", "Privacy and data"],
+  ["details", "identification-card", "Your Details", "Privacy and data"],
   ["profiles", "users", "Profiles", "Privacy and data"],
   ["sync", "arrows-clockwise", "Sync", "Privacy and data"],
   ["import", "tray-arrow-down", "Import Data", "Privacy and data"],

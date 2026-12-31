@@ -118,7 +118,7 @@ fn first_link(text: &str) -> Option<&str> {
 
 /// (site, page) of an address, without what does not change the page:
 /// "www.", a jump to a heading, campaign tags, a slash at the end.
-fn page_key(url: &str) -> Option<(String, String)> {
+pub(super) fn page_key(url: &str) -> Option<(String, String)> {
     let site = omnibox::host_of(url)?
         .trim_start_matches("www.")
         .to_ascii_lowercase();

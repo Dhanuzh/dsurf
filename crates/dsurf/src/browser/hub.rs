@@ -437,7 +437,7 @@ impl Browser {
         }
     }
 
-    fn time_report(&self, key: &str) -> Value {
+    pub(super) fn time_report(&self, key: &str) -> Value {
         let log: TimeLog = std::fs::read(self.time_path(key))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -703,6 +703,7 @@ impl Browser {
             // start page
             "start_ready" => {
                 self.push_state(engine, window);
+                engine.prepared_execute(window, &self.state_script(engine, window));
                 self.push_start(engine, window);
                 false
             }
@@ -745,7 +746,7 @@ impl Browser {
         engine.dock_execute(window, &format!("window.dsurf && dsurf.hub({data})"));
     }
 
-    fn push_start(&mut self, engine: &WebEngine, window: WindowId) {
+    pub(super) fn push_start(&mut self, engine: &WebEngine, window: WindowId) {
         let key = self.win_profile(window);
         let top = self.stores.get(&key).history.top_sites(8);
         let works: Vec<Value> = self
@@ -800,13 +801,18 @@ impl Browser {
             "time": self.time_report(&key)["total"],
             "now": now_secs(),
         });
-        engine.dock_execute(window, &format!("window.dsurf && dsurf.start({data})"));
+        let script = format!("window.dsurf && dsurf.start({data})");
+        engine.dock_execute(window, &script);
+        engine.prepared_execute(window, &script);
     }
 
     /// Due-task reminders and focus end (periodic tick).
     pub(super) fn hub_tick(&mut self, engine: &mut WebEngine) {
         let now = now_secs();
-        if let Some(f) = &self.focus
+        // In a call: focus and task alerts come when it is over.
+        let quiet = self.quiet_now(engine);
+        if !quiet
+            && let Some(f) = &self.focus
             && f.until <= now
         {
             self.focus = None;
@@ -826,6 +832,9 @@ impl Browser {
         keys.extend(prefs::with(|p| {
             p.profiles.iter().map(|x| x.id.clone()).collect::<Vec<_>>()
         }));
+        if quiet {
+            keys.clear();
+        }
         for key in keys {
             let mut tasks = self.load_tasks(&key);
             let mut changed = false;

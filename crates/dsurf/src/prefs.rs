@@ -140,6 +140,25 @@ pub struct Prefs {
     pub clear_cookies_on_exit: bool,
     /// Sites whose cookies stay when `clear_cookies_on_exit` is on.
     pub keep_cookies: Vec<String>,
+    /// Try `http` addresses over `https` first, and ask before opening a
+    /// site that has no secure connection.
+    pub https_first: bool,
+    /// Sites opened without encryption after asking.
+    pub http_sites: Vec<String>,
+    /// Warn about dangerous sites and lookalike addresses.
+    pub warn_sites: bool,
+    /// Language of dsurf's own screens ("" = English).
+    pub language: String,
+    /// The user's own name, address, email… for "Fill in my details".
+    pub details: BTreeMap<String, String>,
+    /// Joining a meeting opens a note for it.
+    pub meeting_notes: bool,
+    /// Task and focus alerts wait until a call is over.
+    pub call_quiet: bool,
+    /// Offer the day's summary at this hour (0 = no).
+    pub day_summary_hour: u32,
+    /// Downloads go into folders: "" (no), "type" or "site".
+    pub download_sort: String,
     // ---- Glance
     pub glance: bool,
     /// "alt" | "ctrl" | "shift" | "meta".
@@ -258,6 +277,15 @@ impl Default for Prefs {
             site_zoom: BTreeMap::new(),
             clear_cookies_on_exit: false,
             keep_cookies: Vec::new(),
+            https_first: true,
+            http_sites: Vec::new(),
+            warn_sites: true,
+            language: String::new(),
+            details: BTreeMap::new(),
+            meeting_notes: true,
+            call_quiet: true,
+            day_summary_hour: 0,
+            download_sort: String::new(),
             sleep_30_migrated: true,
             glance: true,
             glance_trigger: "alt".into(),
@@ -417,7 +445,17 @@ impl Prefs {
         if self.search_engine == "custom" && !self.custom_search.contains("{q}") {
             self.search_engine = "duckduckgo".into();
         }
-        self.ui_font_size = self.ui_font_size.clamp(11, 18);
+        self.ui_font_size = self.ui_font_size.clamp(11, 20);
+        if !matches!(
+            self.language.as_str(),
+            "" | "ta" | "hi" | "es" | "fr" | "de"
+        ) {
+            self.language.clear();
+        }
+        self.day_summary_hour = self.day_summary_hour.min(23);
+        if !matches!(self.download_sort.as_str(), "" | "type" | "site") {
+            self.download_sort.clear();
+        }
         if !matches!(self.meeting_notice, 0 | 1 | 5 | 10) {
             self.meeting_notice = 5;
         }
@@ -583,6 +621,9 @@ impl Prefs {
             "glance_trigger": self.glance_trigger,
             "search_suggestions": self.search_suggestions,
             "meeting_notice": self.meeting_notice,
+            "day_summary_hour": self.day_summary_hour,
+            "call_quiet": self.call_quiet,
+            "language": self.language,
         })
     }
 }

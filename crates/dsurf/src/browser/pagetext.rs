@@ -65,8 +65,24 @@ impl PageText {
         }
     }
 
+    /// Where `q` stands in the remembered text of `url`, with some words
+    /// around it.
+    pub fn snippet(&self, url: &str, q: &str) -> Option<String> {
+        let (_, text) = self.pages.get(url)?;
+        let at = text.find(&q.to_lowercase())?;
+        let from = text[..at].char_indices().rev().take(50).last();
+        let from = from.map_or(at, |(i, _)| i);
+        Some(text[from..].chars().take(130 + q.len()).collect())
+    }
+
     pub fn remove(&mut self, url: &str) {
         self.pages.remove(url);
+    }
+
+    /// Forget the text of every page of `site`.
+    pub fn forget_site(&mut self, site: &str) {
+        self.pages
+            .retain(|u, _| !crate::prefs::url_on_site(u, site));
     }
 
     pub fn clear(&mut self) {

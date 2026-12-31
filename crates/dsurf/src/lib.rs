@@ -8,6 +8,8 @@
 //!   the real web view, print the result and exit (0 = pass);
 //! - `--probe-url`: load one page, evaluate `--probe-js`, print, exit.
 
+#![recursion_limit = "256"]
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +23,7 @@ mod bgwrite;
 mod browser;
 mod control;
 mod default_browser;
+mod guard;
 mod launcher;
 mod prefs;
 mod share;
@@ -505,6 +508,7 @@ fn probe(
         accelerators: None,
         download_dir: None,
         page_hook: None,
+        nav_guard: None,
     });
     let result = (|| -> Result<serde_json::Value, String> {
         let profile = engine
@@ -848,6 +852,7 @@ fn selftest(ready: &AtomicBool, root_cache_path: PathBuf, sandboxed: bool) -> i3
         accelerators: None,
         download_dir: None,
         page_hook: None,
+        nav_guard: None,
     });
     let caps = engine.capabilities();
     println!(
@@ -1082,6 +1087,7 @@ fn ui_check(root_cache_path: PathBuf, _sandboxed: bool) {
         accelerators: Some(Arc::new(browser::accelerator)),
         download_dir: Some(std::env::temp_dir().join(format!("dsurf-dl-{}", std::process::id()))),
         page_hook: Some(Arc::new(prefs::page_hook)),
+        nav_guard: Some(Arc::new(guard::check)),
     });
     engine.set_event_sink(Box::new(|event| browser::on_event(&event)));
     let profile = engine
@@ -4640,6 +4646,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
             );
         });
     }
+    guard::start(root_cache_path.join("Shields").join("guard"));
     perf::mark("window setup starts");
     let shields = shields_on.then(|| start_shields(&root_cache_path));
     perf::mark("shields loaded");
@@ -4666,6 +4673,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         accelerators: Some(Arc::new(browser::accelerator)),
         download_dir: Some(downloads_dir()),
         page_hook: Some(Arc::new(prefs::page_hook)),
+        nav_guard: Some(Arc::new(guard::check)),
     });
     engine.set_glass(prefs::with(|p| p.glass));
     engine.set_event_sink(Box::new(|event| {
@@ -4684,6 +4692,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
         }
     };
     engine.warm_pages(profile);
+    engine.set_download_sort(&prefs::with(|p| p.download_sort.clone()));
     let _ = browser::MODS_PATH.set(root_cache_path.join("chrome").join("dsurf.css"));
     vault::init(&root_cache_path);
     let _ = agent_host::MCP_CONFIG.set(root_cache_path.join("mcp-servers.json"));

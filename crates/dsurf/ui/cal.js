@@ -116,6 +116,7 @@
       for (const h of head.slice(1)) { const j = h.indexOf("="); if (j > 0) params[h.slice(0, j).toUpperCase()] = h.slice(j + 1); }
       const p = { value: line.slice(i + 1), params };
       if (name === "EXDATE") (ev.EXDATE = ev.EXDATE || []).push(p);
+      else if (name === "ATTENDEE") (ev.ATTENDEE = ev.ATTENDEE || []).push(p);
       else if (!(name in ev)) ev[name] = p;
     }
     return out.map((e) => {
@@ -141,6 +142,7 @@
         location: loc, description: desc,
         url: url && /^https?:\/\//i.test(url) ? url : null,
         link,
+        people: [...new Set([e.ORGANIZER, ...(e.ATTENDEE || [])].filter((p) => p && !/^(ROOM|RESOURCE)$/i.test(p.params.CUTYPE || "")).map((p) => (p.params.CN || p.value.replace(/^mailto:/i, "")).replace(/^"|"$/g, "")).filter(Boolean))],
         cancelled: /CANCELLED/i.test(e.STATUS ? e.STATUS.value : "") || /^Canceled:|^Cancelled:/i.test(e.SUMMARY ? e.SUMMARY.value : ""),
         free: /TRANSPARENT/i.test(e.TRANSP ? e.TRANSP.value : ""),
         start, len, rrule: e.RRULE ? rule(e.RRULE.value) : null, exdates,
@@ -255,7 +257,7 @@
           if (o.key !== null && (e.exdates.has(o.key) || (skip && skip.has(o.key)))) continue;
           const end = o.t + e.len;
           if (end <= from && !(e.len === 0 && o.t >= from) || o.t >= to) continue;
-          out.push({ title: e.title, start: o.t, end, allDay: e.start.date, location: e.location, link: e.link, url: e.url, free: e.free, cal });
+          out.push({ title: e.title, start: o.t, end, allDay: e.start.date, location: e.location, link: e.link, url: e.url, free: e.free, people: e.people, cal });
         }
       }
     }
@@ -276,5 +278,11 @@
     if (m > 0 && m < 60) return `in ${m} min`;
     return "";
   }
-  window.dsurfCal = { parse, between, span, soon, time };
+  // What dsurf needs to join a meeting and start its note.
+  function join(o) {
+    const d = new Date(o.start), two = (n) => String(n).padStart(2, "0");
+    return { url: o.link, title: o.title, people: o.people || [], place: o.location || "", day: `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`,
+      when: `${d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}, ${span(o)}` };
+  }
+  window.dsurfCal = { join, parse, between, span, soon, time };
 })();

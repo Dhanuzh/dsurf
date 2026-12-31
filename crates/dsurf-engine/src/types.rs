@@ -206,6 +206,13 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    /// The shell's navigation guard held a load back; the tab still shows
+    /// what it showed before (nothing, if this was its first page).
+    NavigationHeld {
+        tab: TabId,
+        url: String,
+        reason: String,
+    },
     TitleChanged {
         tab: TabId,
         title: String,

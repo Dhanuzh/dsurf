@@ -8,6 +8,9 @@ class Library {
   /** Set after the first switch, so the pane rises in. */
   switched = $state(0);
   toast = $state("");
+  /** Tabs that hold the words `hitsFor`. */
+  hits = $state.raw<Json[]>([]);
+  hitsFor = $state("");
 }
 export const lib = new Library();
 

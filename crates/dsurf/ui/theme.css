@@ -21,11 +21,11 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, monospace;
   --ui-font: 13px;
   /* text sizes: nothing sets a size the scale does not name */
-  --t-caption: 11px;   /* hints, counts, timestamps */
-  --t-label: 12px;     /* secondary lines, small controls */
-  --t-body: 13px;      /* rows, fields, buttons */
-  --t-title: 14px;     /* panel and section titles */
-  --t-reading: 15px;   /* text set to be read */
+  --t-caption: calc(var(--ui-font, 13px) - 2px);   /* hints, counts, timestamps */
+  --t-label: calc(var(--ui-font, 13px) - 1px);     /* secondary lines, small controls */
+  --t-body: var(--ui-font, 13px);      /* rows, fields, buttons */
+  --t-title: calc(var(--ui-font, 13px) + 1px);     /* panel and section titles */
+  --t-reading: calc(var(--ui-font, 13px) + 2px);   /* text set to be read */
 
   /* graphite ladder (dark is the base) */
   --bg: #1f1f22;          /* chrome */
@@ -304,3 +304,23 @@ kbd, .kbd-chip { font: 500 11px var(--font); background: var(--hover); color: va
 
 /* Read out by screen readers, not drawn. */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* Windows high contrast ("Contrast themes"): the system's own colours, and
+   lines where dsurf otherwise tells things apart by shade. */
+@media (forced-colors: active) {
+  :root { --bg: Canvas; --text: CanvasText; --text-2: CanvasText; --muted: CanvasText; --icon: ButtonText; --border: CanvasText; --border-strong: CanvasText; --accent: Highlight; --on-accent: HighlightText; }
+  button, .btn, .input, select, textarea, .card, .group, .toast, .item, .tab { border: 1px solid; border-color: ButtonBorder; }
+  button:hover, .item:hover, .tab:hover { outline: 2px solid Highlight; outline-offset: -2px; }
+  :focus-visible { outline: 3px solid Highlight !important; outline-offset: -1px; }
+  [aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], [aria-current], .item.sel, .tab.active, .btn.primary { forced-color-adjust: none; background: Highlight !important; color: HighlightText !important; }
+  [aria-selected="true"] *, [aria-pressed="true"] *, .item.sel *, .tab.active *, .btn.primary * { color: HighlightText !important; }
+  :disabled { color: GrayText !important; border-color: GrayText !important; }
+  .dot, .swatch, .art, .fav img { forced-color-adjust: none; }
+  .ic, .ic svg, svg { fill: currentColor; }
+  .grain { display: none; }
+  html, body { background: Canvas !important; }
+  .switch, .toggle, [role="switch"] { forced-color-adjust: none; border: 2px solid ButtonText !important; background: ButtonFace !important; }
+  .switch::after { background: ButtonText !important; top: 0; left: 0; }
+  [role="switch"][aria-checked="true"], input[type="checkbox"]:checked { background: Highlight !important; border-color: Highlight !important; }
+  .switch:checked::after { background: HighlightText !important; }
+}

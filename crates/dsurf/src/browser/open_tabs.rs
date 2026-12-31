@@ -166,6 +166,7 @@ impl Browser {
     fn push_tab_list(&self, engine: &WebEngine, window: WindowId) {
         let now = now_secs();
         let mut list = Vec::new();
+        let cpu = engine.tab_cpu();
         for (w, m) in self.own_windows() {
             let visible = m.visible();
             for t in m.all_tabs() {
@@ -183,6 +184,7 @@ impl Browser {
                 j["window"] = json!(w.0);
                 j["space"] = json!(space);
                 j["loose"] = json!(loose);
+                j["cpu"] = json!(cpu.get(&t));
                 j["visible"] = json!(visible.contains(&t));
                 j["idle"] = json!(if seen == 0 || visible.contains(&t) {
                     0

@@ -77,6 +77,15 @@ impl ProfileStore {
         }
     }
 
+    /// Drop the page text and icon of `site`.
+    pub fn forget_site_text(&mut self, site: &str) {
+        self.page_text.forget_site(site);
+        self.page_text_dirty += 1;
+        self.favicons
+            .retain(|(h, _)| h != site && !h.ends_with(&format!(".{site}")));
+        self.favicons_dirty += 1;
+    }
+
     /// Remember `icon` as the icon of `host` (https icons only).
     pub fn note_favicon(&mut self, host: &str, icon: &str) {
         let host = host.trim_start_matches("www.");

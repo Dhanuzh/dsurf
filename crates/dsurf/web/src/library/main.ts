@@ -8,7 +8,11 @@ import { api } from "../lib/bridge";
 let toastTimer = 0;
 window.dsurf = {
   update(state: unknown) { dsurfTheme.apply(state); },
-  library(data: Json) { lib.L = data; },
+  library(data: Json) { lib.L = data; if (data.tab && data.tab !== lib.tab) { lib.tab = data.tab; lib.switched++; } },
+  // Find in open tabs: null starts a new search, then one call per tab.
+  tabHits(q: string, hit: Json) {
+    if (!hit) { lib.hitsFor = q; lib.hits = []; } else if (q === lib.hitsFor) lib.hits = [...lib.hits.filter((h) => h.id !== hit.id), hit];
+  },
   // Live download progress while the page is open.
   downloads(list: Json[]) { if (lib.L) lib.L = { ...lib.L, downloads: list }; },
   // Ctrl+J: open at a section (history, bookmarks, downloads…).

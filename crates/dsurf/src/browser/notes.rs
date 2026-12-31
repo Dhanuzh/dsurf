@@ -74,6 +74,11 @@ fn join(folder: &str, title: &str) -> String {
     }
 }
 
+/// The file of the note `rel`.
+pub(super) fn notes_file(dir: &Path, rel: &str) -> PathBuf {
+    file_of(dir, rel)
+}
+
 fn file_of(dir: &Path, rel: &str) -> PathBuf {
     let (folder, title) = split_name(rel);
     let mut p = dir.to_path_buf();

@@ -162,9 +162,11 @@ export function build(): void {
     setItems(list
       .filter((b) => !q || (b.title || "").toLowerCase().includes(q) || (b.url || "").toLowerCase().includes(q))
       .slice(0, 200)
-      .map((b): Item => b.folder
+      .flatMap((b): Item[] => [b.folder
         ? { group: bmFolder.title, text: b.title, icon: "folder-simple", run: () => api("bookmark_folder", { id: b.id }) }
-        : { group: bmFolder.title, text: b.title || b.url, sub: noWww(b.url), fav: { url: b.url, favicon: "" }, run: (alt) => go(b.url, alt) }));
+        : { group: bmFolder.title, text: b.title || b.url, sub: noWww(b.url), fav: { url: b.url, favicon: "" }, run: (alt) => go(b.url, alt) },
+        // Saved for reading without internet.
+        ...(b.offline ? [{ group: bmFolder.title, text: `Read offline: ${b.title || b.url}`, icon: "books", run: () => api("article_open", { url: b.url }) }] : [])]));
     return;
   }
   if (mode === "keys") {

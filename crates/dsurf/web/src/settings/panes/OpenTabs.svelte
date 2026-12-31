@@ -11,15 +11,16 @@
   import { onMount } from "svelte";
 
   const WEEK = 7 * 86400;
-  let sort = $state<"mem" | "idle">("mem");
+  let sort = $state<"mem" | "idle" | "cpu">("mem");
   onMount(() => {
-    api("tab_list");
-    const t = setInterval(() => { if (!document.hidden) api("tab_list"); }, 5000);
+    const ask = () => { api("tab_list"); api("sound_list"); };
+    ask();
+    const t = setInterval(() => { if (!document.hidden) ask(); }, 3000);
     return () => clearInterval(t);
   });
 
   const all = $derived(app.tabs || []);
-  const list = $derived([...all].sort((a, b) => (sort === "mem" ? (b.mem || 0) - (a.mem || 0) : b.idle - a.idle) || a.id - b.id));
+  const list = $derived([...all].sort((a, b) => (sort === "cpu" ? (b.cpu || 0) - (a.cpu || 0) : sort === "mem" ? (b.mem || 0) - (a.mem || 0) : b.idle - a.idle) || a.id - b.id));
   const total = $derived(all.reduce((n, t) => n + (t.mem || 0), 0));
   const stale = $derived(all.filter((t) => t.loose && t.idle > WEEK && !t.playing && !t.call));
 
@@ -36,6 +37,7 @@
     const asleep = t.lifecycle === "discarded";
     return [
       asleep ? "Unloaded" : t.mem ? size(t.mem) : "Memory not measured yet",
+      typeof t.cpu === "number" ? `${t.cpu < 0.1 ? "0" : t.cpu.toFixed(1)}% processor` : "",
       t.call ? "In a call" : t.playing ? "Playing sound" : "",
       t.visible ? "On screen" : t.idle ? `Used ${ago(t.idle)}` : "",
       t.space,
@@ -55,9 +57,25 @@
     </Row>
   </div>
 {/if}
+{#if app.sounds.length}
+  <h2>Sound</h2>
+  <div class="group">
+    {#each app.sounds as t (t.id)}
+      <div class="row tabrow" use:words={[`${t.title} ${t.url} sound volume mute`, app.query]}>
+        <Fav url={t.url} />
+        <div class="label"><div class="t" title={t.url}>{t.title || t.url}</div><div class="d">{t.muted ? "Muted" : t.playing ? "Playing" : "Turned down"}</div></div>
+        <div class="ctl">
+          <input class="range" type="range" min="0" max="100" step="5" value={t.volume} aria-label={`Volume of ${t.title}`} title={`${t.volume}%`} style:--fill={t.volume + "%"} oninput={(e) => { e.currentTarget.style.setProperty("--fill", e.currentTarget.value + "%"); api("sound_volume", { tab: t.id, volume: Number(e.currentTarget.value) }); }} />
+          <button class="btn" onclick={() => { api("media_mute", { tab: t.id }); api("sound_list"); }}>{t.muted ? "Unmute" : "Mute"}</button>
+        </div>
+      </div>
+    {/each}
+  </div>
+{/if}
 <div class="head">
   <h2>{all.length} open tab{all.length === 1 ? "" : "s"}{total ? ` · ${size(total)}` : ""}</h2>
   <div class="seg" role="group" aria-label="Sort by">
+    <button class="btn" aria-pressed={sort === "cpu"} onclick={() => (sort = "cpu")}>Most processor</button>
     <button class="btn" aria-pressed={sort === "mem"} onclick={() => (sort = "mem")}>Most memory</button>
     <button class="btn" aria-pressed={sort === "idle"} onclick={() => (sort = "idle")}>Longest unused</button>
   </div>
@@ -79,7 +97,7 @@
     </div>
   {/each}
 </div>
-<p class="muted">Memory is read every 20 seconds while dsurf is in front. An unloaded tab loads again when you open it, so text typed in it and not sent is lost.</p>
+<p class="muted">Processor use is that of the last few seconds; memory is read every 20 seconds while dsurf is in front. An unloaded tab loads again when you open it, so text typed in it and not sent is lost.</p>
 <div class="group">
   <Toggle key="stale_tip" title="Tell me about tabs unused for a week" desc="At most once every three days, when there are three or more. Nothing is closed unless you say so." />
 </div>

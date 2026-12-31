@@ -149,6 +149,16 @@
       else { last.delete("--space-gradient"); root.style.removeProperty("--space-gradient"); }
       setVar(root, "--grain", String(t && typeof t.texture === "number" ? clamp(t.texture, 0, 1) * 0.6 : 0));
       setVar(root, "--ui-font", (p.ui_font_size || 13) + "px");
+      // Another language: its words are loaded only then.
+      const lang = p.language || "";
+      if (window.dsurfLang) window.dsurfLang(lang);
+      else if (lang && !api._lang) {
+        const s = document.createElement("script");
+        s.src = "lang.js";
+        s.onload = () => window.dsurfLang(api._lang);
+        document.head.append(s);
+      }
+      api._lang = lang;
       const key = colors[0] + "|" + opacity + "|" + root.getAttribute("data-theme") + "|" + root.getAttribute("data-dark-style") + "|" + api.isDark();
       const tinted = designed || p.accent === "space";
       if (key + tinted !== api._bgKey) {

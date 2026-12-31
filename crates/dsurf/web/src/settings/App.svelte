@@ -13,6 +13,7 @@
   import Agent from "./panes/Agent.svelte";
   import Privacy from "./panes/Privacy.svelte";
   import Passwords from "./panes/Passwords.svelte";
+  import Details from "./panes/Details.svelte";
   import Profiles from "./panes/Profiles.svelte";
   import Sync from "./panes/Sync.svelte";
   import Import from "./panes/Import.svelte";
@@ -25,7 +26,7 @@
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const BODY: Record<string, Component<any>> = {
     look: Look, tabs: Tabs, opentabs: OpenTabs, spaces: Spaces, glance: Glance, search: Search, startup: Startup, agent: Agent,
-    privacy: Privacy, passwords: Passwords, profiles: Profiles, sync: Sync, import: Import,
+    privacy: Privacy, passwords: Passwords, details: Details, profiles: Profiles, sync: Sync, import: Import,
     extensions: Extensions, mods: Mods, shortcuts: Shortcuts, about: About,
   };
 

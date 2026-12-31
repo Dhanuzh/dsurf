@@ -12,6 +12,7 @@
   const MODES: [string, string][] = [["off", "Off"], ["standard", "Standard"], ["aggressive", "Aggressive"]];
   const keep = $derived((app.D.prefs.keep_cookies || []) as string[]);
   const dark = $derived((app.D.prefs.dark_sites || []) as string[]);
+  const httpSites = $derived((app.D.prefs.http_sites || []) as string[]);
   let keepSite = $state("");
   function addKeep(e: Event) {
     e.preventDefault();
@@ -22,6 +23,20 @@
   }
 </script>
 
+<h2>Safe browsing</h2>
+<div class="group">
+  <Toggle key="warn_sites" title="Warn about dangerous sites" desc="Asks before opening a site reported for stealing passwords or spreading harmful programs, or an address made to look like a well-known one. The lists are kept on this computer: the addresses you visit are not sent anywhere." />
+  <Toggle key="https_first" title="Secure connection first" desc="Tries every address encrypted (https) first and asks before opening a site that cannot do that. Local addresses are left alone." />
+  {#each httpSites as s (s)}
+    <Row title={s} desc="Opened without encryption" k="http not secure site">
+      <button class="btn" onclick={() => api("http_site_remove", { site: s })}>Ask again</button>
+    </Row>
+  {/each}
+  <Row title="Private DNS" desc="Hides from your network which sites you look up. Windows does this for every app: open your connection there, then “DNS server assignment”, and turn on “DNS over HTTPS”." k="secure dns doh encrypted lookup private network">
+    <button class="btn" onclick={() => api("dns_settings")}>Open Windows settings</button>
+  </Row>
+  <Row title="Forget a site" desc="Signs you out and removes its cookies, stored data, history, permissions and zoom. Open the site, then pick “Forget this site” in the command bar (Ctrl+K)." k="forget site clear cookies data delete" />
+</div>
 <h2>Shields</h2>
 <div class="group">
   <Seg key="shields_default" title="Blocking for all sites" desc="Standard blocks ads and trackers; Aggressive also blocks first-party trackers and more scripts." options={MODES} />

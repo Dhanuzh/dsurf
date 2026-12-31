@@ -205,7 +205,7 @@ fn enc(s: &str) -> String {
 }
 
 /// The bookmarks folder that holds the reading list.
-const READING_LIST: &str = "Reading list";
+pub(super) const READING_LIST: &str = "Reading list";
 
 impl Browser {
     /// Bookmark, share and import commands; `None` = not one of them.
@@ -359,6 +359,9 @@ impl Browser {
                     "reading_list",
                 );
                 self.refresh_library(engine, window);
+                if let Some(t) = t {
+                    self.keep_article(engine, window, t);
+                }
                 false
             }
             "reading_list" => {
@@ -397,7 +400,10 @@ impl Browser {
                 let items: Vec<Value> = nodes
                     .iter()
                     .take(400)
-                    .map(|n| json!({"id": n.id, "title": n.title, "url": n.url, "folder": n.url.is_none()}))
+                    .map(|n| {
+                        let offline = n.url.as_deref().is_some_and(|u| self.has_article(&key, u));
+                        json!({"id": n.id, "title": n.title, "url": n.url, "folder": n.url.is_none(), "offline": offline})
+                    })
                     .collect();
                 let data = json!({"title": title, "items": items});
                 self.open_float(engine, window, "bookmarks");

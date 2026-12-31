@@ -10,6 +10,7 @@
   import Boosts from "./Boosts.svelte";
   import Closed from "./Closed.svelte";
   import Saved from "./Saved.svelte";
+  import FindTabs from "./FindTabs.svelte";
   import { countLinks, lib } from "./state.svelte";
 
   const TABS: [string, string, string][] = [
@@ -19,8 +20,9 @@
     ["boosts", "magic-wand", "Boosts"],
     ["saved", "browsers", "Saved tabs"],
     ["closed", "arrow-counter-clockwise", "Recently closed"],
+    ["tabs", "magnifying-glass", "Find in open tabs"],
   ];
-  const VIEWS: Record<string, Component> = { history: History, bookmarks: Bookmarks, downloads: Downloads, boosts: Boosts, closed: Closed, saved: Saved };
+  const VIEWS: Record<string, Component> = { history: History, bookmarks: Bookmarks, downloads: Downloads, boosts: Boosts, closed: Closed, saved: Saved, tabs: FindTabs };
   const counts = $derived.by((): Record<string, number> => {
     const L = lib.L;
     if (!L) return {};
@@ -47,7 +49,7 @@
   <div class="lib-tabs" id="tabs" role="tablist" aria-orientation="vertical">
     {#if lib.L}
       {#each TABS as [id, ic, name] (id)}
-        <button class="lib-tab" role="tab" aria-selected={id === lib.tab} onclick={() => pick(id)}><span class="tic"><Icon name={ic} cls="sm" /></span><span>{name}</span><span class="n">{counts[id]}</span></button>
+        <button class="lib-tab" role="tab" aria-selected={id === lib.tab} onclick={() => pick(id)}><span class="tic"><Icon name={ic} cls="sm" /></span><span>{name}</span><span class="n">{counts[id] ?? ""}</span></button>
       {/each}
       <span class="grow"></span>
       <div class="lib-foot">

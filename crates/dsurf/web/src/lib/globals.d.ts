@@ -32,6 +32,8 @@ declare global {
     span(o: any): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     soon(o: any, now: number): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    join(o: any): Record<string, unknown>;
   };
   const dsurfSky: { draw(canvas: HTMLCanvasElement, scene: string, quiet: unknown): Promise<void> };
   // search.js: sites you can search by keyword, and learned picks.

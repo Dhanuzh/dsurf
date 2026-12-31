@@ -51,6 +51,14 @@
       "-", ["New note about this page", () => api("page_note"), "plus"],
     ], r.left, r.bottom + 4);
   }
+  function openMarks(e: MouseEvent) {
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    showMenu([
+      ["Go to the next one", () => api("highlight_next"), "arrow-down"],
+      ["New note from them", () => api("highlights_note"), "note-pencil"],
+      ["Remove all of this page", () => api("highlights_clear"), "trash"],
+    ], r.left, r.bottom + 4);
+  }
   const hasCal = typeof dsurfCal !== "undefined";
   // With no calendar yet, a slim "Add calendar" row (✕ hides it for good).
   let calHint = $state(localStorage.getItem("dsurf.calHint") !== "off");
@@ -396,6 +404,9 @@
     <button id="page-notes" aria-haspopup={notes.length > 1 ? "menu" : undefined} aria-label={notesHere.length ? `Note about this page: ${notesHere[0].title}${notes.length > 1 ? `, and ${notes.length - 1} more` : ""}` : `${notes.length} ${notes.length === 1 ? "note" : "notes"} about this site`} class:here={!!notesHere.length} title={notesHere.length ? "You wrote a note about this page" : "You have notes about other pages of this site"} onclick={openPageNotes}>
       <Icon name="note-pencil" cls="sm" /><span>{notesHere.length ? notesHere[0].title : notes.length === 1 ? "1 note on this site" : `${notes.length} notes on this site`}</span>{#if notesHere.length && notes.length > 1}<span class="muted">+{notes.length - 1}</span>{/if}
     </button>
+  {/if}
+  {#if S.highlights}
+    <button id="page-marks" class="here" aria-haspopup="menu" title="Text you highlighted on this page" onclick={openMarks}><Icon name="highlighter" cls="sm" /><span>{S.highlights === 1 ? "1 highlight" : `${S.highlights} highlights`}</span></button>
   {/if}
   <div id="find-bar" class="card" hidden={!sd.findOpen}>
     <Icon name="magnifying-glass" cls="sm muted-ic" />
