@@ -32,6 +32,11 @@ struct Conn {
     token: String,
     /// Session totals dcode-ai last reported: (input, output, US dollars).
     seen: (u64, u64, f64),
+    /// The folder it was started for.
+    folder: Option<String>,
+    /// It keeps the "ask before running anything" promise.
+    can_ask_first: bool,
+    wsl: bool,
 }
 
 impl Drop for Conn {
@@ -116,6 +121,59 @@ fn check_version(init: &Value, which: &str) -> Result<(), String> {
     }
 }
 
+/// Said when a page's content should go to a dcode-ai that cannot promise
+/// to ask before it runs commands.
+const OLD_FOR_PROJECTS: &str = "This dcode-ai cannot promise to ask before it runs commands, and page content must never start one. Update dcode-ai, then try again.";
+
+/// Pictures (base64 PNG) that go with a window's next message.
+static IMAGES: Mutex<std::collections::BTreeMap<WindowId, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// The panel's session: its id, its folder ("" = home), and whether this
+/// dcode-ai runs in WSL.
+pub fn session_of(window: WindowId) -> Option<(String, String, bool)> {
+    let c = CONNS.lock().ok()?;
+    let c = c.as_ref()?.get(&window)?;
+    Some((
+        c.session.clone(),
+        c.folder.clone().unwrap_or_default(),
+        c.wsl,
+    ))
+}
+
+/// Sessions the next message of a window goes on with.
+static RESUME: Mutex<std::collections::BTreeMap<WindowId, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+pub fn resume_next(window: WindowId, session: String) {
+    if let Ok(mut r) = RESUME.lock() {
+        r.insert(window, session);
+    }
+}
+
+pub fn add_image(window: WindowId, png: String) {
+    if let Ok(mut i) = IMAGES.lock() {
+        i.insert(window, png);
+    }
+}
+
+/// The session's folder, as the dcode-ai behind `cmd` names it.
+fn cwd_for(settings: &dsurf_llm::Settings, cmd: &[String]) -> String {
+    let Some(p) = settings.dcode_cwd.clone() else {
+        return "~".into();
+    };
+    if !cfg!(windows) || p.starts_with('~') {
+        p
+    } else if cmd
+        .first()
+        .is_some_and(|c| c.to_lowercase().contains("wsl"))
+    {
+        crate::browser::project::unix_path(&p)
+    } else {
+        crate::browser::project::windows_path(&p)
+    }
+}
+
 /// The command that starts dcode-ai's ACP server.
 pub fn command(settings: &dsurf_llm::Settings) -> Vec<String> {
     if let Some(c) = settings.dcode_command.clone().filter(|c| !c.is_empty()) {
@@ -144,7 +202,7 @@ fn wslenv(existing: Option<&str>) -> String {
 }
 
 impl Conn {
-    fn start(settings: &dsurf_llm::Settings) -> Result<Self, String> {
+    fn start(settings: &dsurf_llm::Settings, resume: Option<String>) -> Result<Self, String> {
         let cmd = command(settings);
         let which = describe(&cmd);
         let (program, args) = cmd.split_first().ok_or("empty dcode-ai command")?;
@@ -193,6 +251,11 @@ impl Conn {
             session: String::new(),
             token,
             seen: (0, 0, 0.0),
+            folder: settings.dcode_cwd.clone(),
+            can_ask_first: false,
+            wsl: cmd
+                .first()
+                .is_some_and(|c| c.to_lowercase().contains("wsl")),
         };
         let init = c.request(
             "initialize",
@@ -206,11 +269,28 @@ impl Conn {
         )
         .map_err(|e| format!("{e} ({which})"))?;
         check_version(&init, &which)?;
-        let cwd = settings.dcode_cwd.clone().unwrap_or_else(|| "~".into());
+        c.can_ask_first = init["agentCapabilities"]["_meta"]["dcode"]["askFirst"] == true;
+        if settings.ask_first && !c.can_ask_first {
+            return Err(OLD_FOR_PROJECTS.into());
+        }
+        let cwd = cwd_for(settings, &cmd);
+        let meta = json!({"dcode": {"askFirst": true}});
+        if let Some(id) = resume {
+            c.request(
+                "session/load",
+                json!({"sessionId": id, "cwd": cwd, "mcpServers": [], "_meta": meta}),
+                Duration::from_secs(120),
+            )
+            .map_err(|e| format!("{e} ({which})"))?;
+            // What was said before came along; it is not this run's answer.
+            while c.rx.try_recv().is_ok() {}
+            c.session = id;
+            return Ok(c);
+        }
         let r = c
             .request(
                 "session/new",
-                json!({"cwd": cwd, "mcpServers": []}),
+                json!({"cwd": cwd, "mcpServers": [], "_meta": meta}),
                 Duration::from_secs(120),
             )
             .map_err(|e| format!("{e} ({which})"))?;
@@ -299,6 +379,19 @@ pub fn run(
         let mut slot = CONNS.lock().map_err(|_| "lock")?;
         slot.get_or_insert_with(HashMap::new).remove(&window)
     };
+    // Another space's folder now: that is another session.
+    if conn
+        .as_ref()
+        .is_some_and(|c| c.folder != settings.dcode_cwd)
+    {
+        conn = None;
+    }
+    if conn
+        .as_ref()
+        .is_some_and(|c| settings.ask_first && !c.can_ask_first)
+    {
+        return Err(OLD_FOR_PROJECTS.into());
+    }
     if conn.is_none() {
         // dcode-ai reaches this browser through the dsurf-mcp relay next to
         // dsurf; without it, it would quietly open its own Chrome instead.
@@ -318,7 +411,10 @@ pub fn run(
         host.event(&AgentEvent::Note {
             text: format!("Starting dcode-ai… ({})", describe(&command(settings))),
         });
-        conn = Some(Conn::start(settings)?);
+        conn = Some(Conn::start(
+            settings,
+            RESUME.lock().ok().and_then(|mut r| r.remove(&window)),
+        )?);
     }
     let mut conn = conn.expect("set above");
     if let Ok(mut a) = ACTIVE.lock() {
@@ -349,9 +445,13 @@ fn turn(
     conn.next_id += 1;
     let id = conn.next_id;
     let session = conn.session.clone();
+    let mut prompt = vec![json!({"type": "text", "text": prompt_text(goal, mode, url, title)})];
+    if let Some(data) = IMAGES.lock().ok().and_then(|mut i| i.remove(&window)) {
+        prompt.push(json!({"type": "image", "mimeType": "image/png", "data": data}));
+    }
     conn.send(&json!({
         "jsonrpc": "2.0", "id": id, "method": "session/prompt",
-        "params": {"sessionId": session, "prompt": [{"type": "text", "text": prompt_text(goal, mode, url, title)}]},
+        "params": {"sessionId": session, "prompt": prompt},
     }))?;
     let mut answer = String::new();
     let mut cancel_sent = false;

@@ -202,6 +202,10 @@ pub struct Settings {
     /// Stop an agent run once it has cost this much (US cents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_cents: Option<u32>,
+    /// This run carries page content into a code folder: dcode-ai must ask
+    /// before it runs anything. Set per run, never saved.
+    #[serde(skip)]
+    pub ask_first: bool,
 }
 
 impl Settings {

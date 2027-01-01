@@ -341,6 +341,52 @@ impl Browser {
         crate::bgwrite::save(&p, &serde_json::to_vec(tasks).unwrap_or_default());
     }
 
+    /// Delete the tasks that `gone` picks, with Undo.
+    fn drop_tasks(
+        &mut self,
+        engine: &WebEngine,
+        window: WindowId,
+        key: &str,
+        tasks: Vec<Task>,
+        gone: impl Fn(&Task) -> bool,
+    ) {
+        let (out, keep): (Vec<_>, Vec<_>) =
+            tasks.into_iter().enumerate().partition(|(_, t)| gone(t));
+        let keep: Vec<Task> = keep.into_iter().map(|(_, t)| t).collect();
+        self.save_tasks(key, &keep);
+        self.push_hub(engine, window);
+        let text = match &out[..] {
+            [] => return,
+            [(_, t)] => format!("Deleted “{}”", t.text.chars().take(60).collect::<String>()),
+            many => format!("Deleted {} tasks", many.len()),
+        };
+        self.toast_undo(
+            engine,
+            window,
+            &text,
+            super::undo::Undo::Tasks(key.to_owned(), out),
+        );
+    }
+
+    /// Undo of [`Browser::drop_tasks`].
+    pub(super) fn put_back_tasks(
+        &mut self,
+        engine: &WebEngine,
+        window: WindowId,
+        key: &str,
+        gone: Vec<(usize, Task)>,
+    ) {
+        let mut tasks = self.load_tasks(key);
+        for (i, t) in gone {
+            if !tasks.iter().any(|x| x.id == t.id) {
+                tasks.insert(i.min(tasks.len()), t);
+            }
+        }
+        self.save_tasks(key, &tasks);
+        self.push_hub(engine, window);
+        self.push_start(engine, window);
+    }
+
     /// Add tasks (Work next steps, the composer); returns how many.
     pub(super) fn add_tasks(&mut self, key: &str, items: Vec<(String, u64, String)>) -> usize {
         let n = items.len();
@@ -625,7 +671,10 @@ impl Browser {
                             t.toggle(next);
                         }
                     }
-                    "task_delete" => tasks.retain(|t| t.id != id),
+                    "task_delete" => {
+                        self.drop_tasks(engine, window, &key, tasks, |t| t.id == id);
+                        return Some(false);
+                    }
                     _ => {
                         if let Some(t) = tasks.iter_mut().find(|t| t.id == id) {
                             let text = s("text");
@@ -643,10 +692,8 @@ impl Browser {
                 false
             }
             "tasks_clear_done" => {
-                let mut tasks = self.load_tasks(&key);
-                tasks.retain(|t| !t.done);
-                self.save_tasks(&key, &tasks);
-                self.push_hub(engine, window);
+                let tasks = self.load_tasks(&key);
+                self.drop_tasks(engine, window, &key, tasks, |t| t.done);
                 false
             }
             // focus

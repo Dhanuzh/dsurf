@@ -12,7 +12,9 @@
   const q = $derived(sd.tabFilter.trim().toLowerCase());
   const hit = $derived((t: Json) => !q || `${label(t)} ${t.url}`.toLowerCase().includes(q));
   // While searching, a folder with a match shows open.
-  const folders = $derived((ws.folders || []).map((f: Json) => (q && f.tabs.some(hit) ? { ...f, collapsed: false } : f)));
+  const has = (f: Json): boolean => f.tabs.some(hit) || (ws.folders || []).some((x: Json) => x.parent === f.id && has(x));
+  const folders = $derived((ws.folders || []).map((f: Json) => (q && has(f) ? { ...f, collapsed: false } : f)));
+  const roots = $derived(folders.filter((f: Json) => !folders.some((p: Json) => p.id === f.parent)));
   const ntb = $derived((S.prefs || {}).new_tab_button || "list");
   const shown = $derived(!q ? 1 : [...ws.pinned, ...(ws.folders || []).flatMap((f: Json) => f.tabs), ...ws.tabs].filter(hit).length);
 </script>
@@ -20,7 +22,7 @@
 <div id="lists" class:filtering={!!q} bind:this={lists}>
   <div id="pinned">
     {#each ws.pinned as t (t.id)}<TabRow tab={t} section="pinned" filtered={!hit(t)} />{/each}
-    {#each folders as f (f.id)}<Folder {f} {hit} filtered={!!q && !f.tabs.some(hit)} />{/each}
+    {#each roots as f (f.id)}<Folder {f} {hit} all={folders} searching={!!q} filtered={!!q && !has(f)} />{/each}
   </div>
   <div id="sep"></div>
   <button id="new-tab" class="row new-tab-row" hidden={ntb !== "top"} onclick={() => api("new_tab")}><Icon name="plus" cls="sm" /><span>New tab</span></button>

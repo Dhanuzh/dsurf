@@ -3,6 +3,7 @@
   import Favicon from "./Favicon.svelte";
   import Icon from "../lib/Icon.svelte";
   import { api } from "../lib/bridge";
+  import { aiOn } from "../lib/ai";
   import { host } from "../lib/util";
   import { st, type Json } from "./state.svelte";
 
@@ -87,6 +88,7 @@
           </div>
         {/if}
         {#if D.time}<div class="muted">{Math.round(D.time / 60)} min on the web today</div>{/if}
+        {#if aiOn(st.S)}
         <div class="sh sub-h">
           <Icon name="tree-structure" cls="sm" /><span>Work</span><span class="grow"></span>
           <button class="link-btn" onclick={() => api("open_work")}>New</button>
@@ -97,6 +99,7 @@
             <span class="dot {w.status}"></span><span>{w.title}</span>
           </button>
         {/each}
+        {/if}
       </Card>
     {/if}
   {/each}

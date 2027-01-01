@@ -2,6 +2,8 @@
 // plain <input> (bar.q) handled directly, as inline completion needs exact
 // control of its value and selection; the list is rendered from bar.items.
 import { api } from "../lib/bridge";
+import { aiOn, offered } from "../lib/ai";
+import { linksIn, openText } from "../lib/links";
 import { ASK, COMMANDS, CMD_ICON, QUICK, SETTINGS, calc, looksLikeUrl, score, wordMatch } from "./data";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -38,6 +40,8 @@ class Bar {
 export const bar = new Bar();
 
 let S: Json = null;
+/** Links pasted into the field (two or more): what to do with them. */
+let links: string[] = [];
 let ask: Json = null; // {label, cmd, args, secret} in ask mode
 let historyHits: Json[] = [];
 /** Open pages whose text holds the query (switch to them by content). */
@@ -65,7 +69,7 @@ function allTabs(): [Json, Json][] {
 // The site Tab would search now: the typed word (before any completion) or
 // the completed address.
 function siteCandidate(): DsurfSite | null {
-  if (bar.site || (bar.mode !== "url" && bar.mode !== "new")) return null;
+  if (bar.site || (bar.mode !== "url" && bar.mode !== "new" && bar.mode !== "command")) return null;
   const v = bar.q.value;
   if (!v || v.startsWith(">")) return null;
   return siteMatch(rawValue()) || siteMatch(v);
@@ -86,6 +90,7 @@ function leaveSite() {
 function showSite() {
   if (bar.site) bar.placeholder = `Search ${bar.site.name}`;
   else if (bar.mode === "url" || bar.mode === "new") bar.placeholder = bar.mode === "new" ? "New tab: search or enter address" : "Search, enter address, or Tab for commands";
+  else if (bar.mode === "command") bar.placeholder = "Type a command";
   updateSiteHint();
 }
 function updateSiteHint() {
@@ -186,6 +191,15 @@ export function build(): void {
     bar.sel = 0;
     return;
   }
+  if (links.length) {
+    const open = (folder: boolean) => () => { api("open_links", { urls: links, folder }); close(false); };
+    setItems([
+      { group: "Pasted links", text: openText(links.length), icon: "browsers", run: open(false) },
+      { group: "Pasted links", text: "Open them in a new folder", icon: "folder-open", run: open(true) },
+      ...links.slice(0, 30).map((u): Item => ({ group: "One of them", text: shortUrl(u), fav: { url: u, favicon: "" }, run: (alt) => go(u, alt) })),
+    ]);
+    return;
+  }
   const raw = rawValue();
   const commandMode = mode === "command" || raw.startsWith(">");
   // One-letter filters, as in Firefox and Zen: % tabs, * bookmarks, ^ history.
@@ -230,13 +244,14 @@ export function build(): void {
     const m = q.match(/^(\S+)\s+(.+)$/);
     const named = m && siteMatch(m[1]);
     if (m && named) out.push({ group: "Go", text: `Search ${named.name} for "${m[2]}"`, icon: "magnifying-glass", run: (alt) => go(siteUrl(named, m[2]), alt) });
-    if (q.length > 2) {
+    if (q.length > 2 && aiOn(S)) {
       out.push({ group: "Go", text: `Ask the agent: ${q}`, icon: "sparkle", sub: "about this page", kbd: "Ctrl+Enter",
         run: () => { api("agent_ask", { text: q }); close(false); } });
     }
   }
   if (!q && !only && mode !== "new" && !commandMode) {
     for (const [name, cmd, iconName, kbd] of QUICK) {
+      if (!offered(S, cmd)) continue;
       out.push({ group: "Quick actions", text: name, icon: iconName, kbd, quick: true, key: "cmd:" + cmd, run: () => runCommand(cmd) });
     }
   }
@@ -301,10 +316,12 @@ export function build(): void {
     const cmds: Item[] = [];
     const recent: string[] = !q && (commandMode || mode === "new") ? loadJson("dsurf.bar.recent", []) : [];
     for (const cmd of recent) {
+      if (!offered(S, cmd)) continue;
       const c = COMMANDS.find((x) => x[1] === cmd);
       if (c) cmds.push({ group: "Recent", text: c[0], kbd: c[2], at: [], icon: CMD_ICON[cmd] || "command", key: "cmd:" + cmd, run: () => runCommand(cmd) });
     }
     for (const [name, cmd, kbd] of COMMANDS) {
+      if (!offered(S, cmd)) continue;
       if (!q) {
         if ((commandMode || mode === "new") && !QUICK.some((x) => x[1] === cmd) && !recent.includes(cmd)) {
           cmds.push({ group: "Commands", text: name, kbd, at: [], icon: CMD_ICON[cmd] || "command", rank: 0, key: "cmd:" + cmd, run: () => runCommand(cmd) });
@@ -382,7 +399,7 @@ export function pick(i: number, alt: boolean): void {
 // Closed without picking anything: the text waits 45 s for you (Zen).
 let kept: { text: string; site: DsurfSite | null; at: number } | null = null, picked = false;
 export function keep(): void {
-  if ((bar.mode === "url" || bar.mode === "new") && !picked && bar.q.value.trim()) kept = { text: bar.q.value, site: bar.site, at: Date.now() };
+  if ((bar.mode === "url" || bar.mode === "new") && !picked && !links.length && bar.q.value.trim()) kept = { text: bar.q.value, site: bar.site, at: Date.now() };
 }
 // Open and close motion (the bar's own window on Windows 11; see float.css).
 let closing = 0;
@@ -415,7 +432,21 @@ export function close(toContent = true): void {
 }
 
 // ------------------------------------------------------------ the field
+export function onPaste(e: ClipboardEvent): void {
+  if (bar.site || (bar.mode !== "url" && bar.mode !== "new" && bar.mode !== "command")) return;
+  const found = linksIn(e.clipboardData?.getData("text/plain") || "");
+  if (found.length < 2) return;
+  e.preventDefault();
+  clearFill();
+  links = found;
+  bar.q.value = `${found.length} links`;
+  bar.q.select();
+  bar.sel = 0;
+  updateSiteHint();
+  build();
+}
 export function onInput(e: Event): void {
+  links = [];
   bar.sel = 0;
   // Typing on (not deleting) may complete a site address.
   clearFill();
@@ -462,7 +493,7 @@ export function onKey(e: KeyboardEvent): void {
   }
   if (e.key === "ArrowDown") { bar.sel = Math.min(bar.sel + 1, last); e.preventDefault(); }
   else if (e.key === "ArrowUp") { bar.sel = Math.max(bar.sel - 1, 0); e.preventDefault(); }
-  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && m !== "ask" && bar.q.value.trim() && !bar.q.value.startsWith(">")) {
+  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && m !== "ask" && !links.length && aiOn(S) && bar.q.value.trim() && !bar.q.value.startsWith(">")) {
     e.preventDefault();
     api("agent_ask", { text: bar.q.value.trim() });
     close(false);
@@ -484,6 +515,7 @@ export function onKey(e: KeyboardEvent): void {
 // ------------------------------------------------------------ from dsurf
 function open(m: string, text?: Json) {
   animateIn();
+  links = [];
   bar.mode = m;
   bar.site = null;
   picked = false;
@@ -523,6 +555,7 @@ export const bridge = {
   update(state: Json) {
     if (typeof dsurfTheme !== "undefined") dsurfTheme.apply(state);
     S = state;
+    setOwnSites(S.prefs && S.prefs.site_searches);
     build();
   },
   showHistory() { runCommand("show_history"); },

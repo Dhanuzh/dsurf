@@ -30,6 +30,7 @@ use crate::agent_host::Op;
 use crate::{ENGINE, log};
 
 mod agent_cmds;
+pub(crate) mod ai_switch;
 mod calendar;
 
 /// `YYYY-MM-DD` of the day `days` after 1970-01-01 (backup file names).
@@ -44,11 +45,13 @@ pub use page_notes::NoteIndex;
 pub(crate) use sync::{open_text, seal_text};
 mod day;
 mod debug_cmds;
+mod dev;
 mod extensions;
 mod extras;
 mod hub;
 mod icons;
 mod import;
+mod multi;
 mod notes;
 mod open_tabs;
 mod page_cmds;
@@ -57,15 +60,24 @@ mod page_tools;
 mod pagetext;
 mod panels;
 mod passwords;
+pub(crate) mod project;
+mod project_memory;
+mod proof;
+mod recall;
 mod shared;
+mod site_extras;
 mod site_guard;
 mod site_prefs;
+mod site_search;
+pub(crate) mod space_lock;
 mod stores;
 mod suggest;
 mod sync;
 mod tab_cmds;
 mod tab_sets;
 mod translate;
+mod undo;
+mod watch;
 mod weekly_backup;
 mod window_cmds;
 mod work;
@@ -224,6 +236,7 @@ pub fn tick_schedules() {
                 browser.archive_idle_tabs(engine);
                 browser.stale_tip(engine);
                 browser.hub_tick(engine);
+                browser.watch_tick(engine);
                 browser.sync_tick(engine, false);
             }
         });
@@ -323,17 +336,53 @@ struct Meta {
     last_seen: u64,
 }
 
-struct ClosedTab {
-    window: WindowId,
-    history: Vec<HistoryEntry>,
-    index: usize,
-}
-
 pub struct Browser {
     profile: ProfileId,
     windows: BTreeMap<WindowId, Model>,
     meta: HashMap<TabId, Meta>,
-    closed: Vec<ClosedTab>,
+    closed: Vec<undo::ClosedTab>,
+    /// Number of the last batch of closed tabs or undo step.
+    batch: u64,
+    /// What the Undo buttons of recent messages do.
+    undos: Vec<(u64, undo::Undo)>,
+    /// Errors of the local sites open now.
+    dev: HashMap<TabId, dev::DevLog>,
+    /// "Fix this" waits for a click in this tab.
+    fix_armed: Option<TabId>,
+    fix_calls: HashMap<dsurf_engine::CallId, dev::FixShot>,
+    /// Page text asked for: (window, only the selection, address, title).
+    send_calls: HashMap<dsurf_engine::CallId, (WindowId, bool, String, String)>,
+    /// What goes to dcode-ai with the panel's next message, per window.
+    attached: HashMap<WindowId, dev::Attachment>,
+    /// Words to put into the message once the panel is ready.
+    attach_ask: HashMap<WindowId, String>,
+    /// The site before and after the agent's last run, per window.
+    proofs: HashMap<WindowId, proof::Proof>,
+    proof_calls: HashMap<dsurf_engine::CallId, (WindowId, bool)>,
+    /// Locked spaces that are open now, and each window's last open space.
+    open_locked: HashSet<(WindowId, u32)>,
+    last_space: HashMap<WindowId, u32>,
+    asking_who: bool,
+    /// Parts of pages shown on tabs or watched.
+    watches: Vec<watch::Watch>,
+    watches_path: PathBuf,
+    watch_calls: HashMap<dsurf_engine::CallId, TabId>,
+    /// Asked a local page what failed before dsurf listened.
+    early_calls: HashMap<dsurf_engine::CallId, TabId>,
+    /// Just picked: the next text is the one to compare with.
+    watch_first: HashSet<TabId>,
+    pick_for: Option<watch::PickFor>,
+    /// A question's extra text for the agent: (question, text).
+    ask_context: HashMap<WindowId, (String, String)>,
+    recall_query: HashMap<WindowId, String>,
+    /// Playback speed picked on the sidebar.
+    media_rates: HashMap<TabId, f64>,
+    /// The terminal's question on a window's card: its id.
+    client_asks: HashMap<WindowId, String>,
+    /// Sessions of dcode-ai in terminals, by code folder.
+    terminal_sessions: HashMap<String, String>,
+    /// The servers page's last list.
+    servers_seen: Value,
     shields: Option<Arc<dsurf_shields::Shields>>,
     shields_sites: PathBuf,
     /// Windows whose sidebar is shown temporarily in compact mode.
@@ -449,6 +498,8 @@ pub struct Browser {
     topbar_sig: HashMap<WindowId, String>,
     /// Windows whose bookmarks bar is hovered open.
     topbar_open: HashSet<WindowId>,
+    /// Local pages whose error count is about to be drawn again.
+    dev_shown: HashSet<TabId>,
     /// Items the bar page last reported drawing (selftest).
     topbar_rendered: HashMap<WindowId, usize>,
     /// Work shown in each window's Work page.
@@ -663,6 +714,9 @@ pub fn ui_file(path: &str) -> Option<(Vec<u8>, &'static str)> {
         "gen/tools.css" => (include_bytes!("../ui/gen/tools.css"), "text/css"),
         "shot.html" => (include_bytes!("../ui/shot.html"), "text/html"),
         "article.html" => (include_bytes!("../ui/article.html"), "text/html"),
+        "servers.html" => (include_bytes!("../ui/servers.html"), "text/html"),
+        "project.html" => (include_bytes!("../ui/project.html"), "text/html"),
+        "proof.html" => (include_bytes!("../ui/proof.html"), "text/html"),
         "day.html" => (include_bytes!("../ui/day.html"), "text/html"),
         "warn.html" => (include_bytes!("../ui/warn.html"), "text/html"),
         "whatsnew.html" => (include_bytes!("../ui/whatsnew.html"), "text/html"),
@@ -1592,6 +1646,16 @@ pub fn ui_troubles() -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// What `window`'s sidebar is told (selftest).
+pub fn sidebar_state(window: WindowId) -> String {
+    ENGINE.with(|e| {
+        BROWSER.with(|b| match (e.borrow().as_ref(), b.borrow().as_ref()) {
+            (Some(engine), Some(b)) => b.state_script(engine, window),
+            _ => String::new(),
+        })
+    })
+}
+
 pub fn ui_ready_count(window: WindowId) -> u32 {
     UI_READY.with(|r| r.borrow().get(&window).copied().unwrap_or(0))
 }
@@ -1802,6 +1866,31 @@ impl Browser {
             windows: BTreeMap::new(),
             meta: HashMap::new(),
             closed: Vec::new(),
+            batch: 0,
+            undos: Vec::new(),
+            dev: HashMap::new(),
+            fix_armed: None,
+            fix_calls: HashMap::new(),
+            send_calls: HashMap::new(),
+            attached: HashMap::new(),
+            attach_ask: HashMap::new(),
+            proofs: HashMap::new(),
+            proof_calls: HashMap::new(),
+            open_locked: HashSet::new(),
+            last_space: HashMap::new(),
+            asking_who: false,
+            watches: Vec::new(),
+            watches_path: PathBuf::new(),
+            watch_calls: HashMap::new(),
+            early_calls: HashMap::new(),
+            watch_first: HashSet::new(),
+            pick_for: None,
+            ask_context: HashMap::new(),
+            recall_query: HashMap::new(),
+            media_rates: HashMap::new(),
+            client_asks: HashMap::new(),
+            terminal_sessions: HashMap::new(),
+            servers_seen: Value::Null,
             shields,
             shields_sites,
             peeking: HashSet::new(),
@@ -1916,6 +2005,7 @@ impl Browser {
             work_current: HashMap::new(),
             topbar_sig: HashMap::new(),
             topbar_open: HashSet::new(),
+            dev_shown: HashSet::new(),
             topbar_rendered: HashMap::new(),
             work_helpers: HashMap::new(),
             welcome_flag: None,
@@ -1942,6 +2032,9 @@ impl Browser {
         kind: &'static str,
         agent_type: &str,
     ) -> Option<u64> {
+        if ai_switch::off() {
+            return None;
+        }
         let agent_window = self.mcp_window(engine).ok()?;
         let task_tab = self.open_tab(engine, agent_window, start, true)?;
         let id = self.next_task;
@@ -2162,6 +2255,10 @@ impl Browser {
             }
         }
         self.save_schedules();
+        // AI is off: this turn is skipped, the schedule stays.
+        if ai_switch::off() {
+            return;
+        }
         for s in due {
             self.start_bg_task(engine, origin, &s.goal, &s.url, "schedule", "");
         }
@@ -2634,7 +2731,7 @@ impl Browser {
                     self.copy_to_clipboard(engine, window, &link, "Copied link to highlight");
                 }
             }
-            "translate_page" => self.translate_page(engine, tab),
+            "translate_page" if !ai_switch::off() => self.translate_page(engine, tab),
             c @ ("highlight" | "highlights_clear" | "fill_details") => {
                 self.run_page_tools(engine, window, c, &Value::Null, Some(tab));
             }
@@ -2707,6 +2804,7 @@ impl Browser {
         why: String,
         reply: Sender<bool>,
     ) {
+        self.yield_card(window);
         if let Some(old) = self.approvals.insert(window, reply) {
             let _ = old.send(false);
         }
@@ -2756,6 +2854,7 @@ impl Browser {
                 why,
                 reply,
             } => {
+                self.yield_card(window);
                 self.approvals.insert(window, reply);
                 let (why, always) = match why.strip_suffix(crate::acp::ALWAYS_MARK) {
                     Some(w) => (w.trim_end().to_owned(), true),
@@ -2891,6 +2990,42 @@ impl Browser {
                 self.cdp_subs.entry(tab).or_default().push(sink);
                 engine.devtools_events(tab, true);
             }
+            Op::ClientApproval {
+                id,
+                who,
+                why,
+                reply,
+            } => self.client_approval(engine, id, &who, why, reply),
+            Op::SpaceAnswer {
+                window,
+                space,
+                toggle,
+                answer,
+            } => self.space_answer(engine, window, space, toggle, answer),
+            Op::ClientApprovalOver { id } => self.client_approval_over(&id),
+            Op::Problems { tab, reply } => {
+                let _ = reply.send(self.dev.get(&tab).map(dev::DevLog::report));
+            }
+            Op::Attempts { urls, reply } => {
+                let n = self
+                    .user_window()
+                    .map_or(0, |w| self.show_attempts(engine, w, &urls));
+                let _ = reply.send(n);
+            }
+            Op::ProjectOpen {
+                folder,
+                session,
+                reply,
+            } => {
+                if !session.is_empty() {
+                    self.terminal_sessions
+                        .insert(project::unix_path(&folder), session);
+                }
+                let name = self
+                    .user_window()
+                    .and_then(|w| self.show_project(engine, w, &folder));
+                let _ = reply.send(name);
+            }
             Op::Quit => dsurf_engine_tauri::quit(),
             Op::UserTab { reply } => {
                 let tab = self
@@ -2980,6 +3115,7 @@ impl Browser {
                 }
                 self.work_on_event(engine, id, &event);
             }
+            Op::DevCount { tab } => self.dev_count(tab),
             Op::TopbarCheck { window } => self.topbar_check(engine, window),
             Op::Warn { text } => {
                 if let Some(w) = self.user_window().or_else(|| self.main_window()) {
@@ -3094,8 +3230,12 @@ impl Browser {
             Op::Finished { window, .. } => {
                 crate::agent_host::set_paused(window, None, false);
                 self.agents.remove(&window);
-                self.approvals.remove(&window);
+                // A question of a terminal is not this run's.
+                if !self.client_asks.contains_key(&window) {
+                    self.approvals.remove(&window);
+                }
                 self.agent_questions.remove(&window);
+                self.proof_end(window);
                 self.dirty.insert(window);
             }
         }
@@ -3117,6 +3257,11 @@ impl Browser {
                 }
                 false
             }
+            "app_open" => {
+                let url = v["url"].as_str().unwrap_or_default();
+                self.open_app(engine, url);
+                false
+            }
             "external_open" => {
                 let urls: Vec<String> = v
                     .get("urls")
@@ -3128,6 +3273,9 @@ impl Browser {
                             .collect()
                     })
                     .unwrap_or_default();
+                if self.open_outside_little(engine, &urls) {
+                    return false;
+                }
                 let w = match main {
                     Some(w) => w,
                     None => match self.new_window(
@@ -3178,11 +3326,13 @@ impl Browser {
                 model.seen.get(&t).copied().unwrap_or_else(now_secs);
         }
         self.windows.insert(window, model);
+        // Starting up does not ask who is there: a locked space waits.
+        self.guard_space(engine, window, false);
         self.apply(engine, window);
         if crate::prefs::with(|p| p.hub_used) {
             engine.dock_prepare_soon(window, "hub.html");
         }
-        if crate::prefs::with(|p| p.agent_used) {
+        if crate::prefs::with(|p| p.agent_used && !p.ai_off) {
             engine.dock_prepare_soon(window, "agent.html");
         }
     }
@@ -3260,7 +3410,7 @@ impl Browser {
         if crate::prefs::with(|p| p.hub_used) {
             engine.dock_prepare_soon(window, "hub.html");
         }
-        if crate::prefs::with(|p| p.agent_used) {
+        if crate::prefs::with(|p| p.agent_used && !p.ai_off) {
             engine.dock_prepare_soon(window, "agent.html");
         }
         Some(window)
@@ -3417,6 +3567,7 @@ impl Browser {
     /// order), everything else hidden. Hidden tabs are then frozen and put
     /// to sleep by the RAM governor.
     fn apply(&mut self, engine: &mut WebEngine, window: WindowId) {
+        self.guard_space(engine, window, true);
         if self.hold_for_sidebar(engine, window) {
             return;
         }
@@ -3601,50 +3752,18 @@ impl Browser {
         let Some(window) = self.window_of(tab) else {
             return;
         };
-        if let Ok(state) = engine.tab_state(tab) {
-            self.closed.push(ClosedTab {
-                window,
-                history: state.history,
-                index: state.history_index,
-            });
-            if self.closed.len() > MAX_CLOSED {
-                self.closed.remove(0);
-            }
-        }
+        let batch = self.next_batch();
+        let mut place = None;
         if let Some(m) = self.windows.get_mut(&window) {
+            place = m.place_of(tab);
             m.remove_tab(tab);
         }
-        self.meta.remove(&tab);
-        let _ = engine.close_tab(tab);
+        self.end_tab(engine, window, tab, place, batch);
         self.apply(engine, window);
     }
 
     fn reopen_closed(&mut self, engine: &mut WebEngine, window: WindowId) {
-        while let Some(c) = self.closed.pop() {
-            let target = if self.windows.contains_key(&c.window) {
-                c.window
-            } else {
-                window
-            };
-            let profile = self.space_profile(engine, target, None);
-            let Ok(tab) = engine.restore_tab(
-                target,
-                c.history,
-                c.index,
-                TabOptions {
-                    background: true,
-                    profile,
-                    ..Default::default()
-                },
-            ) else {
-                continue; // a page that cannot come back: try the one before
-            };
-            self.meta.insert(tab, Meta::default());
-            if let Some(m) = self.windows.get_mut(&target) {
-                m.add_tab(tab, false);
-            }
-            self.apply(engine, target);
-            engine.focus_tab(tab);
+        if self.reopen_last(engine, window) {
             return;
         }
         // Nothing closed this session: the latest page in history that is
@@ -3679,6 +3798,7 @@ impl Browser {
         let is_commit = matches!(event, EngineEvent::NavigationCommitted { .. });
         if let EngineEvent::NavigationCommitted { tab, url } = &event {
             self.site_on_commit(engine, *tab, url);
+            self.dev_watch(engine, *tab, url);
         }
         if let EngineEvent::LoadingChanged {
             tab,
@@ -3736,6 +3856,7 @@ impl Browser {
                 }
                 self.held_closed(engine, tab);
                 self.volumes.remove(&tab);
+                self.dev.remove(&tab);
                 self.meta.remove(&tab);
                 self.playing.remove(&tab);
                 self.openers.remove(&tab);
@@ -3763,13 +3884,14 @@ impl Browser {
                 method,
                 params,
             } => {
+                self.dev_event(tab, &method, &params);
                 if let Some(subs) = self.cdp_subs.get_mut(&tab) {
                     subs.retain(|tx| tx.send((tab, method.clone(), params.clone())).is_ok());
                     if subs.is_empty() {
                         self.cdp_subs.remove(&tab);
-                        engine.devtools_events(tab, false);
                     }
-                } else {
+                }
+                if !self.cdp_subs.contains_key(&tab) && !self.dev.contains_key(&tab) {
                     engine.devtools_events(tab, false);
                 }
                 false
@@ -3778,6 +3900,44 @@ impl Browser {
                 #[cfg(debug_assertions)]
                 if self.debug_calls.remove(&call) {
                     crate::log(&format!("dsurf debug: {result:?}"));
+                    return false;
+                }
+                if let Some(f) = self.fix_calls.remove(&call) {
+                    self.fix_step(engine, f, &result);
+                    return false;
+                }
+                if let Some(tab) = self.early_calls.remove(&call) {
+                    if let Some(s) = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r["result"]["value"].as_str())
+                    {
+                        self.dev_early(tab, s);
+                    }
+                    return false;
+                }
+                if let Some(tab) = self.watch_calls.remove(&call) {
+                    let text = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r["result"]["value"].as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    if self.watch_first.remove(&tab) {
+                        self.watch_start(tab, &text);
+                    } else {
+                        self.watch_text(engine, tab, &text);
+                    }
+                    return false;
+                }
+                if let Some(to) = self.proof_calls.remove(&call) {
+                    self.proof_picture(engine, to, &result);
+                    return false;
+                }
+                if let Some(to) = self.send_calls.remove(&call) {
+                    let text = result.ok();
+                    let text = text.as_ref().and_then(|r| r["result"]["value"].as_str());
+                    self.send_ready(engine, to, text);
                     return false;
                 }
                 if let Some((window, i, title, url)) = self.compare_calls.remove(&call) {
@@ -3914,6 +4074,11 @@ impl Browser {
                 }
                 false
             }
+            // Its bar with the window buttons comes down while it is moved.
+            EngineEvent::WindowDragged { window } => {
+                self.topbar_pull(engine, window);
+                false
+            }
             EngineEvent::WindowClosed { window } => {
                 if let Some(c) = self.agents.remove(&window) {
                     c.store(true, Ordering::SeqCst);
@@ -3925,12 +4090,15 @@ impl Browser {
                 self.presenting.remove(&window);
                 self.peeking.remove(&window);
                 self.little.remove(&window);
-                if self.private_windows.remove(&window)
-                    && self.private_windows.is_empty()
-                    && let Some(p) = self.private_profile.take()
-                {
+                if self.private_windows.remove(&window) {
+                    // Its closed tabs must not come back in another window.
+                    self.forget_closed(window);
                     // Last private window: its cookies and storage go away.
-                    let _ = engine.unload_profile(p);
+                    if self.private_windows.is_empty()
+                        && let Some(p) = self.private_profile.take()
+                    {
+                        let _ = engine.unload_profile(p);
+                    }
                 }
                 false
             }
@@ -4158,6 +4326,8 @@ impl Browser {
                     self.on_pin_link(engine, tab, &payload);
                 } else if channel == "zap" {
                     self.on_zap(engine, tab, &payload);
+                } else if channel == "fix" {
+                    self.on_fix(engine, tab, &payload);
                 } else if channel == "pw" {
                     self.on_password_sent(engine, tab, &payload);
                 } else if channel == "ctx" {
@@ -4176,6 +4346,9 @@ impl Browser {
                 self.meta.entry(tab).or_default().loading = loading;
                 if !loading {
                     self.tools_loaded(engine, tab);
+                    self.run_site_script(engine, tab);
+                    self.watch_loaded(engine, tab);
+                    self.dev_loaded(engine, tab);
                 }
                 // A new page starts outside any call the last one was in.
                 if loading {
@@ -4478,6 +4651,9 @@ impl Browser {
                 log(&format!("[dsurf-trace] command {cmd} {v}"));
             }
         }
+        if self.ai_held(engine, window, cmd) {
+            return false;
+        }
         let tab = self.tab_arg(window, v);
         let text = v.get("text").and_then(Value::as_str).unwrap_or("");
         fn model(b: &mut Browser, window: WindowId) -> &mut Model {
@@ -4627,8 +4803,16 @@ impl Browser {
                     .get(&window)
                     .map(|m| m.workspace().ordered().collect())
                     .unwrap_or_default();
+                // Only the picked ones, when some were picked.
+                let picked: Vec<u64> = v["tabs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .collect();
                 let live: Vec<TabId> = tabs
                     .into_iter()
+                    .filter(|t| picked.is_empty() || picked.contains(&t.0))
                     .filter(|t| {
                         engine.ui_tab_page(*t).is_none()
                             && engine.tab_state(*t).is_ok_and(|s| {
@@ -4728,14 +4912,14 @@ impl Browser {
                                 // The page left behind can come back with
                                 // Ctrl+Shift+T, like a closed tab.
                                 if let Some(st) = state {
-                                    self.closed.push(ClosedTab {
+                                    let batch = self.next_batch();
+                                    self.remember_closed(undo::ClosedTab {
                                         window,
                                         history: st.history,
                                         index: st.history_index,
+                                        tab: None,
+                                        batch,
                                     });
-                                    if self.closed.len() > MAX_CLOSED {
-                                        self.closed.remove(0);
-                                    }
                                 }
                                 let _ = engine.navigate(t, &url);
                             }
@@ -5093,6 +5277,39 @@ impl Browser {
                 if let Some(changed) = self.run_work(engine, window, c, v) {
                     return changed;
                 }
+                if let Some(changed) = self.run_dev(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_space_lock(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_watch(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_recall(engine, window, c, text) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_project_memory(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_site_extras(engine, window, c, v, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_proof(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_project(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_site_search(engine, window, c, tab) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_undo(engine, window, c, v) {
+                    return changed;
+                }
+                if let Some(changed) = self.run_multi(engine, window, c, v) {
+                    return changed;
+                }
                 if let Some(changed) = self.run_tab_sets(engine, window, c, v) {
                     return changed;
                 }
@@ -5223,6 +5440,9 @@ impl Browser {
         let Ok(s) = engine.tab_state(tab) else {
             return json!({ "id": tab.0, "title": "", "url": "" });
         };
+        if self.hidden_tab(tab) {
+            return json!({ "id": tab.0, "title": "Locked space", "url": "" });
+        }
         let meta = self.meta.get(&tab);
         let cur = s.current();
         let name = self
@@ -5240,6 +5460,9 @@ impl Browser {
             "muted": engine.is_audio_muted(tab),
             "pinned_url": self.windows.values().find_map(|m| m.pinned_urls.get(&tab).cloned()),
             "url": cur.url,
+            "dev": self.dev_json(tab),
+            "watch": self.watch_json(tab),
+            "rate": self.media_rates.get(&tab),
             "favicon": meta.map_or("", |m| m.favicon.as_str()),
             "loading": meta.is_some_and(|m| m.loading),
             "lifecycle": s.lifecycle,
@@ -5292,22 +5515,29 @@ impl Browser {
             "peeking": self.peeking.contains(&window),
             "current": m.workspace().id,
             "essentials": tabs(&m.essentials),
-            "workspaces": m.workspaces.iter().map(|w| json!({
+            "workspaces": m.workspaces.iter().map(|w| if self.space_closed(window, w) { json!({
+                "id": w.id, "name": w.name, "icon": w.icon, "color": w.color, "profile": w.profile,
+                "theme": w.theme, "project": "", "pinned": [], "folders": [], "tabs": [],
+                "active": null, "locked": true, "closed": true,
+            }) } else { json!({
                 "id": w.id,
+                "locked": w.locked,
                 "name": w.name,
                 "icon": w.icon,
                 "color": w.color,
                 "profile": w.profile,
                 "theme": w.theme,
+                "project": w.project,
+                "terminal": self.terminal_session(&w.project).is_some(),
                 "pinned": tabs(&w.pinned),
                                 "folders": w.folders.iter().map(|f| json!({
                     "id": f.id, "name": f.name, "collapsed": f.collapsed, "tabs": tabs(&f.tabs),
-                    "feed": f.feed, "icon": f.icon,
+                    "feed": f.feed, "icon": f.icon, "parent": f.parent,
                     "items": self.live_items.get(&f.id).map(|(i, _)| i.iter().map(|(t, u)| json!({"title": t, "url": u})).collect::<Vec<_>>()).unwrap_or_default(),
                 })).collect::<Vec<_>>(),
                 "tabs": tabs(&w.tabs),
                 "active": w.active.map(|t| t.0),
-            })).collect::<Vec<_>>(),
+            }) }).collect::<Vec<_>>(),
             "split": m.split.iter().map(|t| t.0).collect::<Vec<_>>(),
             "active": active.map(|t| t.0),
             "active_page": active.and_then(|t| engine.ui_tab_page(t)),
@@ -5342,7 +5572,7 @@ impl Browser {
                 .approval_why
                 .get(&window)
                 .filter(|_| self.approvals.contains_key(&window))
-                .map(|(who, why)| json!({ "who": who, "why": why })),
+                .map(|(who, why)| json!({ "who": who, "why": why, "quiet": self.client_asks.contains_key(&window) })),
             "glance": self.glances.get(&window).and_then(|g| engine.tab_state(*g).ok()).map(|s| json!({
                 "url": s.current().url, "title": s.current().title,
             })),

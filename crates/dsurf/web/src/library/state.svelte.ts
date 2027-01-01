@@ -11,6 +11,9 @@ class Library {
   /** Tabs that hold the words `hitsFor`. */
   hits = $state.raw<Json[]>([]);
   hitsFor = $state("");
+  /** Search of everything: `{q, hits, open}`. */
+  found = $state.raw<Json>(null);
+  aiOff = $state(false);
 }
 export const lib = new Library();
 

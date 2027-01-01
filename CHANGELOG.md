@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.0.29 (2027-01-01)
+
+### With your code (dcode-ai)
+- **A space for a project**: link a space to a code folder. Open that folder in dcode-ai and dsurf shows its space.
+- **Fix this**: click what is broken on a local site. dcode-ai gets the element, a picture of it, the console errors and the failed requests. The sidebar counts a local page's errors; one click sends them.
+- **Send** a page, a ticket or selected text to dcode-ai, with your own words.
+- **Before and after**: when a run changed how a local site looks, see both under one slider.
+- **Attempts side by side**, when dcode-ai serves two to four of them.
+- **Answer its questions in either place**, the terminal or dsurf, and carry a session from one to the other.
+- **Notes, tasks and decisions** of a project, as plain files in its folder that dcode-ai reads and writes too.
+- **Local servers**: what runs on which port, in which project, with Open and Stop.
+- **Separate test logins** for a project's space.
+- What a page says always goes along marked as untrusted, and only to a dcode-ai that promises to ask before it runs anything. This part needs the next dcode-ai release.
+
+### Find and follow
+- **Find anything** (Library, or the command bar): history with the text of pages, bookmarks, tabs, notes and tasks in one search. Related words count: "cost" finds "pricing". **Ask with sources** lets the agent answer from them, with a number for each source.
+- **A part of a page on its tab**, always current, such as a build's state. Or have dsurf look every 15 minutes, hour or day and tell you when it changes. (Right-click a tab, This page. The tab has to stay open.)
+- **Prepare** for a meeting: what you have about it.
+- **Summaries that fit**: risks for a pull request, steps for documentation, decisions for a discussion, chapters for a video.
+
+### Your way
+- **Lock a space** with Windows Hello. It locks again when you leave it. (It hides the space from people at your computer; it does not encrypt it.)
+- **Folders in folders**, buttons for each page of a split view, and playback speed on the sound card, also for picture-in-picture.
+- **Make a site an app** in the Start menu, with its own window.
+- **Links from other programs in a little window** (Settings › Startup).
+- **Your own JavaScript for a site**, next to its colours and CSS.
+- **Simple, Work or Developer** at the first start and in Settings › Startup: how much dsurf shows.
+- **Use a model on this computer when one runs** for questions about pages (Settings › AI Agent).
+
+### Tabs
+- **Pick several tabs**: Ctrl+click, or Shift+click for all between. Close, move, put in a folder, pin, mute, copy links or save them in one step; drag them together. (Ctrl+click used to open a split view: that is now "Show side by side" in the menu, or drag a tab onto the page.)
+- **Undo** for closed tabs, and for deleted spaces, folders, bookmarks, tasks and notes. Ctrl+Shift+T puts a tab back where it was: same space, same folder, same place.
+- **Paste a list of links** into the command bar or the Start page: dsurf offers to open them all, in a folder if you want.
+
+### Search
+- **Your own Tab searches**: type a short word, press Tab, search that site. Add them in Settings › Search, or search on a site and run "Add Tab search for this site".
+
+### Smoother
+- **The top bar slides down over the page** like a drawer. The page stays where it is, and the bar also comes down while you drag the window.
+- **New loading look**: a soft light in the grip at the top, a comet around the tab's icon, and an address bar that fills with a glowing front.
+
+### Moving in
+- **Import from Arc is easier to find** (command bar and menu), and its folders stay folders.
+
+### AI
+- **One switch turns AI off** (Settings › AI Agent, or during setup): its buttons disappear, nothing of it runs, and connected tools are refused.
+
+### Lighter
+- **The Start page kept ready for your next tab now rests**, and uses about a third of the memory it did.
+
+### Fixed
+- Tabs closed in a private window could still be reopened after that window was closed. They are forgotten now.
+
 ## 0.0.28 (2026-12-31)
 
 ### Smoother

@@ -134,6 +134,7 @@ impl Browser {
         engine: &WebEngine,
         window: WindowId,
         folder: Option<u32>,
+        picked: &[TabId],
     ) -> Vec<(TabId, SavedTab)> {
         let Some(m) = self.windows.get(&window) else {
             return Vec::new();
@@ -146,6 +147,11 @@ impl Browser {
                 .find(|f| f.id == id)
                 .map(|f| f.tabs.clone())
                 .unwrap_or_default(),
+            None if !picked.is_empty() => {
+                let mut all = m.all_tabs();
+                all.retain(|t| picked.contains(t));
+                all
+            }
             None => m.unpinned(),
         };
         tabs.into_iter()
@@ -198,7 +204,7 @@ impl Browser {
                     .get("folder")
                     .and_then(Value::as_u64)
                     .and_then(|f| u32::try_from(f).ok());
-                let found = self.tabs_to_save(engine, window, folder);
+                let found = self.tabs_to_save(engine, window, folder, &multi::tab_list(v));
                 if found.is_empty() {
                     self.toast(engine, window, "There are no open pages to save here");
                     return Some(false);
@@ -227,9 +233,7 @@ impl Browser {
                     );
                     return Some(false);
                 }
-                for t in tabs {
-                    self.close_tab(engine, t);
-                }
+                self.close_many(engine, window, &tabs);
                 if let Some(f) = folder
                     && let Some(m) = self.windows.get_mut(&window)
                     && m.workspaces

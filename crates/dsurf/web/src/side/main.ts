@@ -4,7 +4,7 @@
 import { flushSync, mount } from "svelte";
 import App from "./App.svelte";
 import { api } from "../lib/bridge";
-import { curSpace, domainOf, openThemePicker, sd, toast, type Json } from "./state.svelte";
+import { curSpace, domainOf, keepPicked, openThemePicker, sd, toast, type Json } from "./state.svelte";
 
 mount(App, { target: document.body });
 const props = { get lists() { return (document.getElementById("lists") as HTMLDivElement | null) || undefined; } };
@@ -161,6 +161,7 @@ function update(S: Json) {
       setTimeout(() => l.classList.remove("slide-l", "slide-r"), 320);
     }
   }
+  keepPicked(switched);
   lastSpace = ws.id;
   lastSpaceIndex = spaceIndex;
   leaving(was);

@@ -339,14 +339,7 @@ impl Browser {
                     &json!({"cmd": "navigate", "text": text, "new_tab": true}),
                 );
                 if let Some(t) = start_tab {
-                    // Gone without a trace (not a "recently closed" tab).
-                    if let Some(m) = self.windows.get_mut(&window) {
-                        m.remove_tab(t);
-                    }
-                    self.meta.remove(&t);
-                    self.page_tabs.remove(&t);
-                    let _ = engine.close_tab(t);
-                    self.apply(engine, window);
+                    self.drop_start_tab(engine, window, t);
                 }
                 true
             }
@@ -510,6 +503,8 @@ impl Browser {
                     "new_live_folder",
                     "rename_tab",
                     "new_folder",
+                    "tabs_folder",
+                    "space_project",
                     "tabset_save",
                     "tabset_rename",
                     "rename_folder",

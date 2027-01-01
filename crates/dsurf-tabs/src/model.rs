@@ -31,6 +31,12 @@ pub struct Workspace {
     /// Space theme (gradient picker state), opaque JSON owned by the UI.
     #[serde(default)]
     pub theme: String,
+    /// Code folder this space belongs to, as the user wrote it; empty = none.
+    #[serde(default)]
+    pub project: String,
+    /// Opens only after Windows Hello (or the system's own check).
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// A named, collapsible group of tabs inside a workspace.
@@ -46,6 +52,51 @@ pub struct Folder {
     /// "ph:<name>" symbol or an emoji; empty = the folder icon.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// The folder this one is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u32>,
+}
+
+/// Folders inside folders, at most this deep.
+pub const MAX_FOLDER_DEPTH: usize = 4;
+
+/// Which list of the sidebar a tab sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    Essential,
+    Pinned,
+    Folder(u32),
+    Tabs,
+}
+
+/// Where a tab sits, so that a closed one can come back there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The space (`None` for an essential).
+    pub space: Option<u32>,
+    pub section: Section,
+    pub index: usize,
+    pub pinned_url: Option<String>,
+    pub name: Option<String>,
+}
+
+/// A space or folder taken out, with all that is needed to put it back.
+#[derive(Debug, Clone)]
+pub struct TakenSpace {
+    pub space: Workspace,
+    /// Its position among the spaces.
+    pub index: usize,
+    pinned_urls: Vec<(TabId, String)>,
+    names: Vec<(TabId, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TakenFolder {
+    pub folder: Folder,
+    space: u32,
+    index: usize,
+    /// Folders that were in it.
+    children: Vec<u32>,
 }
 
 /// How split panes are arranged.
@@ -74,10 +125,12 @@ impl Workspace {
             folders: Vec::new(),
             profile: String::new(),
             theme: String::new(),
+            project: String::new(),
+            locked: false,
         }
     }
 
-    fn contains(&self, tab: TabId) -> bool {
+    pub fn contains(&self, tab: TabId) -> bool {
         self.pinned.contains(&tab)
             || self.tabs.contains(&tab)
             || self.folders.iter().any(|f| f.tabs.contains(&tab))
@@ -187,6 +240,13 @@ impl Model {
 
     fn workspace_mut(&mut self) -> &mut Workspace {
         &mut self.workspaces[self.current]
+    }
+
+    /// Link a space to a code folder ("" = no longer).
+    pub fn set_project(&mut self, workspace: u32, folder: &str) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
+            folder.clone_into(&mut w.project);
+        }
     }
 
     pub fn active(&self) -> Option<TabId> {
@@ -586,6 +646,145 @@ impl Model {
         w.ordered().collect()
     }
 
+    /// Like [`Model::remove_workspace`], keeping what [`Model::put_space`]
+    /// needs. `None` when there is no such space or it is the last one.
+    pub fn take_space(&mut self, id: u32) -> Option<TakenSpace> {
+        let index = self.workspaces.iter().position(|w| w.id == id)?;
+        let space = self.workspaces[index].clone();
+        if self.workspaces.len() < 2 {
+            return None;
+        }
+        let tabs = self.remove_workspace(id);
+        let mut taken = TakenSpace {
+            space,
+            index,
+            pinned_urls: Vec::new(),
+            names: Vec::new(),
+        };
+        for t in tabs {
+            if let Some(u) = self.pinned_urls.remove(&t) {
+                taken.pinned_urls.push((t, u));
+            }
+            if let Some(n) = self.names.remove(&t) {
+                taken.names.push((t, n));
+            }
+            self.seen.remove(&t);
+            self.mru.retain(|x| *x != t);
+        }
+        Some(taken)
+    }
+
+    /// Put a space back where it was. `new` names the tab that now stands
+    /// for each old one; tabs it does not know are left out. Folder ids
+    /// stay, so nothing that remembers them breaks.
+    pub fn put_space(&mut self, taken: TakenSpace, new: impl Fn(TabId) -> Option<TabId>) {
+        let TakenSpace {
+            mut space,
+            index,
+            pinned_urls,
+            names,
+        } = taken;
+        let map = |v: &[TabId]| v.iter().filter_map(|t| new(*t)).collect::<Vec<_>>();
+        space.pinned = map(&space.pinned);
+        space.tabs = map(&space.tabs);
+        for f in &mut space.folders {
+            f.tabs = map(&f.tabs);
+        }
+        space.active = space
+            .active
+            .and_then(&new)
+            .filter(|t| space.contains(*t))
+            .or_else(|| space.ordered().next());
+        let current = self.workspace().id;
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == space.id) {
+            // Another window still had it and it came back from there.
+            w.pinned.extend(&space.pinned);
+            w.tabs.extend(&space.tabs);
+            w.folders.append(&mut space.folders);
+            w.active = w.active.or(space.active);
+        } else {
+            self.next_workspace = self.next_workspace.max(space.id + 1);
+            let at = index.min(self.workspaces.len());
+            self.workspaces.insert(at, space);
+        }
+        self.current = self
+            .workspaces
+            .iter()
+            .position(|w| w.id == current)
+            .unwrap_or(0);
+        for (t, u) in pinned_urls {
+            if let Some(t) = new(t) {
+                self.pinned_urls.insert(t, u);
+            }
+        }
+        for (t, n) in names {
+            if let Some(t) = new(t) {
+                self.names.insert(t, n);
+            }
+        }
+    }
+
+    /// Where `tab` sits now.
+    pub fn place_of(&self, tab: TabId) -> Option<Place> {
+        let at = |v: &[TabId]| v.iter().position(|t| *t == tab);
+        let (space, section, index) = if let Some(i) = at(&self.essentials) {
+            (None, Section::Essential, i)
+        } else {
+            self.workspaces.iter().find_map(|w| {
+                let (section, i) = at(&w.pinned)
+                    .map(|i| (Section::Pinned, i))
+                    .or_else(|| at(&w.tabs).map(|i| (Section::Tabs, i)))
+                    .or_else(|| {
+                        w.folders
+                            .iter()
+                            .find_map(|f| at(&f.tabs).map(|i| (Section::Folder(f.id), i)))
+                    })?;
+                Some((Some(w.id), section, i))
+            })?
+        };
+        Some(Place {
+            space,
+            section,
+            index,
+            pinned_url: self.pinned_urls.get(&tab).cloned(),
+            name: self.names.get(&tab).cloned(),
+        })
+    }
+
+    /// Put `tab` (new to this window) at `place`, without showing it. A
+    /// folder or space that is gone: the open tabs, of the current space.
+    /// Several tabs go back to their old order when put lowest index first.
+    pub fn put_at(&mut self, tab: TabId, place: &Place) {
+        if self.contains(tab) {
+            return;
+        }
+        let ws = place
+            .space
+            .and_then(|id| self.workspaces.iter().position(|w| w.id == id));
+        let here = ws.unwrap_or(self.current);
+        let w = &mut self.workspaces[here];
+        let list = match place.section {
+            Section::Essential => &mut self.essentials,
+            Section::Pinned if ws.is_some() => &mut w.pinned,
+            Section::Folder(id) => match w.folders.iter().position(|f| f.id == id) {
+                Some(i) => &mut w.folders[i].tabs,
+                None => &mut w.tabs,
+            },
+            _ => &mut w.tabs,
+        };
+        list.insert(place.index.min(list.len()), tab);
+        if place.section != Section::Essential {
+            let w = &mut self.workspaces[here];
+            w.active = w.active.or(Some(tab));
+        }
+        if let Some(u) = &place.pinned_url {
+            self.set_pinned_url(tab, &u.clone());
+        }
+        if let Some(n) = &place.name {
+            self.names.insert(tab, n.clone());
+        }
+    }
+
     /// A new window's model with the same spaces (name, icon, colour) but
     /// no tabs, so spaces look the same in every window.
     pub fn spaces_like(other: &Model) -> Self {
@@ -611,11 +810,13 @@ impl Model {
                     o.icon.clone_into(&mut w.icon);
                     o.color.clone_into(&mut w.color);
                     o.theme.clone_into(&mut w.theme);
+                    w.locked = o.locked;
                 }
                 None => {
                     let mut w = Workspace::new(o.id, &o.name, &o.icon, &o.color);
                     o.theme.clone_into(&mut w.theme);
                     o.profile.clone_into(&mut w.profile);
+                    w.locked = o.locked;
                     self.workspaces.push(w);
                 }
             }
@@ -725,6 +926,7 @@ impl Model {
             tabs,
             feed: None,
             icon: String::new(),
+            parent: None,
         });
         id
     }
@@ -819,9 +1021,169 @@ impl Model {
         for w in &mut self.workspaces {
             if let Some(i) = w.folders.iter().position(|f| f.id == folder) {
                 let f = w.folders.remove(i);
+                // What was in it moves up.
+                for c in w.folders.iter_mut().filter(|c| c.parent == Some(f.id)) {
+                    c.parent = f.parent;
+                }
                 w.pinned.extend(f.tabs);
             }
         }
+    }
+
+    /// Like [`Model::remove_folder`], keeping what [`Model::put_folder`]
+    /// needs.
+    pub fn take_folder(&mut self, folder: u32) -> Option<TakenFolder> {
+        let taken = self.workspaces.iter().find_map(|w| {
+            let index = w.folders.iter().position(|f| f.id == folder)?;
+            Some(TakenFolder {
+                folder: w.folders[index].clone(),
+                space: w.id,
+                index,
+                children: w
+                    .folders
+                    .iter()
+                    .filter(|c| c.parent == Some(folder))
+                    .map(|c| c.id)
+                    .collect(),
+            })
+        })?;
+        self.remove_folder(folder);
+        Some(taken)
+    }
+
+    /// Put a deleted folder back with those of its tabs still in its space.
+    pub fn put_folder(&mut self, taken: TakenFolder) -> bool {
+        let TakenFolder {
+            mut folder,
+            space,
+            index,
+            children,
+        } = taken;
+        let Some(w) = self.workspaces.iter_mut().find(|w| w.id == space) else {
+            return false;
+        };
+        if w.folders.iter().any(|f| f.id == folder.id) {
+            return false;
+        }
+        folder.tabs.retain(|t| w.contains(*t));
+        for t in &folder.tabs {
+            w.detach(*t);
+        }
+        if folder
+            .parent
+            .is_some_and(|p| !w.folders.iter().any(|f| f.id == p))
+        {
+            folder.parent = None;
+        }
+        for c in w.folders.iter_mut().filter(|c| children.contains(&c.id)) {
+            c.parent = Some(folder.id);
+        }
+        w.folders.insert(index.min(w.folders.len()), folder);
+        true
+    }
+
+    /// Put `folder` inside `parent` (`None` = at the top). Refused across
+    /// spaces, into itself or its own folders, and when too deep.
+    pub fn nest_folder(&mut self, folder: u32, parent: Option<u32>) -> bool {
+        let Some(w) = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.folders.iter().any(|f| f.id == folder))
+        else {
+            return false;
+        };
+        let up = |id: u32| w.folders.iter().find(|f| f.id == id).and_then(|f| f.parent);
+        // Above the new place, and below the folder itself.
+        let mut above = Vec::new();
+        let mut at = parent;
+        while let Some(id) = at {
+            if id == folder || above.len() >= MAX_FOLDER_DEPTH {
+                return false;
+            }
+            if !w.folders.iter().any(|f| f.id == id) {
+                return false;
+            }
+            above.push(id);
+            at = up(id);
+        }
+        let below = w
+            .folders
+            .iter()
+            .filter_map(|f| {
+                let (mut n, mut at) = (1, Some(f.id));
+                while let Some(id) = at {
+                    if id == folder {
+                        return Some(n);
+                    }
+                    n += 1;
+                    at = up(id).filter(|_| n <= w.folders.len() + 1);
+                }
+                None
+            })
+            .max()
+            .unwrap_or(1);
+        if above.len() + below > MAX_FOLDER_DEPTH {
+            return false;
+        }
+        if let Some(f) = w.folders.iter_mut().find(|f| f.id == folder) {
+            f.parent = parent;
+        }
+        true
+    }
+
+    /// Lock or unlock space `id` for good.
+    pub fn set_locked(&mut self, id: u32, locked: bool) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
+            w.locked = locked;
+        }
+    }
+
+    /// Put `tabs` of the current space, in that order, into folder `folder`
+    /// or a new one called `name`. Returns the folder.
+    pub fn gather(&mut self, tabs: &[TabId], folder: Option<u32>, name: &str) -> Option<u32> {
+        let here: Vec<TabId> = tabs
+            .iter()
+            .copied()
+            .filter(|t| self.workspace().contains(*t))
+            .collect();
+        if here.is_empty() {
+            return None;
+        }
+        let Some(id) = folder else {
+            return Some(self.add_folder(name, &here));
+        };
+        if !self.workspace().folders.iter().any(|f| f.id == id) {
+            return None;
+        }
+        for t in here {
+            self.move_to_folder(t, id);
+        }
+        Some(id)
+    }
+
+    /// Move `tabs` of the current space in front of `before` (the end of the
+    /// open tabs if `None`), in sidebar order.
+    pub fn move_many(&mut self, tabs: &[TabId], before: Option<TabId>) {
+        let w = &mut self.workspaces[self.current];
+        let moving: Vec<TabId> = w.ordered().filter(|t| tabs.contains(t)).collect();
+        if moving.is_empty() || before.is_some_and(|b| moving.contains(&b)) {
+            return;
+        }
+        let pinned = before.is_some_and(|b| w.pinned.contains(&b));
+        let folder = before.and_then(|b| w.folders.iter().position(|f| f.tabs.contains(&b)));
+        for t in &moving {
+            w.detach(*t);
+        }
+        let list = match folder {
+            Some(i) => &mut w.folders[i].tabs,
+            None if pinned => &mut w.pinned,
+            None => &mut w.tabs,
+        };
+        let at = before
+            .and_then(|b| list.iter().position(|t| *t == b))
+            .unwrap_or(list.len());
+        list.splice(at..at, moving.iter().copied());
+        self.split_follow_sidebar();
     }
 
     /// Regular (unpinned) tabs of the current workspace.
@@ -843,6 +1205,8 @@ impl Model {
                     color: w.color.clone(),
                     profile: w.profile.clone(),
                     theme: w.theme.clone(),
+                    project: w.project.clone(),
+                    locked: w.locked,
                     pinned: map(&w.pinned),
                     tabs: map(&w.tabs),
                     active: w.active.and_then(&index_of),
@@ -855,6 +1219,9 @@ impl Model {
                             tabs: map(&f.tabs),
                             feed: f.feed.clone(),
                             icon: f.icon.clone(),
+                            parent: f
+                                .parent
+                                .and_then(|p| w.folders.iter().position(|x| x.id == p)),
                         })
                         .collect(),
                 })
@@ -927,7 +1294,10 @@ impl Model {
             w.active = wl.active.and_then(|i| tabs.get(i).copied());
             w.profile = wl.profile.clone();
             w.theme = wl.theme.clone();
-            for fl in &wl.folders {
+            w.project = wl.project.clone();
+            w.locked = wl.locked;
+            let first = m.next_folder.max(1);
+            for (i, fl) in wl.folders.iter().enumerate() {
                 let fid = m.next_folder.max(1);
                 m.next_folder = fid + 1;
                 w.folders.push(Folder {
@@ -937,7 +1307,24 @@ impl Model {
                     tabs: get(&fl.tabs),
                     feed: fl.feed.clone(),
                     icon: fl.icon.clone(),
+                    // A parent that is itself, or not there, is none.
+                    parent: fl
+                        .parent
+                        .filter(|p| *p < wl.folders.len() && *p != i)
+                        .and_then(|p| Some(first + u32::try_from(p).ok()?)),
                 });
+            }
+            // A damaged file could put folders in a circle.
+            for i in 0..w.folders.len() {
+                let (mut at, mut n) = (w.folders[i].parent, 0);
+                while let Some(id) = at {
+                    n += 1;
+                    if n > MAX_FOLDER_DEPTH {
+                        w.folders[i].parent = None;
+                        break;
+                    }
+                    at = w.folders.iter().find(|f| f.id == id).and_then(|f| f.parent);
+                }
             }
             m.workspaces.push(w);
         }
@@ -998,10 +1385,15 @@ pub struct FolderLayout {
     pub feed: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// Index of the folder it is in, in the same space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkspaceLayout {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub name: String,
     pub icon: String,
     pub color: String,
@@ -1014,6 +1406,8 @@ pub struct WorkspaceLayout {
     pub profile: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
 }
 
 impl WorkspaceLayout {
@@ -1112,6 +1506,46 @@ mod tests {
         assert_eq!(m.workspace().folders[0].tabs, [t(1), t(4), t(3)]);
         assert_eq!(m.workspace().folders.len(), 1);
         assert_eq!(m.group_tabs(t(2), t(2), "x"), None);
+    }
+
+    #[test]
+    fn folders_go_into_folders() {
+        let mut m = Model::default();
+        m.add_tab(t(1), true);
+        let ids: Vec<u32> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|n| m.add_folder(n, &[]))
+            .collect();
+        assert!(m.move_to_folder(t(1), ids[1]));
+        for i in 1..4 {
+            assert!(m.nest_folder(ids[i], Some(ids[i - 1])), "{i}");
+        }
+        assert!(!m.nest_folder(ids[4], Some(ids[3])), "too deep");
+        assert!(!m.nest_folder(ids[0], Some(ids[2])), "into its own folder");
+        assert!(!m.nest_folder(ids[0], Some(ids[0])), "into itself");
+        assert!(!m.nest_folder(ids[0], Some(99)), "into nothing");
+        let parents = |m: &Model| -> Vec<Option<u32>> {
+            m.workspace().folders.iter().map(|f| f.parent).collect()
+        };
+        let before = parents(&m);
+        // Deleted: what was inside moves up; put back: as it was.
+        let taken = m.take_folder(ids[1]).unwrap();
+        assert_eq!(parents(&m), [None, Some(ids[0]), Some(ids[2]), None]);
+        assert!(m.put_folder(taken));
+        assert_eq!(parents(&m), before);
+        // Kept over a restart, and a broken file makes no circle.
+        let index = |x: TabId| usize::try_from(x.0).ok().map(|n| n - 1);
+        let mut l = m.to_layout(index);
+        assert_eq!(parents(&Model::from_layout(&l, &[t(1)])), before);
+        l.workspaces[0].folders[0].parent = Some(1);
+        let broken = Model::from_layout(&l, &[t(1)]);
+        assert!(
+            broken
+                .workspace()
+                .folders
+                .iter()
+                .any(|f| f.parent.is_none())
+        );
     }
 
     #[test]
@@ -1312,6 +1746,99 @@ mod tests {
         assert_eq!(m.workspaces[1].tabs, [t(2)]);
         assert_eq!(m.workspaces[1].active, Some(t(2)));
         assert!(!m.move_to_workspace(t(2), w));
+    }
+
+    #[test]
+    fn closed_tabs_go_back_where_they_were() {
+        let mut m = Model::default();
+        for i in 1..=6 {
+            m.add_tab(t(i), false);
+        }
+        m.toggle_pin(t(1));
+        m.set_pinned_url(t(1), "https://one.test/");
+        m.rename(t(1), "One");
+        let f = m.add_folder("Docs", &[t(5), t(6)]);
+        let before = m.workspace().clone();
+        let mut gone: Vec<(TabId, Place)> = [1, 3, 4, 6]
+            .map(|i| (t(i), m.place_of(t(i)).unwrap()))
+            .to_vec();
+        for (x, _) in &gone {
+            m.remove_tab(*x);
+        }
+        gone.sort_by_key(|(_, p)| (p.section, p.index));
+        for (x, p) in &gone {
+            m.put_at(*x, p);
+        }
+        assert_eq!(m.workspace().pinned, before.pinned);
+        assert_eq!(m.workspace().tabs, before.tabs);
+        assert_eq!(m.workspace().folders, before.folders);
+        assert_eq!(m.names[&t(1)], "One");
+        assert_eq!(m.pinned_urls[&t(1)], "https://one.test/");
+        // Its folder is gone meanwhile: back among the open tabs.
+        let p = m.place_of(t(6)).unwrap();
+        m.remove_tab(t(6));
+        m.remove_folder(f);
+        m.put_at(t(6), &p);
+        assert!(m.workspace().tabs.contains(&t(6)));
+    }
+
+    #[test]
+    fn a_deleted_space_or_folder_comes_back_whole() {
+        let mut m = Model::default();
+        m.add_tab(t(1), false);
+        let w = m.add_workspace("Work", "W");
+        let last = m.add_workspace("Last", "L");
+        m.switch_workspace(w);
+        for i in 2..=5 {
+            m.add_tab(t(i), false);
+        }
+        m.toggle_pin(t(2));
+        m.rename(t(2), "Mail");
+        let f = m.add_folder("Docs", &[t(3), t(4)]);
+        let before = m.workspaces[1].clone();
+
+        let taken = m.take_folder(f).unwrap();
+        assert!(m.workspace().folders.is_empty());
+        assert!(m.put_folder(taken));
+        assert_eq!(m.workspaces[1], before);
+
+        let taken = m.take_space(w).unwrap();
+        assert!(m.names.is_empty() && m.workspaces.len() == 2);
+        m.switch_workspace(last);
+        // Tab 5 could not be brought back.
+        m.put_space(taken, |x| (x != t(5)).then(|| TabId(x.0 + 100)));
+        assert_eq!(m.workspace().id, last, "still on the space in front");
+        let back = &m.workspaces[1];
+        assert_eq!((back.id, back.name.as_str()), (w, "Work"));
+        assert_eq!(back.pinned, [t(102)]);
+        assert_eq!(back.folders[0].tabs, [t(103), t(104)]);
+        assert!(back.tabs.is_empty() && back.active == Some(t(102)));
+        assert_eq!(m.names[&t(102)], "Mail");
+        assert!(m.take_space(99).is_none());
+    }
+
+    #[test]
+    fn several_tabs_move_together() {
+        let mut m = Model::default();
+        for i in 1..=6 {
+            m.add_tab(t(i), false);
+        }
+        m.move_many(&[t(6), t(2)], Some(t(4)));
+        assert_eq!(
+            m.workspace().tabs,
+            [1, 3, 2, 6, 4, 5].map(t),
+            "in sidebar order"
+        );
+        m.move_many(&[t(1), t(4)], Some(t(4)));
+        assert_eq!(m.workspace().tabs, [1, 3, 2, 6, 4, 5].map(t));
+        let f = m.gather(&[t(4), t(1)], None, "Trip").unwrap();
+        assert_eq!(m.workspace().folders[0].tabs, [t(4), t(1)]);
+        m.gather(&[t(5)], Some(f), "");
+        m.move_many(&[t(3)], Some(t(1)));
+        assert_eq!(m.workspace().folders[0].tabs, [4, 3, 1, 5].map(t));
+        m.move_many(&[t(4)], None);
+        assert_eq!(m.workspace().tabs, [2, 6, 4].map(t));
+        assert!(m.gather(&[t(99)], None, "x").is_none());
     }
 
     #[test]

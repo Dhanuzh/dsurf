@@ -8,6 +8,7 @@
   const B = $derived(bs.B);
   const none = $derived(!bs.host);
   let codeOpen = $state(false);
+  let jsOpen = $state(false);
   let armed = $state(false);
   let css: HTMLTextAreaElement;
   let wheel: HTMLDivElement;
@@ -87,6 +88,15 @@
         <button class="btn" id="code-toggle" onclick={() => { codeOpen = !codeOpen; if (codeOpen) setTimeout(() => css.focus(), 0); }}>{codeOpen ? "Hide" : "Show"}</button></div>
       <textarea aria-label="CSS for this site" class="input code" id="css" hidden={!codeOpen} spellcheck="false" placeholder="/* CSS for this site */" bind:this={css}
         oninput={(e) => edit({ css: e.currentTarget.value })}></textarea>
+    </div>
+    <div class="bsec">
+      <div class="st"><Icon name="code" cls="sm accent-ic" /><span>JavaScript</span><span class="grow"></span>
+        <button class="btn" id="js-toggle" onclick={() => (jsOpen = !jsOpen)}>{jsOpen ? "Hide" : bs.js ? "Edit" : "Add"}</button></div>
+      {#if jsOpen}
+        <textarea aria-label="JavaScript for this site" class="input code" id="js" spellcheck="false" placeholder="// Runs when a page of this site has loaded" bind:value={bs.js}></textarea>
+        <div class="note">It can do everything you can do on this site. Paste only code you understand.</div>
+        <button class="btn" id="js-save" onclick={() => api("site_script", { host: bs.host, js: bs.js })}>Save</button>
+      {/if}
     </div>
     <div class="foot">
       <button class="btn" id="shuffle" title="Random colours" onclick={() => edit({ color: true, hue: Math.round(Math.random() * 360), strength: 0.3 + Math.random() * 0.6,

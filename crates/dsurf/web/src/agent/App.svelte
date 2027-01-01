@@ -13,6 +13,7 @@
   let width = $state(innerWidth);
   const a = $derived((pn.S && pn.S.agent) || {});
   const nav = $derived(pn.S ? pn.S.nav : null);
+  const space = $derived(pn.S && (pn.S.workspaces || []).find((w: { id: number }) => w.id === pn.S.current));
   const origin = $derived(nav && /^https?:/.test(nav.url || "") ? new URL(nav.url).origin : "");
   let ctxBroken = $state("");
   const unread = $derived((pn.S && pn.S.inbox_unread) || 0);
@@ -27,7 +28,7 @@
   }
 
   const SUGGEST = [
-    ["article", "Summarize this page", "ask", "Summarize this page in a few bullet points."],
+    ["article", "Summarize this page", "summarize", ""],
     ["list", "Key facts and numbers", "ask", "List the key facts, names, dates and numbers on this page."],
     ["question", "What should I know?", "ask", "What are the important things I should know from this page, and anything that looks wrong or risky?"],
     ["columns", "Compare my open tabs", "compare", ""],
@@ -153,6 +154,7 @@
           <button class="suggest" onclick={() => {
             // Compare: dsurf gathers the tabs' text first, then asks.
             if (m === "compare") { if (!pn.running) api("agent_compare_tabs"); return; }
+            if (m === "summarize") { if (!pn.running) api("agent_summarize"); return; }
             pn.mode = m;
             if (prompt && !pn.running) ask(prompt, m);
             else input.focus();
@@ -166,6 +168,7 @@
     <div class="msg user"><div class="bubble">{t.q}</div><div class="meta">{t.mode === "act" ? "Agent task" : "Question"}</div></div>
     <Reply {t} />
   {/each}
+  {#if pn.proof}<button class="suggest" id="proof" onclick={() => api("proof_page")}><Icon name="columns" cls="sm" /><span>See the page before and after</span></button>{/if}
   {#each pn.loose as l (l.id)}<AskCard a={l} />{/each}
 </main>
 <footer>
@@ -174,10 +177,22 @@
       <span id="ctx-icon">{#if origin && ctxBroken !== origin}<img alt="" src="{origin}/favicon.ico" onerror={() => (ctxBroken = origin)} />{:else}<Icon name="globe-simple" cls="sm" />{/if}</span>
       <span id="ctx-text">{nav ? nav.title || nav.url : "No tab"}</span>
     </div>
+    {#if a.backend === "dcode" && !pn.running}
+      {#if space?.terminal && !pn.turns.length}<button class="ctx-act" title="Close it in the terminal first: one program at a time" onclick={() => api("session_from_terminal")}><Icon name="terminal-window" cls="sm" />Continue the terminal's session</button>
+      {:else if pn.turns.length}<button class="ctx-act" title="Copies the command that goes on with this session" aria-label="Continue in a terminal" onclick={() => api("session_to_terminal")}><Icon name="terminal-window" cls="sm" /></button>{/if}
+    {/if}
     <button id="model" title="Model · change in Settings › AI Agent" hidden={!a.has_key} onclick={() => api("open_settings", { pane: "agent" })}><Icon name="cpu" /><span id="model-name">{a.model || (a.backend === "dcode" ? "dcode-ai" : "")}</span></button>
   </div>
+  {#if pn.attached}
+    <div id="attached">
+      <Icon name={pn.attached.image ? "camera" : "link-simple"} cls="sm" />
+      <span class="grow"><b>{pn.attached.what}</b><small>{pn.attached.folder ? `dcode-ai works in ${pn.attached.folder}` : "This space has no code folder: dcode-ai starts in your home folder"}. It asks before it runs a command.</small></span>
+      {#if !pn.attached.folder}<button type="button" onclick={() => api("ask", { label: "Full path of the code folder", value: "", then: "space_project" })}>Choose folder</button>{/if}
+      <button type="button" title="Do not send it" aria-label="Do not send it" onclick={() => { pn.attached = null; api("agent_detach"); }}><Icon name="x" cls="sm" /></button>
+    </div>
+  {/if}
   <div id="composer">
-    <textarea id="input" rows="1" placeholder={pn.mode === "ask" ? "Ask about this page…" : "Tell the agent what to do in this tab…"} aria-label="Message" bind:this={input} bind:value={pn.input}
+    <textarea id="input" rows="1" placeholder={pn.attached ? "What is wrong, or what should change?" : pn.mode === "ask" ? "Ask about this page…" : "Tell the agent what to do in this tab…"} aria-label="Message" bind:this={input} bind:value={pn.input}
       oninput={autosize} onkeydown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}></textarea>
     <div id="row">
       <div id="modes" role="radiogroup" aria-label="Mode">
@@ -191,7 +206,7 @@
       <span class="grow"></span>
       <span id="usage" class="muted" title={pn.usage.title} hidden={pn.running || width < 380}>{pn.usage.text}</span>
       <button id="stop" hidden={!pn.running} title="Stop" onclick={() => api("agent_stop")}><Icon name="stop" />Stop</button>
-      <button id="send" title="Send (Enter)" aria-label="Send" disabled={!pn.S || (pn.running && !pn.bg) || !a.has_key} onclick={send}><Icon name="paper-plane-right" /></button>
+      <button id="send" title="Send (Enter)" aria-label="Send" disabled={!pn.S || (pn.running && !pn.bg) || (!a.has_key && !pn.attached)} onclick={send}><Icon name="paper-plane-right" /></button>
     </div>
   </div>
 </footer>

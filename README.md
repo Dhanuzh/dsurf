@@ -57,14 +57,15 @@ Your profile is in `%LOCALAPPDATA%\dsurf` (Windows) or `~/.config/dsurf` (Linux)
 
 | | |
 |---|---|
-| 🧭 **Browse** | Spaces, pinned tabs and folders · split view with up to four pages · Alt+click to peek at a link · reader view that can read aloud |
-| 🔎 **Find** | One bar (`Ctrl+L`) for tabs, history, bookmarks, saved tabs, page notes and commands · words in any open tab |
+| 🧭 **Browse** | Spaces (lock one with Windows Hello), pinned tabs, folders in folders · split view with up to four pages · pick several tabs and act on all · undo for what you close or delete · Alt+click to peek at a link · reader view that can read aloud |
+| 🔎 **Find** | One bar (`Ctrl+L`) for tabs, history, bookmarks, saved tabs, page notes and commands · everything of yours in one search, also by related words · words in any open tab · your own Tab searches for any site · paste a list of links to open them all |
 | 🛡️ **Private and safe** | uBlock Origin lists · a warning before dangerous and lookalike sites · secure connection first · forget a site in one step · separate profiles · private windows · hide any element for good |
-| 🧩 **Extend** | Chrome Web Store extensions (Windows) · restyle any site with colours, fonts or dark mode |
-| 📝 **Notes and tasks** | Markdown notes you own · notes that come back with their page · tasks in plain words ("call Anna tomorrow 3pm") · focus timer · highlights that stay on the page |
+| 🧩 **Extend** | Chrome Web Store extensions (Windows) · restyle any site with colours, fonts, dark mode or your own script · make a site an app |
+| 🛠️ **Build** | A space linked to your code folder · errors of local sites counted · click what is broken and dcode-ai gets it · before and after · local servers |
+| 📝 **Notes and tasks** | Markdown notes you own · notes that come back with their page · tasks in plain words ("call Anna tomorrow 3pm") · focus timer · highlights that stay on the page · a part of a page shown on its tab, or watched for changes |
 | 📅 **Meetings** | Your calendar in the sidebar · a reminder with a Join button · a note with title, time and people · quiet during calls |
 | 📦 **Keep** | Articles to read offline · Save a set of tabs and reopen it in one click · encrypted weekly backup, checked after each run |
-| ✨ **Ask** | An AI agent that reads the page or does the task, and stops to ask first |
+| ✨ **Ask** | An AI agent that reads the page or does the task, and stops to ask first · one switch turns all AI off |
 
 <table>
 <tr>
@@ -92,7 +93,7 @@ Use the model you like: Claude, OpenAI, OpenRouter, Gemini, or a local one with 
 
 - **Let another agent use dsurf:** `dsurf-mcp` is a stdio MCP server, e.g. `claude mcp add dsurf -- /path/to/dsurf-mcp`. Nothing happens until you allow it. It gets its own window and profile and cannot see your tabs.
 - **Give dsurf's agent more tools:** list MCP servers in `<profile>/mcp-servers.json` (`{"servers": {"name": {"command": "...", "args": [...]}}}`). Every call asks you first.
-- **[dcode-ai](https://github.com/Dhanuzh/dcode-ai):** its `browser` tool finds a running dsurf by itself. You can also pick *dcode-ai* as the agent panel's engine, with no API key in dsurf.
+- **[dcode-ai](https://github.com/Dhanuzh/dcode-ai):** its `browser` tool finds a running dsurf by itself. You can also pick *dcode-ai* as the agent panel's engine, with no API key in dsurf. Link a space to a code folder (right-click the space) to work on a project from both sides.
 - **Saved logins:** command bar → "Save a login for this site". The agent can fill it in after you approve; the model never sees the password.
 
 </details>
@@ -105,6 +106,7 @@ Use the model you like: Claude, OpenAI, OpenRouter, Gemini, or a local one with 
 | New tab | `Ctrl+T` | Reopen closed tab | `Ctrl+Shift+T` |
 | Hide the sidebar | `Ctrl+S` | Go to space 1–10 | `Alt+1` … `Alt+0` |
 | Split view | `Ctrl+Alt+G` | Reader view | `Ctrl+Alt+R` |
+| Pick several tabs | `Ctrl+click`, `Shift+click` | Close the picked tabs | `Delete` |
 | Notes, tasks, focus | `Ctrl+Alt+N` | Agent | `Ctrl+Shift+E` |
 
 See them all, and change any, in **Settings › Keyboard Shortcuts**. They follow [Zen Browser](https://zen-browser.app).

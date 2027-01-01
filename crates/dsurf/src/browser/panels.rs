@@ -304,11 +304,12 @@ impl Browser {
                         std::mem::take(&mut p.mods),
                         std::mem::take(&mut p.boosts),
                         std::mem::take(&mut p.profiles),
+                        std::mem::take(&mut p.site_scripts),
                     );
                     // A backup that quietly stopped would be found too late.
                     let backup = (std::mem::take(&mut p.backup_dir), p.backup_at);
                     *p = prefs::Prefs::default();
-                    (p.mods, p.boosts, p.profiles) = keep;
+                    (p.mods, p.boosts, p.profiles, p.site_scripts) = keep;
                     (p.backup_dir, p.backup_at) = backup;
                 });
                 self.apply_prefs(engine, &["*".to_owned()]);
@@ -1046,6 +1047,12 @@ impl Browser {
                 self.prepare_start(engine, *w);
             }
         }
+        if has("ai_off") {
+            dsurf_engine_tauri::set_ai_menu(!p.ai_off);
+        }
+        if has("ai_off") && p.ai_off && !all {
+            self.ai_stop_all(engine);
+        }
         if has("recent_on_close") {
             for m in self.windows.values_mut() {
                 m.prefer_recent = p.recent_on_close;
@@ -1256,6 +1263,7 @@ impl Browser {
             .and_then(|h| prefs::with(|p| p.boosts.get(h).cloned()));
         let data = json!({
             "host": host,
+            "js": host.as_ref().and_then(|h| prefs::with(|p| p.site_scripts.get(h).cloned())),
             "exists": boost.is_some(),
             "boost": boost.unwrap_or_default(),
             "fonts": BOOST_FONTS,

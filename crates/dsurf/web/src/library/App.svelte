@@ -10,10 +10,12 @@
   import Boosts from "./Boosts.svelte";
   import Closed from "./Closed.svelte";
   import Saved from "./Saved.svelte";
+  import Recall from "./Recall.svelte";
   import FindTabs from "./FindTabs.svelte";
   import { countLinks, lib } from "./state.svelte";
 
   const TABS: [string, string, string][] = [
+    ["all", "magnifying-glass", "Find anything"],
     ["history", "clock-counter-clockwise", "History"],
     ["bookmarks", "bookmarks-simple", "Bookmarks"],
     ["downloads", "download-simple", "Downloads"],
@@ -22,7 +24,7 @@
     ["closed", "arrow-counter-clockwise", "Recently closed"],
     ["tabs", "magnifying-glass", "Find in open tabs"],
   ];
-  const VIEWS: Record<string, Component> = { history: History, bookmarks: Bookmarks, downloads: Downloads, boosts: Boosts, closed: Closed, saved: Saved, tabs: FindTabs };
+  const VIEWS: Record<string, Component> = { all: Recall, history: History, bookmarks: Bookmarks, downloads: Downloads, boosts: Boosts, closed: Closed, saved: Saved, tabs: FindTabs };
   const counts = $derived.by((): Record<string, number> => {
     const L = lib.L;
     if (!L) return {};

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from "../ui/Toggle.svelte";
   import Row from "../ui/Row.svelte";
   import Seg from "../ui/Seg.svelte";
   import Select from "../ui/Select.svelte";
@@ -8,6 +9,7 @@
 
   onMount(() => api("agent_log"));
   const a = $derived(app.D.agent);
+  const off = $derived(!!app.D.prefs.ai_off);
   const prov = $derived((a.providers || []).find((p: { id: string }) => p.id === a.provider) || { id: "anthropic", name: "Anthropic (Claude)", needs_key: true });
   const builtIn = $derived(a.backend !== "dcode");
   const known = $derived((a.claude_models || []).map(([id]: [string]) => id));
@@ -50,11 +52,18 @@
   {#if prov.id === "anthropic"}{#each known as id (id)}<option value={id}></option>{/each}{/if}
 </datalist>
 
+<div class="group">
+  <Row title="AI features" desc={off ? "Everything that uses AI is hidden and nothing of it runs. Connected tools such as dcode-ai cannot reach dsurf." : "Off hides the agent, Work, Ask, Summarize and Translate everywhere, stops what runs, and refuses connected tools such as dcode-ai."} k="ai agent off on disable hide turn">
+    <input class="switch" type="checkbox" aria-label="AI features" checked={!off} onchange={(e) => setPref({ ai_off: !e.currentTarget.checked })} />
+  </Row>
+</div>
+{#if !off}
 <p class="lead">The agent panel (Ctrl+Shift+E) and the Agent Center read and act on pages for you. Every risky step asks first; logins are filled without the model seeing passwords. dsurf works fully with no model set up.</p>
 <div class="group">
   <Seg key={(v) => apiRefresh("agent_backend", { text: v })} title="Engine" desc="dsurf's built-in agent with a model you choose, or dcode-ai (uses dcode-ai's own sign-in and models)."
     options={[["claude", "Built-in agent"], ["dcode", "dcode-ai"]]} value={a.backend} />
   {#if builtIn}
+    <Toggle key="local_first" title="Use a model on this computer when one runs" desc="Questions about a page go to Ollama or LM Studio if it is started: free, and the page stays here. Tasks that act on pages keep your chosen model." />
     <Row title="Provider" desc={prov.local ? "Runs on this computer: page content stays here." : "Page content you ask about is sent to this provider."}>
       <select class="input" aria-label="Provider" onchange={(e) => apiRefresh("agent_provider", { text: e.currentTarget.value })}>
         {#each a.providers || [] as p (p.id)}<option value={p.id} selected={p.id === prov.id}>{p.name}</option>{/each}
@@ -173,3 +182,4 @@
     {/each}
   {/if}
 </div>
+{/if}

@@ -8,6 +8,8 @@ class Bar {
   S = $state.raw<Json>(null);
   /** The grip shimmers while the page loads. */
   loading = $state(false);
+  /** Pulled down over the page. */
+  pulled = $state(false);
   /** Bumped after each bar is drawn, to fit the items again. */
   drawn = $state(0);
 }

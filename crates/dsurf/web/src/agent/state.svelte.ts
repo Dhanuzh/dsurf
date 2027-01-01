@@ -28,7 +28,11 @@ class Panel {
   usage = $state({ text: "", title: "" });
   chats = $state.raw<Json[]>([]);
   chatId: number | null = null;
+  /** The site looks different after the run: offer the two pictures. */
+  proof = $state(false);
   input = $state("");
+  /** Something of a page that goes with the next message. */
+  attached = $state.raw<{ what: string; image: boolean; folder: string } | null>(null);
   bg = $state(false);
   repeat = $state("0");
   /** Local model servers found on this computer (agent setup). */
@@ -57,7 +61,9 @@ export function ask(text: string, m: string): void {
   pn.current = pn.turns[pn.turns.length - 1];
   Object.assign(usage, { input: 0, output: 0, cost: 0, priced: false });
   pn.usage = { text: "", title: "" };
-  api("agent_run", { text, mode: m, history: history.slice(-4) });
+  api("agent_run", { text, mode: m, history: history.slice(-4), attached: !!pn.attached });
+  pn.attached = null;
+  pn.proof = false;
   scrollDown();
 }
 /** A turn ended: drop the live line, fold the steps. */

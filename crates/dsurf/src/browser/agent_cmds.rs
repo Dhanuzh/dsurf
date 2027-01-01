@@ -212,6 +212,13 @@ impl Browser {
                 let compare = (text.starts_with(COMPARE_ASK))
                     .then(|| self.compare_ready.remove(&window))
                     .flatten();
+                // "Ask" on your own things: the best of them go with it.
+                let compare = compare.or_else(|| {
+                    self.ask_context
+                        .remove(&window)
+                        .filter(|(q, _)| q == text.trim())
+                        .map(|(_, ctx)| ctx)
+                });
                 let text: &str = &match &compare {
                     Some(ctx) => format!("{text}{ctx}"),
                     None => text.to_owned(),
@@ -237,7 +244,28 @@ impl Browser {
                 } else {
                     dsurf_agent::run::Mode::Ask
                 };
-                let settings = dsurf_llm::Settings::load(&self.agent_settings);
+                let mut settings = dsurf_llm::Settings::load(&self.agent_settings);
+                // Something of a page goes with it ("Fix this", "Send to
+                // dcode-ai"): that is work for the coding agent.
+                let attached = (v.get("attached").and_then(Value::as_bool) == Some(true))
+                    .then(|| self.attached.remove(&window))
+                    .flatten();
+                if attached.is_some() {
+                    settings.backend = Some("dcode".into());
+                }
+                let project = self.project_of(window);
+                if !project.is_empty() {
+                    settings.dcode_cwd = Some(project);
+                }
+                let mut text = text.to_owned();
+                if let Some(a) = attached {
+                    text = format!("{text}\n\n{}", a.text);
+                    if let Some(image) = a.image {
+                        crate::acp::add_image(window, image);
+                    }
+                    settings.ask_first = true;
+                }
+                let text: &str = &text;
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.agents.insert(window, Arc::clone(&cancel));
                 let history: Vec<(String, String)> = v
@@ -253,6 +281,9 @@ impl Browser {
                     })
                     .collect();
                 engine.dock_show(window, "agent.html", agent_width());
+                if mode == dsurf_agent::run::Mode::Act {
+                    self.proof_start(engine, window, tab);
+                }
                 crate::agent_host::spawn(
                     window,
                     tab,
@@ -267,6 +298,7 @@ impl Browser {
                 false
             }
             "agent_stop" => {
+                self.yield_card(window);
                 if let Some(c) = self.agents.get(&window) {
                     c.store(true, Ordering::SeqCst);
                 }
@@ -313,6 +345,7 @@ impl Browser {
                 false
             }
             "agent_approve" => {
+                self.client_asks.remove(&window);
                 let allow = v.get("allow").and_then(Value::as_bool).unwrap_or(false);
                 if allow && v.get("always").and_then(Value::as_bool) == Some(true) {
                     crate::agent_host::always_set(window, None);
@@ -537,6 +570,9 @@ impl Browser {
             "agent_ready" => {
                 self.push_state(engine, window);
                 engine.dock_execute(window, "window.dsurf && dsurf.focus()");
+                if let Some(ask) = self.attach_ask.remove(&window) {
+                    self.push_attached(engine, window, &ask);
+                }
                 if let Some(q) = self.agent_pending.remove(&window) {
                     engine.dock_execute(
                         window,
@@ -548,27 +584,35 @@ impl Browser {
             "agent_ask" | "agent_summarize" => {
                 // Command bar: "Ask the agent: …" opens the panel and asks.
                 let q = if cmd == "agent_summarize" {
-                    "Summarize this page in a few short bullet points: what it is about and anything I should know.".to_owned()
+                    let url = tab
+                        .and_then(|t| engine.tab_state(t).ok())
+                        .map(|s| s.current().url.clone());
+                    recall::summary_ask(url.as_deref().unwrap_or("")).to_owned()
                 } else {
                     text.trim().to_owned()
                 };
                 if q.is_empty() {
                     return Some(false);
                 }
-                if engine.dock_page(window).as_deref() == Some("agent.html") {
-                    engine.dock_focus(window);
-                    engine.dock_execute(
-                        window,
-                        &format!("window.dsurf && dsurf.askNow && dsurf.askNow({})", json!(q)),
-                    );
-                } else {
-                    self.agent_pending.insert(window, q);
-                    engine.dock_show(window, "agent.html", agent_width());
-                    engine.dock_focus(window);
-                }
+                self.ask_panel(engine, window, &q);
                 false
             }
             _ => return None,
         })
+    }
+
+    /// Open the agent panel and ask `q` there.
+    pub(super) fn ask_panel(&mut self, engine: &mut WebEngine, window: WindowId, q: &str) {
+        if engine.dock_page(window).as_deref() == Some("agent.html") {
+            engine.dock_focus(window);
+            engine.dock_execute(
+                window,
+                &format!("window.dsurf && dsurf.askNow && dsurf.askNow({})", json!(q)),
+            );
+        } else {
+            self.agent_pending.insert(window, q.to_owned());
+            engine.dock_show(window, "agent.html", agent_width());
+            engine.dock_focus(window);
+        }
     }
 }

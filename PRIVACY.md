@@ -16,6 +16,7 @@ Besides the websites you open, dsurf connects to other services in these cases:
 | Automatically, about twice a day, with Settings › Privacy & Shields › "Warn about dangerous sites" on (the default) | malware-filter.gitlab.io | An ordinary download request for two lists of dangerous sites. The addresses you open are checked on your computer and never sent |
 | While you type in the address bar (Ctrl+L) or the Start page search, with Settings › Search › suggestions on (the default; never in private windows) | Your search engine's suggestion service (Google, Bing, DuckDuckGo, Brave or Ecosia) | What you have typed so far, as you type it |
 | When you add a calendar (Ctrl+K › Calendar), then every 15 minutes | The address of the calendar link you pasted (Outlook, Google, iCloud…) | An ordinary download request for that calendar file |
+| When you watch a part of a page (right-click a tab › This page), as often as you picked | That page's site, by loading your open tab again | What the site gets when you reload it yourself |
 | When the agent panel opens before a model is set up | Only your own computer (localhost ports 11434 and 1234), to see whether Ollama or LM Studio is running | A model-list request; nothing leaves the computer |
 | When a page or the sidebar shows a site's icon | That website | A request for its favicon |
 | When you add a live folder (RSS) | The feed's site | A request for the feed |

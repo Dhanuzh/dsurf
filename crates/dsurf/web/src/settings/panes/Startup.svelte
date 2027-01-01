@@ -11,6 +11,11 @@
   <Seg key="startup" title="Open" options={[["restore", "Previous session"], ["home", "Home page"], ["blank", "Blank page"]]} />
   <TextPref key="home_url" title="Home page" placeholder="https://" />
 </div>
+<h2>How much dsurf shows</h2>
+<div class="group">
+  <Seg key="level" title="Made for" desc="Simple hides Work and the extra buttons. Nothing is removed: the command bar (Ctrl+K) finds all of it." options={[["simple", "Simple"], ["work", "Work"], ["dev", "Developer"]]} />
+  <Seg key="outside_links" title="Links from other programs open in" options={[["tab", "A tab"], ["little", "A little window"]]} />
+</div>
 <h2>Your day</h2>
 <div class="group">
   <Toggle key="meeting_notes" title="Open a note when you join a meeting" desc="With its title, time and people, from the Join button of a calendar meeting. Kept in the Meetings folder of your notes." />

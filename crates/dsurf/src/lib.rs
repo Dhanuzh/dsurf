@@ -370,6 +370,14 @@ pub fn run() -> i32 {
     if mode == Mode::Interactive && !has("no-single-instance") {
         // dsurf launched again (a link from another app): open it here.
         builder = builder.plugin(tauri_plugin_single_instance::init(|_app, argv, _cwd| {
+            // A site's own window, from its Start menu entry.
+            if let Some(url) = argv.iter().find_map(|a| a.strip_prefix("--app=")) {
+                browser::on_command(
+                    dsurf_engine::WindowId(u64::MAX),
+                    serde_json::json!({"cmd": "app_open", "url": url}).to_string(),
+                );
+                return;
+            }
             let urls = url_args(argv.get(1..).unwrap_or_default());
             browser::on_command(
                 dsurf_engine::WindowId(u64::MAX),
@@ -413,6 +421,14 @@ pub fn run() -> i32 {
             dsurf_engine_tauri::post_ui(move || {
                 open_zen_window(first.as_deref(), root, shields_on)
             });
+            // Started from a site's own Start menu entry.
+            let site = value("app");
+            if !site.is_empty() {
+                browser::on_command(
+                    dsurf_engine::WindowId(u64::MAX),
+                    serde_json::json!({"cmd": "app_open", "url": site}).to_string(),
+                );
+            }
             let _ = app.run_return(|_, _| {});
             // Files still being saved in the background land first.
             bgwrite::flush(10);
@@ -3757,7 +3773,11 @@ END:VCALENDAR\r\n",
         .iter()
         .find(|w| w.name == "Arc Work")
         .expect("imported space");
-    assert_eq!(ws.pinned.len(), 2);
+    assert_eq!(ws.pinned.len(), 1);
+    assert_eq!(
+        (ws.folders[0].name.as_str(), ws.folders[0].tabs.len()),
+        ("Docs", 1)
+    );
     assert_eq!(m.workspace().id, home, "still on the space the user was in");
     // A page in front that crashes offers Reload, which brings it back.
     cmd(serde_json::json!({"cmd": "new_tab", "text": "d.test/crash"}));
@@ -3803,6 +3823,8 @@ END:VCALENDAR\r\n",
     cmd(serde_json::json!({"cmd": "close_tab", "tab": crashy.0}));
     //  z. Late additions, then every command and page once.
     notes_and_sets_check(window, &notes);
+    several_tabs_check(window);
+    own_way_check(window);
     every_button_check(window);
     outside_check(window, &agent_json, &shots);
 
@@ -3905,6 +3927,303 @@ fn notes_and_sets_check(window: dsurf_engine::WindowId, notes: &std::path::Path)
     eprintln!("dsurf selftest: saved tabs close and open again");
 }
 
+/// Selftest: a locked space, folders in folders, your own script on a site,
+/// a site as an app, and links of other programs in a little window.
+fn own_way_check(window: dsurf_engine::WindowId) {
+    let model = || browser::models().expect("models").remove(0);
+    let cmd = |v: serde_json::Value| browser::on_command(window, v.to_string());
+    let global = |v: serde_json::Value| {
+        browser::on_command(dsurf_engine::WindowId(u64::MAX), v.to_string());
+    };
+    let url = |t: dsurf_engine::TabId| {
+        with_engine(|e| {
+            e.tab_state(t)
+                .map(|s| s.current().url.clone())
+                .unwrap_or_default()
+        })
+    };
+    let home = model().workspace().id;
+
+    // Locked: asks, closes when left, and its tabs are named nowhere.
+    let _ = browser::catch_outside();
+    cmd(serde_json::json!({"cmd": "new_workspace", "text": "Secret"}));
+    pump_until("the new space", 10, || model().workspace().name == "Secret");
+    let secret = model().workspace().id;
+    cmd(serde_json::json!({"cmd": "navigate", "text": "https://a.test/hush", "new_tab": true}));
+    pump_until("the page to hide", 10, || {
+        model().active().is_some_and(|t| url(t).ends_with("/hush"))
+    });
+    cmd(serde_json::json!({"cmd": "space_lock", "workspace": secret}));
+    let locked = || {
+        model()
+            .workspaces
+            .iter()
+            .any(|w| w.id == secret && w.locked)
+    };
+    pump_until("the space is locked", 10, locked);
+    cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": home}));
+    pump_for_ms(300);
+    assert_eq!(model().workspace().id, home);
+    let shown = browser::sidebar_state(window);
+    if let Some(i) = shown.find("hush") {
+        let near: String = shown[..i].chars().rev().take(160).collect();
+        let near: String = near.chars().rev().collect();
+        panic!("a locked space's tab shows: {near}");
+    }
+    let asked = |list: &[String]| list.iter().filter(|c| c.starts_with("verify ")).count();
+    assert_eq!(
+        asked(&browser::catch_outside()),
+        1,
+        "one question for the lock"
+    );
+    cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": secret}));
+    pump_until("opened after asking", 10, || {
+        model().workspace().id == secret
+    });
+    assert_eq!(asked(&browser::catch_outside()), 1, "one question to open");
+    cmd(serde_json::json!({"cmd": "space_lock", "workspace": secret}));
+    pump_until("no lock any more", 10, || !locked());
+    cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": home}));
+    cmd(serde_json::json!({"cmd": "delete_workspace", "workspace": secret}));
+    pump_until("the space is gone", 10, || {
+        !model().workspaces.iter().any(|w| w.id == secret)
+    });
+
+    // Folders in folders.
+    for n in ["Outer", "Inner"] {
+        cmd(serde_json::json!({"cmd": "new_folder", "text": n}));
+    }
+    let folder = |n: &str| {
+        let m = model();
+        m.workspace().folders.iter().find(|f| f.name == n).cloned()
+    };
+    pump_until("two folders", 10, || folder("Inner").is_some());
+    let outer = folder("Outer").expect("outer").id;
+    cmd(
+        serde_json::json!({"cmd": "nest_folder", "folder": folder("Inner").expect("inner").id, "parent": outer}),
+    );
+    pump_until("one in the other", 10, || {
+        folder("Inner").is_some_and(|f| f.parent == Some(outer))
+    });
+    for n in ["Inner", "Outer"] {
+        cmd(serde_json::json!({"cmd": "delete_folder", "folder": folder(n).expect("folder").id}));
+    }
+
+    // Your own script, on that site only and only from the editor.
+    cmd(serde_json::json!({"cmd": "site_script", "host": "a.test", "js": "window.mine = 'yes'"}));
+    let mine = |t| {
+        devtools_eval(
+            t,
+            serde_json::json!({"expression": "String(window.mine)", "returnByValue": true}),
+        )["result"]["value"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    for (page, want) in [
+        ("https://a.test/js", "yes"),
+        ("https://b.test/js", "undefined"),
+    ] {
+        cmd(serde_json::json!({"cmd": "navigate", "text": page, "new_tab": true}));
+        pump_until("the page for the script", 10, || {
+            model().active().is_some_and(|t| url(t) == page)
+        });
+        pump_for_ms(900);
+        let t = model().active().expect("tab");
+        assert_eq!(mine(t).as_deref(), Some(want), "{page}");
+        cmd(serde_json::json!({"cmd": "close_tab", "tab": t.0}));
+    }
+    cmd(serde_json::json!({"cmd": "site_script", "host": "a.test", "js": ""}));
+    pump_until("the script to go", 5, || {
+        prefs::with(|p| p.site_scripts.is_empty())
+    });
+
+    // An app window, and a link from another program in a little window.
+    let close_little = || {
+        for w in browser::little_windows() {
+            browser::on_command(w, serde_json::json!({"cmd": "window_close"}).to_string());
+        }
+        pump_until("little windows closed", 10, || {
+            browser::little_windows().is_empty()
+        });
+    };
+    global(serde_json::json!({"cmd": "app_open", "url": "javascript:alert(1)"}));
+    global(serde_json::json!({"cmd": "app_open", "url": "https://a.test/app"}));
+    pump_until("the app's window", 10, || {
+        browser::little_windows().len() == 1
+    });
+    close_little();
+    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"outside_links": "little"}}));
+    global(serde_json::json!({"cmd": "external_open", "urls": ["https://b.test/mail"]}));
+    pump_until("the link's window", 10, || {
+        browser::little_windows().len() == 1
+    });
+    close_little();
+    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"outside_links": "tab"}}));
+    let _ = browser::catch_outside();
+    eprintln!(
+        "dsurf selftest: a locked space asks, folders nest, own script, app and little windows"
+    );
+}
+
+/// Selftest: several tabs at once, Undo of what closes or deletes, links
+/// opened together, and the switch that turns AI off.
+fn several_tabs_check(window: dsurf_engine::WindowId) {
+    let model = || browser::models().expect("models").remove(0);
+    let cmd = |v: serde_json::Value| browser::on_command(window, v.to_string());
+    let home = model().workspace().id;
+    let with = |part: &str| -> Vec<dsurf_engine::TabId> {
+        let m = model();
+        with_engine(|e| {
+            m.all_tabs()
+                .into_iter()
+                .filter(|t| {
+                    e.tab_state(*t)
+                        .is_ok_and(|s| s.current().url.contains(part))
+                })
+                .collect()
+        })
+    };
+    let ids = |t: &[dsurf_engine::TabId]| t.iter().map(|t| t.0).collect::<Vec<_>>();
+    let folder = |name: &str| {
+        (model().workspace().folders.iter())
+            .find(|f| f.name == name)
+            .cloned()
+    };
+    // Ten links into a folder: the first ones load, the rest wait.
+    let urls: Vec<String> = (0..10)
+        .map(|i| format!("https://a.test/many/{i}"))
+        .chain(["javascript:alert(1)".to_owned()])
+        .collect();
+    cmd(serde_json::json!({"cmd": "open_links", "urls": urls, "folder": true, "text": "Many"}));
+    pump_until("ten links in a folder", 20, || {
+        folder("Many").is_some_and(|f| f.tabs.len() == 10) && with("/many/").len() == 10
+    });
+    let tabs = with("/many/");
+    let asleep = with_engine(|e| {
+        tabs.iter()
+            .filter(|t| {
+                e.tab_state(**t)
+                    .is_ok_and(|s| s.lifecycle == dsurf_engine::Lifecycle::Discarded)
+            })
+            .count()
+    });
+    assert_eq!(asleep, 2, "links past the eighth wait until opened");
+
+    // Three of them closed in one step and back in their places.
+    let order = folder("Many").expect("folder").tabs;
+    cmd(serde_json::json!({"cmd": "tabs_close", "tabs": ids(&order[1..4])}));
+    pump_until("three tabs closed", 10, || with("/many/").len() == 7);
+    cmd(serde_json::json!({"cmd": "undo"}));
+    pump_until("three tabs back in the folder", 15, || {
+        with("/many/").len() == 10 && folder("Many").is_some_and(|f| f.tabs.len() == 10)
+    });
+    let names = |tabs: &[dsurf_engine::TabId]| -> Vec<String> {
+        with_engine(|e| {
+            tabs.iter()
+                .filter_map(|t| e.tab_state(*t).ok().map(|s| s.current().url.clone()))
+                .collect()
+        })
+    };
+    let want: Vec<String> = (0..10)
+        .map(|i| format!("https://a.test/many/{i}"))
+        .collect();
+    assert_eq!(
+        names(&folder("Many").expect("folder").tabs),
+        want,
+        "same order"
+    );
+
+    // A deleted folder comes back with its tabs.
+    let id = folder("Many").expect("folder").id;
+    cmd(serde_json::json!({"cmd": "delete_folder", "folder": id}));
+    pump_until("folder deleted", 10, || folder("Many").is_none());
+    cmd(serde_json::json!({"cmd": "undo"}));
+    pump_until("folder back", 10, || {
+        folder("Many").is_some_and(|f| f.tabs.len() == 10)
+    });
+
+    // Tabs moved to another space; that space deleted and back.
+    cmd(serde_json::json!({"cmd": "new_workspace", "text": "Short lived"}));
+    pump_until("new space", 10, || model().workspace().id != home);
+    let other = model().workspace().id;
+    cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": home}));
+    pump_until("home again", 10, || model().workspace().id == home);
+    let some = folder("Many").expect("folder").tabs[5..8].to_vec();
+    cmd(serde_json::json!({"cmd": "tabs_move", "tabs": ids(&some), "workspace": other}));
+    let in_other = || {
+        let m = model();
+        let w = m.workspaces.iter().find(|w| w.name == "Short lived")?;
+        Some(w.tabs.len() + w.pinned.len())
+    };
+    pump_until("three tabs moved", 10, || {
+        in_other().is_some_and(|n| n >= 3)
+    });
+    let held = in_other();
+    cmd(serde_json::json!({"cmd": "delete_workspace", "workspace": other}));
+    pump_until("space deleted", 10, || in_other().is_none());
+    cmd(serde_json::json!({"cmd": "undo"}));
+    pump_until("space back with its tabs", 15, || {
+        in_other() == held && with("/many/").len() == 10
+    });
+    cmd(serde_json::json!({"cmd": "switch_workspace", "workspace": home}));
+    pump_until("home for the rest", 10, || model().workspace().id == home);
+    eprintln!("dsurf selftest: several tabs at once, and undo");
+
+    // A Tab search learned from a page of results.
+    cmd(
+        serde_json::json!({"cmd": "navigate", "text": "https://docs.a.test/find?q=two+words&page=2", "new_tab": true}),
+    );
+    pump_until("results page", 15, || with("docs.a.test/find").len() == 1);
+    cmd(serde_json::json!({"cmd": "site_search_add"}));
+    pump_until("the site's search is kept", 10, || {
+        prefs::with(|p| {
+            p.site_searches
+                .iter()
+                .any(|s| s.key == "docs" && s.url.ends_with("/find?q={q}"))
+        })
+    });
+
+    // AI off: its commands do nothing until it is on again.
+    let page = |name: &str| with_engine(|e| browser::page_tab(e, window, name));
+    cmd(serde_json::json!({"cmd": "page_tab_close", "page": "agents.html"}));
+    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"ai_off": true}}));
+    for c in [
+        "open_agents",
+        "open_work",
+        "toggle_agent",
+        "agent_summarize",
+    ] {
+        cmd(serde_json::json!({"cmd": c}));
+    }
+    cmd(
+        serde_json::json!({"cmd": "agent_run", "text": "x", "background": true, "url": "https://a.test/ai"}),
+    );
+    pump_for_ms(600);
+    assert!(
+        page("agents.html").is_none(),
+        "no agent page while AI is off"
+    );
+    assert_ne!(
+        with_engine(|e| e.dock_page(window)).as_deref(),
+        Some("agent.html"),
+        "no agent panel while AI is off"
+    );
+    assert!(with("a.test/ai").is_empty(), "no agent run while AI is off");
+    cmd(serde_json::json!({"cmd": "pref_set", "patch": {"ai_off": false, "site_searches": []}}));
+    cmd(serde_json::json!({"cmd": "open_agents"}));
+    pump_until("the agent page is back", 15, || {
+        page("agents.html").is_some()
+    });
+    cmd(serde_json::json!({"cmd": "page_tab_close", "page": "agents.html"}));
+    // Leave as found.
+    cmd(
+        serde_json::json!({"cmd": "delete_workspace", "workspace": model().workspaces.iter().find(|w| w.name == "Short lived").map(|w| w.id)}),
+    );
+    cmd(serde_json::json!({"cmd": "tabs_close", "tabs": ids(&with("/many/"))}));
+    pump_for_ms(500);
+    eprintln!("dsurf selftest: Tab search from a page, and AI off");
+}
+
 /// Commands that reach outside dsurf (the clipboard, other programs, sound,
 /// files, an AI model) or open a window: `outside_check` runs them against
 /// stand-ins and looks at what came out.
@@ -3915,6 +4234,10 @@ const NOT_TRIED: &[&str] = &[
     "copy_url",
     "copy_url_markdown",
     "devtools",
+    "fix_this",
+    "send_page",
+    "send_selection",
+    "site_app",
     "little_window",
     "new_window",
     "paste_files",
@@ -4713,6 +5036,7 @@ fn open_zen_window(url: Option<&str>, root_cache_path: PathBuf, shields_on: bool
     state.set_icons_path(root_cache_path.join("Session").join("icons.json"));
     agent_log::init(root_cache_path.join("Session").join("agent-log.jsonl"));
     state.set_schedules_path(root_cache_path.join("Session").join("schedules.json"));
+    state.set_watches_path(root_cache_path.join("Session").join("watches.json"));
     state.set_task_history_path(root_cache_path.join("Session").join("agent-tasks.json"));
     let _ = agent_host::CACHE_PATH.set(root_cache_path.join("agent-cache.json"));
     state.set_mcp_always_path(root_cache_path.join("mcp-clients.json"));

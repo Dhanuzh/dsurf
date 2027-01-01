@@ -30,15 +30,24 @@ const SITES = [
   ["perplexity", "Perplexity", ["perplexity.ai"], ["pp", "perplexity"], "https://www.perplexity.ai/search?q={q}", "#20808d"],
   ["claude", "Claude", ["claude.ai"], ["claude"], "https://claude.ai/new?q={q}", "#d97757"],
 ].map(([id, name, domains, keys, url, color]) => ({ id, name, domains, keys, url, color }));
+// Your own (Settings › Search): they win over the list above.
+let OWN = [];
+function setOwnSites(list) {
+  OWN = (list || []).map((s) => {
+    let host = "";
+    try { host = new URL(s.url.replace("{q}", "x")).hostname.replace(/^www\./, ""); } catch (_) { /* checked by dsurf */ }
+    return { id: "own:" + s.key, name: s.name, domains: host ? [host] : [], keys: [s.key], url: s.url, color: "#7c6cf0" };
+  });
+}
 const bareHost = (v) => v.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/$/, "");
 function siteMatch(word) {
   const w = bareHost(word);
   if (!w || /\s/.test(w)) return null;
-  return SITES.find((s) => s.keys.includes(w)) || SITES.find((s) => s.domains.includes(w)) || null;
+  return OWN.find((s) => s.keys.includes(w)) || SITES.find((s) => s.keys.includes(w)) || OWN.find((s) => s.domains.includes(w)) || SITES.find((s) => s.domains.includes(w)) || null;
 }
 function siteUrl(s, q) {
   q = q.trim();
-  return q ? s.url.replace("{q}", encodeURIComponent(q)) : new URL(s.url).origin + "/";
+  return q ? s.url.replace("{q}", () => encodeURIComponent(q)) : new URL(s.url).origin + "/";
 }
 
 // ------------------------------------------------------------ learned picks

@@ -7,7 +7,8 @@ import { api } from "../lib/bridge";
 
 let toastTimer = 0;
 window.dsurf = {
-  update(state: unknown) { dsurfTheme.apply(state); },
+  update(state: Json) { dsurfTheme.apply(state); lib.aiOff = !!state.prefs?.ai_off; },
+  recall(d: Json) { lib.found = d; if (d.open && lib.tab !== "all") { lib.tab = "all"; lib.switched++; } },
   library(data: Json) { lib.L = data; if (data.tab && data.tab !== lib.tab) { lib.tab = data.tab; lib.switched++; } },
   // Find in open tabs: null starts a new search, then one call per tab.
   tabHits(q: string, hit: Json) {
@@ -25,3 +26,4 @@ window.dsurf = {
 };
 mount(App, { target: document.body });
 api("library_ready");
+api("recall_ready");

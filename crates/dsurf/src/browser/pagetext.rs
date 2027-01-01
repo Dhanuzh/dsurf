@@ -75,6 +75,11 @@ impl PageText {
         Some(text[from..].chars().take(130 + q.len()).collect())
     }
 
+    /// The remembered text of `url` (lower-cased).
+    pub fn text(&self, url: &str) -> Option<&str> {
+        self.pages.get(url).map(|(_, t)| t.as_str())
+    }
+
     pub fn remove(&mut self, url: &str) {
         self.pages.remove(url);
     }

@@ -120,6 +120,8 @@ fn serve(stream: Stream) {
         ..Conn::default()
     };
     let mut line = String::new();
+    // Questions this client put to the user.
+    let mut asked: Vec<String> = Vec::new();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -133,7 +135,7 @@ fn serve(stream: Stream) {
         let method = req["method"].as_str().unwrap_or("").to_owned();
         // CDP commands run concurrently (a page may wait on one while the
         // client acknowledges screencast frames with another).
-        if method == "cdp.send" && conn.admitted {
+        if method == "cdp.send" && conn.admitted && !crate::browser::ai_switch::off() {
             let tabs = conn.cdp_tabs.clone();
             let w = writer.clone();
             let params = req["params"].clone();
@@ -142,6 +144,20 @@ fn serve(stream: Stream) {
                 .spawn(move || {
                     let r = cdp_send(&tabs, &params);
                     write_line(&w, &reply_of(&id, &r));
+                });
+            continue;
+        }
+        // A question waits for the user; the client may take it back.
+        if method == "approval.ask" && conn.admitted && !crate::browser::ai_switch::off() {
+            let w = writer.clone();
+            let (params, who) = (req["params"].clone(), conn.client.clone());
+            if let Some(a) = params["id"].as_str() {
+                asked.push(a.to_owned());
+            }
+            let _ = std::thread::Builder::new()
+                .name("dsurf-control-ask".into())
+                .spawn(move || {
+                    write_line(&w, &reply_of(&id, &ask_user(&who, &params)));
                 });
             continue;
         }
@@ -154,6 +170,36 @@ fn serve(stream: Stream) {
         }
     }
     closed.store(true, Ordering::SeqCst);
+    // Nobody waits for these answers any more.
+    for id in asked {
+        crate::agent_host::post(Op::ClientApprovalOver { id });
+    }
+}
+
+/// Longest command shown for approval here. A longer one is asked only in
+/// the terminal, where all of it can be read.
+const MAX_ASK: usize = 1200;
+
+/// A client's question to the user: `{allow}`, or an error when it was not
+/// answered here.
+fn ask_user(who: &str, p: &Value) -> Result<Value, String> {
+    let id = p["id"].as_str().unwrap_or("").to_owned();
+    let why = p["what"].as_str().unwrap_or("").to_owned();
+    if id.is_empty() || why.trim().is_empty() || why.chars().count() > MAX_ASK {
+        return Err("not shown in dsurf".into());
+    }
+    let who = format!("{who} in a terminal");
+    ask(
+        |reply| Op::ClientApproval {
+            id,
+            who,
+            why,
+            reply,
+        },
+        Duration::from_secs(300),
+    )
+    .map(|allow| json!({ "allow": allow }))
+    .ok_or_else(|| "not answered in dsurf".into())
 }
 
 /// Control protocol version (clients send theirs as `protocol` in `hello`).
@@ -166,7 +212,7 @@ fn welcome(hello: &Value) -> Value {
         json!({
             "protocol": PROTOCOL,
             "version": env!("CARGO_PKG_VERSION"),
-            "features": ["ping", "tab.closed", "loading.events"],
+            "features": ["ping", "tab.closed", "loading.events", "project.open", "page.problems", "attempts.show", "approval.ask"],
         })
     } else {
         json!("welcome")
@@ -296,8 +342,14 @@ fn op<T>(make: impl FnOnce(std::sync::mpsc::Sender<T>) -> Op) -> Result<T, Strin
     ask(make, OP_TIMEOUT).ok_or_else(|| "browser did not answer".to_owned())
 }
 
+/// Settings › AI Agent turned everything that uses AI off: tools too.
+const AI_OFF: &str = "AI is turned off in dsurf (Settings › AI Agent)";
+
 impl Conn {
     fn handle(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+        if crate::browser::ai_switch::off() {
+            return Err(AI_OFF.into());
+        }
         if !self.admitted {
             if method != "hello" {
                 return Err("say hello first".into());
@@ -351,6 +403,42 @@ impl Conn {
         }
         match method {
             "ping" => Ok(json!({})),
+            // dcode-ai was opened in a code folder: show its space.
+            "project.open" => {
+                let name = op(|reply| Op::ProjectOpen {
+                    folder: s("folder"),
+                    session: s("session"),
+                    reply,
+                })?;
+                let name = name.ok_or("dsurf cannot use that folder")?;
+                Ok(json!({ "space": name }))
+            }
+            "page.problems" => {
+                let tab = tab()?;
+                if !self.cdp_tabs.lock().is_ok_and(|t| t.contains(&tab)) {
+                    return Err(format!("attach to tab {} first (cdp.attach)", tab.0));
+                }
+                let report = op(|reply| Op::Problems { tab, reply })?;
+                Ok(json!({ "report": report }))
+            }
+            // Attempts of the agent, each served on its own port.
+            "attempts.show" => {
+                let urls: Vec<String> = p["urls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|u| u.as_str().map(str::to_owned))
+                    .collect();
+                let n = op(|reply| Op::Attempts { urls, reply })?;
+                if n == 0 {
+                    return Err("only addresses on this computer (localhost)".into());
+                }
+                Ok(json!({ "shown": n }))
+            }
+            "approval.over" => {
+                crate::agent_host::post(Op::ClientApprovalOver { id: s("id") });
+                Ok(json!({}))
+            }
             "tabs.open" => {
                 let url = s("url");
                 self.site_gate(&url, &format!("open {url}"))?;

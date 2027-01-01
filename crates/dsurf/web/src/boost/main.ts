@@ -14,8 +14,9 @@ window.dsurf = {
     if (lastActive !== null && state.active !== lastActive) api("boost_ready");
     lastActive = state.active;
   },
-  boost(data: { host: string | null; boost?: Partial<typeof DEFAULT>; fonts: string[] }) {
+  boost(data: { host: string | null; boost?: Partial<typeof DEFAULT>; js?: string | null; fonts: string[] }) {
     if (!boost.fonts.length) boost.fonts = data.fonts || [];
+    if (boost.host !== data.host) boost.js = data.js || "";
     boost.host = data.host;
     boost.B = { ...DEFAULT, ...(data.boost || {}) };
     // A font the boost uses that is not in the list joins it.

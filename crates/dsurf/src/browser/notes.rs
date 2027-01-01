@@ -405,6 +405,29 @@ impl Browser {
         }
     }
 
+    /// Undo of "note_delete": out of the trash again. False when it could
+    /// not (a new note has its name, or the file is gone).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn put_back_note(
+        &mut self,
+        engine: &mut WebEngine,
+        window: WindowId,
+        key: &str,
+        name: &str,
+        favorite: bool,
+        from: &Path,
+        to: &Path,
+    ) -> bool {
+        let back = !from.exists() && std::fs::rename(to, from).is_ok();
+        if back && favorite {
+            let mut favs = self.note_favorites(key);
+            favs.push(name.to_owned());
+            self.set_note_favorites(key, &favs);
+        }
+        self.notes_changed(engine, window);
+        back
+    }
+
     pub(super) fn run_notes(
         &mut self,
         engine: &mut WebEngine,
@@ -501,6 +524,7 @@ impl Browser {
                 let trash = dir.join(".trash");
                 if from.exists() {
                     let to = trash.join(format!("{} {}.md", rel.replace('/', " - "), now_secs()));
+                    let favorite = self.note_favorites(&key).contains(&rel);
                     if let Err(e) =
                         std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(&from, &to))
                     {
@@ -512,11 +536,14 @@ impl Browser {
                         self.notes_changed(engine, window);
                         return Some(false);
                     }
-                    self.toast(
-                        engine,
-                        window,
-                        "Note moved to the trash (.trash in the notes folder)",
-                    );
+                    let undo = super::undo::Undo::Note {
+                        profile: key.clone(),
+                        name: rel.clone(),
+                        favorite,
+                        from,
+                        to,
+                    };
+                    self.toast_undo(engine, window, "Note moved to the trash", undo);
                 }
                 let mut favs = self.note_favorites(&key);
                 favs.retain(|x| *x != rel);

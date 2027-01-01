@@ -3,7 +3,7 @@
 // approvals and questions through dsurf.agentApproval / agentQuestion.
 import { mount } from "svelte";
 import App from "./App.svelte";
-import { finishTurn, history, nextId, onUsage, openChat, pn, saveChat, scrollDown, type Ask, type Json } from "./state.svelte";
+import { finishTurn, history, nextId, onUsage, openChat, pn, saveChat, scrollDown, setView, type Ask, type Json } from "./state.svelte";
 import { api } from "../lib/bridge";
 
 let restored = false;
@@ -69,6 +69,16 @@ window.dsurf = {
   agentApproval(why: string, canAlways: boolean) { addAsk({ id: nextId(), type: "approval", why, canAlways, answered: null }); },
   // A question with choices from the agent (dcode-ai's ask_question).
   agentQuestion(q: Json) { addAsk({ id: nextId(), type: "question", q, answered: null }); },
+  // "Fix this" or "Send to dcode-ai": shown with the message, sent with it.
+  attached(a: Json) {
+    pn.attached = a;
+    setView("chat");
+    pn.mode = "act";
+    pn.bg = false;
+    if (a.ask && !pn.input.trim()) pn.input = a.ask;
+    app.focus();
+  },
+  proof() { pn.proof = true; scrollDown(); },
   focus() { app.focus(); },
   askNow(text: string) { app.askNow(text); },
 };

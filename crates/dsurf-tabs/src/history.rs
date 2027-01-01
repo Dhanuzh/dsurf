@@ -184,6 +184,11 @@ impl History {
             .sum()
     }
 
+    /// Every page visited, in no order.
+    pub fn all(&self) -> impl Iterator<Item = &Visit> {
+        self.entries.values()
+    }
+
     pub fn search(&self, q: &str, now: u64, limit: usize) -> Vec<Visit> {
         let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
         let mut hits: Vec<(f64, &Visit)> = self

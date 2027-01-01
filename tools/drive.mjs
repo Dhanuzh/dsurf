@@ -41,11 +41,11 @@ export function profile(prefs = {}) {
 }
 
 export class Dsurf {
-  static async start(exe, prof, url, args = "") {
+  static async start(exe, prof, url, args = "", own = []) {
     const d = new Dsurf();
     d.prof = prof;
     const port = join(prof.dir, "UI", "EBWebView", "DevToolsActivePort");
-    d.proc = spawn(exe, [`--user-data-dir=${prof.dir}`, "--no-single-instance", ...(url ? [`--url=${url}`] : [])], {
+    d.proc = spawn(exe, [`--user-data-dir=${prof.dir}`, "--no-single-instance", ...(url ? [`--url=${url}`] : []), ...own], {
       stdio: "ignore",
       env: { ...process.env, DSURF_NOTES_DIR: prof.notes, DSURF_LOG_FILE: join(prof.root, "dsurf.log"), ...(process.env.DRIVE_TRACE ? { DSURF_TRACE: "1" } : {}), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=0 ${args}` },
     });

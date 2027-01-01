@@ -229,7 +229,7 @@ pub(crate) fn warm_pages(dir: &std::path::Path, args: &str) {
 }
 
 /// DevTools events forwarded to outside agents (`devtools_events`).
-const FORWARDED_EVENTS: [&str; 10] = [
+const FORWARDED_EVENTS: [&str; 11] = [
     "Page.loadEventFired",
     "Page.frameNavigated",
     "Page.javascriptDialogOpening",
@@ -240,6 +240,7 @@ const FORWARDED_EVENTS: [&str; 10] = [
     "Network.requestWillBeSent",
     "Network.responseReceived",
     "Network.loadingFinished",
+    "Network.loadingFailed",
 ];
 
 fn take(mut p: PWSTR) -> String {
@@ -289,6 +290,19 @@ fn press_with(vk: u32, down: impl Fn(u16) -> bool) -> KeyPress {
         alt: down(VK_MENU.0),
         meta: down(VK_LWIN.0),
     }
+}
+
+/// Whether a window of this thread is being moved or sized by the user.
+pub(crate) fn in_move_loop() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo,
+    };
+    let mut i = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    unsafe { GetGUIThreadInfo(thread, &mut i) }.is_ok() && i.flags.contains(GUI_INMOVESIZE)
 }
 
 /// Whether the window frame itself has the keyboard focus (no view does).
@@ -1013,7 +1027,10 @@ pub(crate) fn attach_tab(
                         "copy_highlight_link",
                         page.clone(),
                     ));
-                } else if !editable && page.starts_with("http") {
+                } else if !editable
+                    && page.starts_with("http")
+                    && super::AI_MENU.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     for (label, cmd) in PAGE_MENU {
                         items.push((label.to_owned(), cmd, page.clone()));
                     }

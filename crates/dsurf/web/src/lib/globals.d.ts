@@ -38,6 +38,8 @@ declare global {
   const dsurfSky: { draw(canvas: HTMLCanvasElement, scene: string, quiet: unknown): Promise<void> };
   // search.js: sites you can search by keyword, and learned picks.
   type DsurfSite = { id: string; name: string; color: string };
+  /** Your own Tab searches, from the settings. */
+  function setOwnSites(list: unknown): void;
   function siteMatch(word: string): DsurfSite | null;
   function siteUrl(site: DsurfSite, q: string): string;
   function learn(input: string, key: string): void;

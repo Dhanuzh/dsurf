@@ -195,6 +195,10 @@ pub enum EngineEvent {
     WindowClosed {
         window: WindowId,
     },
+    /// The user is moving the window (not sizing it).
+    WindowDragged {
+        window: WindowId,
+    },
     TabOpened {
         tab: TabId,
         window: WindowId,

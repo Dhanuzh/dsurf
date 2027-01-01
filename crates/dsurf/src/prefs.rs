@@ -70,6 +70,22 @@ pub struct Prefs {
     pub theme_mode: String,
     /// Dark theme style: "default" | "night" (pure black) | "colorful".
     pub dark_style: String,
+    /// Everything that uses AI is off: no buttons, no commands, no tools.
+    #[serde(default)]
+    pub ai_off: bool,
+    /// Your own Tab searches (word, Tab, search that site).
+    #[serde(default)]
+    pub site_searches: Vec<SiteSearch>,
+    /// Your own JavaScript, by site. Never synced: whoever could write
+    /// the sync file would act as you on that site.
+    #[serde(default)]
+    pub site_scripts: BTreeMap<String, String>,
+    /// Links from other programs: "tab" | "little" (a little window).
+    pub outside_links: String,
+    /// What dsurf shows at the bottom: "simple" | "work" | "dev".
+    pub level: String,
+    /// Page questions go to a model on this computer when one runs.
+    pub local_first: bool,
     /// Set once the black glass look became the default (0.0.12): older
     /// settings that still had the old defaults move to it once.
     #[serde(default)]
@@ -249,6 +265,12 @@ impl Default for Prefs {
             dark_style: "night".into(),
             black_look: true,
             agent_used: false,
+            ai_off: false,
+            site_searches: Vec::new(),
+            site_scripts: BTreeMap::new(),
+            outside_links: "tab".into(),
+            level: "work".into(),
+            local_first: false,
             hub_used: false,
             reader_size: 19,
             reader_width: 680,
@@ -396,6 +418,8 @@ impl Prefs {
             }
         };
         pick(&mut self.theme_mode, &["system", "light", "dark"], "dark");
+        pick(&mut self.outside_links, &["tab", "little"], "tab");
+        pick(&mut self.level, &["simple", "work", "dev"], "work");
         pick(&mut self.motion, &["system", "on", "off"], "system");
         pick(
             &mut self.dark_style,
@@ -445,6 +469,7 @@ impl Prefs {
         if self.search_engine == "custom" && !self.custom_search.contains("{q}") {
             self.search_engine = "duckduckgo".into();
         }
+        SiteSearch::tidy(&mut self.site_searches);
         self.ui_font_size = self.ui_font_size.clamp(11, 20);
         if !matches!(
             self.language.as_str(),
@@ -539,7 +564,10 @@ impl Prefs {
         let mut whole = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
         let mut changed = Vec::new();
         for (k, v) in map {
-            if matches!(k.as_str(), "mods" | "boosts" | "profiles" | "shortcuts") {
+            if matches!(
+                k.as_str(),
+                "mods" | "boosts" | "profiles" | "shortcuts" | "site_scripts"
+            ) {
                 return Err(format!("{k} is not set here"));
             }
             let slot = whole
@@ -604,6 +632,8 @@ impl Prefs {
             "global_launcher": self.global_launcher,
             "agent_profile": self.agent_profile,
             "agent_sites": self.agent_sites,
+            "ai_off": self.ai_off,
+            "site_searches": self.site_searches,
             "passwords_offer": self.passwords_offer,
             "naps": self.naps,
             "stale_tip": self.stale_tip,
@@ -622,9 +652,52 @@ impl Prefs {
             "search_suggestions": self.search_suggestions,
             "meeting_notice": self.meeting_notice,
             "day_summary_hour": self.day_summary_hour,
+            "outside_links": self.outside_links,
+            "level": self.level,
+            "local_first": self.local_first,
             "call_quiet": self.call_quiet,
             "language": self.language,
         })
+    }
+}
+
+/// A site searched with Tab from the command bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteSearch {
+    pub name: String,
+    /// The word typed before Tab.
+    pub key: String,
+    /// Address with `{q}` for the words searched.
+    pub url: String,
+}
+
+impl SiteSearch {
+    /// Drop what cannot work (no web address, no `{q}`, no word, a word
+    /// used twice); trim the rest.
+    fn tidy(list: &mut Vec<Self>) {
+        let mut seen = std::collections::HashSet::new();
+        for s in list.iter_mut() {
+            s.url = s.url.trim().to_owned();
+            s.key = s
+                .key
+                .to_lowercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .take(24)
+                .collect();
+            s.name = s.name.trim().chars().take(60).collect();
+            if s.name.is_empty() {
+                s.name.clone_from(&s.key);
+            }
+        }
+        list.retain(|s| {
+            !s.key.is_empty()
+                && s.url.len() <= 2000
+                && s.url.contains("{q}")
+                && dsurf_import::is_allowed_str(&s.url.replace("{q}", "x"))
+                && seen.insert(s.key.clone())
+        });
+        list.truncate(100);
     }
 }
 
@@ -1373,6 +1446,24 @@ mod tests {
         p.patch(&json!({"search_engine": "custom", "custom_search": "https://x.test/?s="}))
             .unwrap();
         assert_eq!(p.search_engine, "duckduckgo", "custom needs {{q}}");
+    }
+
+    #[test]
+    fn own_site_searches_are_checked() {
+        let mut p = Prefs::default();
+        let s = |k: &str, u: &str| json!({"name": "", "key": k, "url": u});
+        p.patch(&json!({"site_searches": [
+            s(" Jira ", "https://jira.test/?q={q}"),
+            s("jira", "https://other.test/?q={q}"),
+            s("none", "https://a.test/?q=x"),
+            s("bad", "javascript:{q}"),
+            s("", "https://a.test/?q={q}"),
+            s("lan", "http://localhost:3000/search/{q}"),
+        ]}))
+        .unwrap();
+        let keys: Vec<&str> = p.site_searches.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["jira", "lan"]);
+        assert_eq!(p.site_searches[0].name, "jira");
     }
 
     #[test]

@@ -26,33 +26,37 @@
     const i = kids.findIndex((k) => k.getBoundingClientRect().right > max - 2);
     if (i >= 0) { overflowAt = i; more = true; }
   }
-  function syncOpen() {
-    open = innerHeight >= 20;
-    if (open && !bar.little) fit();
-  }
-  $effect(() => { void bar.drawn; requestAnimationFrame(syncOpen); });
+  // Solid while it lies over the page: also until it has slid back.
+  let shut = 0;
+  $effect(() => {
+    clearTimeout(shut);
+    if (bar.pulled || bar.little) open = true;
+    else shut = window.setTimeout(() => (open = false), 240);
+  });
+  $effect(() => { void bar.drawn; if (!bar.little) requestAnimationFrame(fit); });
 
   // Hover: open now, close a moment after the pointer leaves.
   let closeTimer = 0;
   onMount(() => {
     const root = document.documentElement;
     const enter = () => { clearTimeout(closeTimer); api("topbar_hover", { on: true }); };
-    const leave = () => { clearTimeout(closeTimer); closeTimer = window.setTimeout(() => api("topbar_hover", { on: false }), 450); };
-    const moved = () => { if (innerHeight < 20) api("topbar_hover", { on: true }); };
+    const leave = () => { clearTimeout(closeTimer); closeTimer = window.setTimeout(() => api("topbar_hover", { on: false }), 300); };
+    const moved = () => { if (!bar.pulled && !bar.little) api("topbar_hover", { on: true }); };
     root.addEventListener("mouseenter", enter);
     root.addEventListener("mouseleave", leave);
     document.addEventListener("mousemove", moved, { passive: true });
-    addEventListener("resize", syncOpen);
-    syncOpen();
+    const sized = () => { if (!bar.little) fit(); };
+    addEventListener("resize", sized);
     return () => {
       root.removeEventListener("mouseenter", enter);
       root.removeEventListener("mouseleave", leave);
       document.removeEventListener("mousemove", moved);
-      removeEventListener("resize", syncOpen);
+      removeEventListener("resize", sized);
     };
   });
   $effect(() => {
     document.body.classList.toggle("open", open);
+    document.body.classList.toggle("pulled", bar.pulled);
     document.body.classList.toggle("little", bar.little);
     document.body.classList.toggle("loading", bar.loading);
   });
@@ -72,7 +76,7 @@
   let ltBroken = $state("");
 </script>
 
-<div id="grip"></div>
+<div id="grip"><i></i></div>
 <div id="bar" role="toolbar" tabindex="-1" ondblclick={(e) => { if (!(e.target as Element).closest("button")) api("window_maximize"); }}>
   <div id="little-title" hidden={!bar.little}>
     <span id="lt-fav">{#if lt && lt.src && ltBroken !== lt.src}<img alt="" src={lt.src} onerror={() => (ltBroken = lt.src)} />{/if}</span><span id="lt-host">{lt ? lt.host : ""}</span><span id="lt-title">{lt ? lt.title : ""}</span>

@@ -25,7 +25,7 @@ impl Browser {
                     match cmd {
                         "toggle_folder" => m.toggle_folder(f),
                         "rename_folder" => m.rename_folder(f, text),
-                        _ => m.remove_folder(f),
+                        _ => self.delete_folder(engine, window, f),
                     }
                     self.dirty.insert(window);
                 }
@@ -91,11 +91,10 @@ impl Browser {
             }
             "close_unpinned" => {
                 // A tab in a call stays: it closes only when asked by itself.
-                for t in self.windows.get_mut(&window).expect("window").unpinned() {
-                    if !engine.is_in_call(t) {
-                        self.close_tab(engine, t);
-                    }
-                }
+                let tabs = self.windows.get(&window).expect("window").unpinned();
+                self.close_with_undo(engine, window, &tabs, |n| {
+                    format!("Closed {}", undo::tabs_text(n))
+                });
                 true
             }
             // Sort this space's tabs (not pinned ones, not folders): by
@@ -156,15 +155,16 @@ impl Browser {
                             .is_some_and(|x| x.last_seen > 0 && x.last_seen < cutoff)
                     })
                     .collect();
-                for t in &stale {
-                    self.close_tab(engine, *t);
+                let n = self.close_with_undo(engine, window, &stale, |n| {
+                    format!("Tidied {} untouched for 30 minutes", undo::tabs_text(n))
+                });
+                if n == 0 {
+                    self.toast(
+                        engine,
+                        window,
+                        "Nothing to tidy: every tab was used in the last 30 minutes",
+                    );
                 }
-                let msg = match stale.len() {
-                    0 => "Nothing to tidy: every tab was used in the last 30 minutes".to_owned(),
-                    1 => "Tidied 1 tab (Ctrl+Shift+T brings it back)".to_owned(),
-                    n => format!("Tidied {n} tabs untouched for 30 minutes"),
-                };
-                self.toast(engine, window, &msg);
                 true
             }
             "mute_others" => {
@@ -252,15 +252,13 @@ impl Browser {
                         dupes.push(t);
                     }
                 }
-                for t in &dupes {
-                    self.close_tab(engine, *t);
-                }
-                let msg = match dupes.len() {
-                    0 => "No duplicate tabs".to_owned(),
+                let n = self.close_with_undo(engine, window, &dupes, |n| match n {
                     1 => "Closed 1 duplicate tab".to_owned(),
                     n => format!("Closed {n} duplicate tabs"),
-                };
-                self.toast(engine, window, &msg);
+                });
+                if n == 0 {
+                    self.toast(engine, window, "No duplicate tabs");
+                }
                 true
             }
             "copy_text" => {

@@ -20,6 +20,41 @@ const CDP_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A request from the worker to the UI thread.
 pub enum Op {
+    /// Show the space of a code folder; answers its name.
+    ProjectOpen {
+        folder: String,
+        /// The terminal's dcode-ai session there ("" = none).
+        session: String,
+        reply: Sender<Option<String>>,
+    },
+    /// A terminal's dcode-ai asks the user; shown here too.
+    ClientApproval {
+        id: String,
+        who: String,
+        why: String,
+        reply: Sender<bool>,
+    },
+    /// Windows Hello answered for a locked space.
+    SpaceAnswer {
+        window: WindowId,
+        space: u32,
+        toggle: bool,
+        answer: crate::browser::space_lock::Answer,
+    },
+    /// That question was answered elsewhere.
+    ClientApprovalOver {
+        id: String,
+    },
+    /// Console errors and failed requests of a local site.
+    Problems {
+        tab: TabId,
+        reply: Sender<Option<String>>,
+    },
+    /// Show local addresses next to each other; answers how many.
+    Attempts {
+        urls: Vec<String>,
+        reply: Sender<usize>,
+    },
     Cdp {
         tab: TabId,
         method: String,
@@ -66,6 +101,10 @@ pub enum Op {
     /// (its own mouseleave does not always fire across web views).
     TopbarCheck {
         window: WindowId,
+    },
+    /// Draw the error count of a local page again.
+    DevCount {
+        tab: TabId,
     },
     /// A minute after a download finished: drop it from the sidebar.
     DownloadsTidy,
@@ -288,6 +327,36 @@ pub fn is_paused(window: WindowId, task: Option<u64>) -> bool {
     PAUSED.lock().is_ok_and(|p| p.contains(&(window, task)))
 }
 
+/// Use a model on this computer if one is running (Ollama, LM Studio). A
+/// question about a page then costs nothing and stays here. dcode-ai keeps
+/// its own choice.
+fn prefer_local(settings: &mut dsurf_llm::Settings) {
+    if settings.uses_dcode() || !settings.provider().needs_key {
+        return;
+    }
+    for (id, port) in [("ollama", 11434), ("lmstudio", 1234)] {
+        // Nobody there is the usual case: find that out quickly.
+        let at = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if std::net::TcpStream::connect_timeout(&at, Duration::from_millis(150)).is_err() {
+            continue;
+        }
+        let local = dsurf_llm::Settings {
+            provider: Some(id.to_owned()),
+            ..Default::default()
+        };
+        if let Some(model) = dsurf_llm::list_models(&local)
+            .ok()
+            .and_then(|m| m.into_iter().next())
+        {
+            *settings = dsurf_llm::Settings {
+                model: Some(model),
+                ..local
+            };
+            return;
+        }
+    }
+}
+
 /// Start a task in a background thread.
 // One call site per task kind; a parameter struct would only rename these.
 #[allow(clippy::too_many_arguments)]
@@ -296,7 +365,7 @@ pub fn spawn(
     tab: TabId,
     goal: String,
     mode: Mode,
-    settings: dsurf_llm::Settings,
+    mut settings: dsurf_llm::Settings,
     cancel: Arc<AtomicBool>,
     history: Vec<(String, String)>,
     task: Option<u64>,
@@ -304,6 +373,9 @@ pub fn spawn(
     let _ = std::thread::Builder::new()
         .name("dsurf-agent".into())
         .spawn(move || {
+            if matches!(mode, Mode::Ask) && crate::prefs::with(|p| p.local_first) {
+                prefer_local(&mut settings);
+            }
             let critic: Option<Box<dyn dsurf_llm::Llm>> =
                 if std::env::var_os("DSURF_AGENT_SCRIPT").is_some() {
                     None

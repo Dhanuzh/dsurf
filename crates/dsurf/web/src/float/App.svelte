@@ -7,7 +7,7 @@
   import Favicon from "./Favicon.svelte";
   import { api } from "../lib/bridge";
   import { TARGET_ICON } from "./data";
-  import { bar, close, keep, onInput, onKey, pick, type Item } from "./state.svelte";
+  import { bar, close, keep, onInput, onPaste, onKey, pick, type Item } from "./state.svelte";
 
   let card: HTMLDivElement;
   let list: HTMLDivElement;
@@ -85,7 +85,7 @@
   <div id="field" hidden={bar.view !== "bar"}>
     <span id="mode-icon" aria-hidden="true"><Icon name={bar.icon} /></span>
     <span id="site-chip" hidden={!bar.site}>{bar.site?.name ?? ""}</span>
-    <input id="q" spellcheck="false" autocomplete="off" aria-label="Search, address or command" placeholder={bar.placeholder} bind:this={bar.q} oninput={onInput} onkeydown={onKey} />
+    <input id="q" spellcheck="false" autocomplete="off" aria-label="Search, address or command" placeholder={bar.placeholder} bind:this={bar.q} oninput={onInput} onpaste={onPaste} onkeydown={onKey} />
     <span id="site-hint" hidden={!bar.hint}><span>{bar.hint}</span><kbd>Tab</kbd></span>
   </div>
   <div id="list" role="listbox" class:plain={bar.plain} hidden={bar.view !== "bar" || !bar.items.length} bind:this={list}>

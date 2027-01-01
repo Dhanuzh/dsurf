@@ -6,6 +6,7 @@
   import Widgets from "./Widgets.svelte";
   import Icon from "../lib/Icon.svelte";
   import { api } from "../lib/bridge";
+  import { aiOn } from "../lib/ai";
   import { BGS } from "./background";
   import { IN_TAB, st } from "./state.svelte";
   import { onMount } from "svelte";
@@ -96,7 +97,7 @@
   </header>
   <Search />
   <div class="chips" id="chips">
-    {#each CHIPS as [i, label, run] (label)}
+    {#each aiOn(st.S) ? CHIPS : CHIPS.slice(2) as [i, label, run] (label)}
       <button class="chip" onclick={run}><Icon name={i} cls="sm" /><span>{label}</span></button>
     {/each}
   </div>

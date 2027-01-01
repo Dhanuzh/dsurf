@@ -234,3 +234,11 @@ header > button { flex: none; width: 28px; height: 28px; padding: 0; }
 .use-local:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 .use-local span { display: flex; flex-direction: column; gap: 2px; font-weight: 600; }
 .use-local small { font-weight: 400; color: var(--muted); }
+
+/* What goes with the next message ("Fix this", "Send to dcode-ai"). */
+#attached { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--field); font-size: 12px; }
+#attached .grow { min-width: 0; }
+#attached b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#attached small { color: var(--muted); }
+#attached button { flex: none; }
+.ctx-act { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }

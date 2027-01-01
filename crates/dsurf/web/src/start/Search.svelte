@@ -6,6 +6,8 @@
   import { onMount } from "svelte";
   import Favicon from "./Favicon.svelte";
   import { api } from "../lib/bridge";
+  import { aiOn, offered } from "../lib/ai";
+  import { linksIn, openText } from "../lib/links";
   import Icon from "../lib/Icon.svelte";
   import { host } from "../lib/util";
   import { allTabs, searchHooks, st, type Json } from "./state.svelte";
@@ -99,7 +101,34 @@
     if (m && named) rows.push({ icon: "magnifying-glass", text: m[2], sub: `Search ${named.name}`, go: siteUrl(named, m[2]) });
     return rows;
   }
+  // Two or more links pasted: open them all, here.
+  let links: string[] = [];
+  function openLinks(folder: boolean) {
+    api("open_links", { urls: links, folder, start: true });
+    links = [];
+    q.value = "";
+  }
+  function onpaste(e: ClipboardEvent) {
+    const found = site ? [] : linksIn(e.clipboardData?.getData("text/plain") || "");
+    if (found.length < 2) return;
+    e.preventDefault();
+    clearFill();
+    links = found;
+    q.value = `${found.length} links`;
+    q.select();
+    sel = 0;
+    updateSiteHint();
+    build();
+  }
   function build() {
+    if (links.length) {
+      show([
+        { icon: "browsers", text: openText(links.length), sub: "Pasted links", tag: "Enter", run: () => openLinks(false) },
+        { icon: "folder-open", text: "Open them in a new folder", sub: "Pasted links", run: () => openLinks(true) },
+        ...links.slice(0, 8).map((u) => ({ url: u, text: host(u), sub: u.replace(/^https?:\/\/(www\.)?/, ""), go: u })),
+      ]);
+      return;
+    }
     const text = sugQ;
     const ql = text.toLowerCase();
     const rows = base(text);
@@ -127,9 +156,10 @@
     }
     if (text.length >= 2) {
       for (const [label, ic, cmd, words] of COMMANDS) {
+        if (!offered(st.S, cmd)) continue;
         if (`${label} ${words}`.toLowerCase().includes(ql)) rows.push({ icon: ic, text: label, sub: "dsurf", tag: "Open", key: "cmd:" + cmd, run: () => api(cmd, {}) });
       }
-      rows.push({ icon: "sparkle", text: `Ask the agent: ${text}`, sub: "Answers with the page and the web", tag: "Ctrl+Enter", run: () => api("agent_ask", { text }) });
+      if (aiOn(st.S)) rows.push({ icon: "sparkle", text: `Ask the agent: ${text}`, sub: "Answers with the page and the web", tag: "Ctrl+Enter", run: () => api("agent_ask", { text }) });
     }
     // Your habit for this input goes first (learned from your picks).
     const want = text ? habit(text) : null;
@@ -159,6 +189,7 @@
   }
 
   function oninput(e: Event) {
+    links = [];
     clearFill();
     canFill = ((e as InputEvent).inputType || "").startsWith("insert");
     tryFill();
@@ -174,7 +205,7 @@
     if (site && !q.value && (e.key === "Backspace" || e.key === "Escape")) { e.preventDefault(); e.stopPropagation(); setSite(null); return; }
     if ((e.key === "ArrowRight" || e.key === "End") && filled !== null && q.value === filled) { clearFill(); canFill = false; }
     // Ctrl+Enter: ask the agent about what was typed.
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && q.value.trim()) { e.preventDefault(); api("agent_ask", { text: q.value.trim() }); return; }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && q.value.trim() && !links.length && aiOn(st.S)) { e.preventDefault(); api("agent_ask", { text: q.value.trim() }); return; }
     if (!items.length) return;
     // Ctrl+N / Ctrl+P work as down / up too (Zen, Firefox).
     const nav = e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "p") ? (e.key === "n" ? "ArrowDown" : "ArrowUp") : e.key;
@@ -231,7 +262,7 @@
   <Icon name="magnifying-glass" cls="lg" />
   <span id="site-chip" class="site-chip" hidden={!site}>{site ? site.name : ""}</span>
   <input id="q" spellcheck="false" placeholder={site ? `Search ${site.name}` : "Search or enter an address"} aria-label="Search or enter address"
-    bind:this={q} {oninput} {onkeydown}
+    bind:this={q} {oninput} {onpaste} {onkeydown}
     onfocus={() => { if (!q.value.trim()) { sugQ = ""; ask(); } }}
     onblur={() => { setTimeout(() => show([]), 120); setTimeout(syncKeys, 130); }} />
   <span id="site-hint" class="site-hint" hidden={!hint}><span>{hint ? `Search ${hint.name}` : ""}</span><kbd>Tab</kbd></span>

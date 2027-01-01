@@ -1,12 +1,13 @@
 <script lang="ts">
   import { app } from "../state.svelte";
   import { api } from "../../lib/bridge";
+  import { offered } from "../../lib/ai";
   import { words } from "../../lib/actions";
 </script>
 
 <p class="lead">Click a shortcut to change it. Combinations need Ctrl or Alt, or a function key.</p>
 <div class="group">
-  {#each app.D.shortcuts as sc (sc.command)}
+  {#each app.D.shortcuts.filter((s: { command: string }) => offered(app.D, s.command)) as sc (sc.command)}
     {@const rec = app.recording && app.recording.command === sc.command}
     <div class="sc-row" use:words={["shortcut " + sc.label + " " + sc.combo, app.query]}>
       <span class="l">{sc.label}</span>

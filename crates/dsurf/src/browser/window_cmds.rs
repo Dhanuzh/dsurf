@@ -190,12 +190,7 @@ impl Browser {
             }
             "delete_workspace" => {
                 if let Some(id) = v.get("workspace").and_then(Value::as_u64) {
-                    let tabs = model(self, window).remove_workspace(u32::try_from(id).unwrap_or(0));
-                    for t in tabs {
-                        self.meta.remove(&t);
-                        let _ = engine.close_tab(t);
-                    }
-                    self.apply(engine, window);
+                    self.delete_space(engine, window, u32::try_from(id).unwrap_or(0));
                 }
                 true
             }

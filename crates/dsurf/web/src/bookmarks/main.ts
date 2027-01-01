@@ -28,6 +28,7 @@ window.dsurf = {
       document.documentElement.style.setProperty("--frame", lastFrame);
     }
   },
+  pulled(on: boolean) { bar.pulled = on; },
   bar(list: Json[] | "little") {
     if (list === "little") bar.little = true;
     else { bar.little = false; bar.list = list; }

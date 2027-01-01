@@ -1,6 +1,7 @@
 // dsurf sidebar state. The browser pushes its whole state with
 // dsurf.update(state) (sd.S); everything else here is the sidebar's own.
 import { api } from "../lib/bridge";
+import { aiOn } from "../lib/ai";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Json = any;
@@ -34,6 +35,8 @@ class Side {
   previewOn = $state(false);
   /** Site → icon picture (data URL) from the browser's icon cache. */
   icons = $state.raw<Record<string, string>>({});
+  /** Tabs picked with Ctrl+click and Shift+click, for one action on all. */
+  picked = $state.raw<number[]>([]);
   /** Switch to a tab: the sidebar draws it current first (main.ts). */
   choose: (id: number) => void = (id) => api("activate", { tab: id });
 }
@@ -58,6 +61,78 @@ export const isShared = (f: Json): boolean => !!f.feed && f.feed.startsWith("fil
 export function spaceTabs(): { ws: Json; list: Json[] } {
   const ws = curSpace(sd.S);
   return { ws, list: [...ws.pinned, ...(ws.folders || []).flatMap((f: Json) => f.tabs), ...ws.tabs] };
+}
+
+// ------------------------------------------------------------ several tabs
+let anchor = 0;
+/** The space's tabs as drawn, top to bottom (not those of closed folders). */
+function pickable(): number[] {
+  const ws = curSpace(sd.S);
+  return [...ws.pinned, ...(ws.folders || []).flatMap((f: Json) => (f.collapsed ? [] : f.tabs)), ...ws.tabs].map((t: Json) => t.id);
+}
+/** Ctrl+click: in or out. The tab in front counts as the first one. */
+export function togglePick(id: number): void {
+  const first = !sd.picked.length && sd.S.active !== id && pickable().includes(sd.S.active) ? [sd.S.active] : [];
+  const now = [...sd.picked, ...first];
+  sd.picked = now.includes(id) ? now.filter((t) => t !== id) : [...now, id];
+  anchor = id;
+}
+/** Shift+click: everything between the last one picked and this one. */
+export function pickTo(id: number): void {
+  const list = pickable();
+  const from = list.indexOf(anchor && sd.picked.length ? anchor : sd.S.active), to = list.indexOf(id);
+  if (to < 0) return;
+  const range = from < 0 ? [id] : list.slice(Math.min(from, to), Math.max(from, to) + 1);
+  sd.picked = [...new Set([...sd.picked, ...range])];
+  if (from >= 0 && !(anchor && sd.picked.includes(anchor))) anchor = list[from];
+}
+export function unpick(): void { if (sd.picked.length) sd.picked = []; anchor = 0; }
+/** The picked tabs in sidebar order; none unless there are two or more. */
+export function pickedTabs(): Json[] {
+  return sd.picked.length < 2 ? [] : spaceTabs().list.filter((t) => sd.picked.includes(t.id));
+}
+/** After each state from the browser: tabs that are gone are not picked. */
+export function keepPicked(switched: boolean): void {
+  if (!sd.picked.length) return;
+  if (switched) { unpick(); return; }
+  const ids = new Set(spaceTabs().list.map((t) => t.id));
+  if (sd.picked.some((t) => !ids.has(t))) sd.picked = sd.picked.filter((t) => ids.has(t));
+}
+/** The tabs a drop brings: all picked ones, or the one dragged. */
+export function draggedTabs(dt: DataTransfer): number[] {
+  const many = dt.getData("text/dsurf-tabs");
+  if (many) return many.split(",").map(Number).filter(Boolean);
+  const id = Number(dt.getData("text/dsurf-tab"));
+  return id ? [id] : [];
+}
+/** What can be done to the picked tabs. */
+export function pickedMenu(x: number, y: number): void {
+  const S = sd.S;
+  const list = pickedTabs(), tabs = list.map((t) => t.id), n = tabs.length;
+  if (!n) return;
+  const ws = curSpace(S);
+  const on = (cmd: string, args: Record<string, unknown> = {}) => () => { api(cmd, { tabs, ...args }); unpick(); };
+  const spaces: MenuItem[] = S.workspaces.filter((w: Json) => w.id !== S.current).map((w: Json) => [w.name, on("tabs_move", { workspace: w.id }), null, { glyph: w.icon }]);
+  const folders: MenuItem[] = (ws.folders || []).filter((f: Json) => !f.feed).map((f: Json) => [f.name, on("tabs_folder", { folder: f.id }), "folder-simple"]);
+  const loud = list.some((t) => !t.muted);
+  const pinned = list.every((t) => ws.pinned.some((p: Json) => p.id === t.id));
+  showMenu([
+    { head: `${n} tabs` },
+    ["Put in a new folder…", () => { ask(`Folder for ${n} tabs`, "Folder", "tabs_folder", { tabs }); unpick(); }, "folder-open"],
+    ...(folders.length ? [["Move to folder", null, "folder-simple", { sub: folders }]] as MenuItem[] : []),
+    ...(spaces.length ? [["Move to space", null, "squares-four", { sub: spaces }]] as MenuItem[] : []),
+    ...(n <= 4 ? [["Show side by side", on("split"), "columns"]] as MenuItem[] : []),
+    ...(n > 1 && n <= 6 && aiOn(S) ? [["Compare in a table", on("agent_compare_tabs"), "list"]] as MenuItem[] : []),
+    "-",
+    [pinned ? "Unpin" : "Pin", on("tabs_pin", { on: !pinned }), pinned ? "push-pin-slash" : "push-pin"],
+    [loud ? "Mute" : "Unmute", on("tabs_mute", { on: loud }), loud ? "speaker-slash" : "speaker-high"],
+    ["Reload", on("tabs_reload"), "arrow-clockwise"],
+    ["Put to sleep", on("tabs_sleep"), "moon"],
+    ["Copy links", on("tabs_copy"), "link-simple"],
+    ...(S.private ? [] : [["Save under a name and close…", () => { ask("Name for these tabs", "", "tabset_save", { tabs }); unpick(); }, "tray-arrow-down"]] as MenuItem[]),
+    "-",
+    [`Close ${n} tabs`, on("tabs_close"), "x", { danger: true, kbd: "Delete" }],
+  ], x, y);
 }
 
 // Text input goes through the floating bar ("ask" mode): JS dialogs are
@@ -121,6 +196,14 @@ export function profileItems(w: Json): MenuItem[] {
   return items;
 }
 
+/** Where `f` may go: the top, or a folder that is not inside it. */
+function folderPlaces(f: Json): MenuItem[] {
+  const all: Json[] = curSpace(sd.S).folders || [];
+  const inside = (x: Json | undefined, n = 0): boolean => !!x && n < 9 && (x.id === f.id || inside(all.find((p) => p.id === x.parent), n + 1));
+  return [["None (top)", () => api("nest_folder", { folder: f.id, parent: null }), "arrow-up", { check: !f.parent }],
+    ...all.filter((x) => !inside(x)).map((x) => [x.name, () => api("nest_folder", { folder: f.id, parent: x.id }), "folder-simple", { check: f.parent === x.id }] as MenuItem)];
+}
+
 export function folderMenu(f: Json, x: number, y: number): void {
   showMenu([
     ...(isShared(f) ? [["Add this page to the shared folder", () => api("shared_add_page", { folder: f.id }), "plus"],
@@ -128,6 +211,7 @@ export function folderMenu(f: Json, x: number, y: number): void {
     ["Rename folder…", () => ask("Folder name", f.name, "rename_folder", { folder: f.id }), "pencil-simple"],
     ...(f.tabs.length && !f.feed ? [["Save these tabs and close them…", () => ask("Name for these tabs", f.name, "tabset_save", { folder: f.id }), "tray-arrow-down"]] as MenuItem[] : []),
     ["Change icon…", () => openIconPicker({ kind: "folder", id: f.id, icon: f.icon || "" }), "smiley"],
+    ["Put in folder", null, "folder-open", { sub: folderPlaces(f) }],
     ["Delete folder (keeps tabs)", () => api("delete_folder", { folder: f.id }), "trash", { danger: true }],
   ], x, y);
 }
@@ -145,6 +229,10 @@ export function wsMenu(w: Json, x: number, y: number): void {
       ["In the order opened", () => api("sort_tabs", { by: "opened" }), "list-checks"]] as MenuItem[] : []),
     "-",
     ...profileItems(w),
+    [w.project ? `Code folder: ${w.project.split(/[\\/]/).filter(Boolean).pop()}…` : "Link to a code folder…", () => ask("Full path of the code folder (empty: no folder)", w.project || "", "space_project", { workspace: w.id }), "folder-simple"],
+    ...(w.project ? [["Use separate test logins", () => api("space_test_logins", { workspace: w.id }), "flask"]] as MenuItem[] : []),
+    ...(w.project ? [["Notes, tasks and decisions", () => { api("switch_workspace", { workspace: w.id }); api("project_page"); }, "notepad"]] as MenuItem[] : []),
+    [w.locked ? "Stop locking this space…" : "Lock with Windows Hello…", () => api("space_lock", { workspace: w.id }), "lock-simple"],
     "-",
     ["Close unpinned tabs", () => { api("switch_workspace", { workspace: w.id }); api("close_unpinned"); }, "broom"],
     ["Put space to sleep", () => { api("switch_workspace", { workspace: w.id }); api("unload_workspace"); }, "moon"],
@@ -192,6 +280,7 @@ export function tabMenu(tab: Json, section: string, x: number, y: number): void 
   const rest = section === "essential" ? [] : list.filter((t) => t.id !== tab.id && !ws.pinned.some((p: Json) => p.id === t.id));
   const dups = list.filter((t, i) => list.findIndex((u) => u.url === t.url) !== i);
   const essCount = S.essentials.length;
+  const close = (tabs: Json[]) => () => api("tabs_close", { tabs: tabs.map((t) => t.id) });
   items.push(["New tab", () => api("new_tab"), "plus", { kbd: "Ctrl+T" }]);
   if (S.active && S.active !== tab.id) items.push(["Split with current tab", () => api("split", { tabs: [S.active, tab.id] }), "columns"]);
   else items.push(["Add split view…", () => splitMenu(document.getElementById("split")!), "columns"]);
@@ -215,6 +304,17 @@ export function tabMenu(tab: Json, section: string, x: number, y: number): void 
   move.push(["New folder with this tab", () => ask("Folder name", "Folder", "new_folder", { tab: tab.id }), "folder-open"]);
   if (section === "tabs" || section === "") move.push(["Group this site's tabs in a folder", () => api("group_site", { tab: tab.id }), "folder-simple"]);
   items.push(["Move tab", null, "arrows-left-right", { sub: move }]);
+  const web = /^https?:/.test(tab.url || "");
+  if (web && !S.private) items.push(["This page", null, "eye", { sub: [
+    ...(tab.watch ? [[tab.watch.every ? "Stop watching" : "Stop showing it on the tab", () => api("watch_stop", { tab: tab.id }), "x"] as MenuItem, "-" as MenuItem] : []),
+    ["Show a part of it on the tab…", () => api("watch_pick", { tab: tab.id, every: 0 }), "crosshair"],
+    { head: "Tell me when a part changes" },
+    ["Look every 15 minutes…", () => api("watch_pick", { tab: tab.id, every: 15 }), "timer"],
+    ["Look every hour…", () => api("watch_pick", { tab: tab.id, every: 60 }), "timer"],
+    ["Look every day…", () => api("watch_pick", { tab: tab.id, every: 1440 }), "timer"],
+    "-",
+    ["Make this site an app", () => api("site_app", { tab: tab.id }), "browser"],
+  ] }]);
   items.push(["Share", null, "export", { sub: [
     ["Share…", () => api("share", { tab: tab.id }), "share-network"],
     ["Copy link", () => api("copy_url", { tab: tab.id }), "link-simple", { kbd: "Ctrl+Shift+C" }],
@@ -224,10 +324,10 @@ export function tabMenu(tab: Json, section: string, x: number, y: number): void 
   items.push("-");
   items.push(["Close tab", () => api("close_tab", { tab: tab.id }), "x", { kbd: "Ctrl+W" }]);
   items.push(["Close multiple tabs", null, "broom", { sub: [
-    [`Close tabs below (${below.length})`, () => { for (const t of below) api("close_tab", { tab: t.id }); }, "arrow-down", { disabled: !below.length }],
-    [`Close other tabs (${rest.length})`, () => { for (const t of rest) api("close_tab", { tab: t.id }); }, "x-circle", { disabled: !rest.length }],
+    [`Close tabs below (${below.length})`, close(below), "arrow-down", { disabled: !below.length }],
+    [`Close other tabs (${rest.length})`, close(rest), "x-circle", { disabled: !rest.length }],
     ["Close all unpinned tabs", () => api("close_unpinned"), "broom"],
-    [`Close duplicate tabs${dups.length ? ` (${dups.length})` : ""}`, () => { for (const t of dups) api("close_tab", { tab: t.id }); }, "copy", { disabled: !dups.length }],
+    [`Close duplicate tabs${dups.length ? ` (${dups.length})` : ""}`, close(dups), "copy", { disabled: !dups.length }],
     "-",
     ["Reopen closed tab", () => api("reopen_closed_tab"), "arrow-counter-clockwise", { kbd: "Ctrl+Shift+T", disabled: !S.closed }],
   ] }]);
@@ -280,10 +380,10 @@ export function appMenu(anchor: Element): void {
       ["All bookmarks", () => api("bookmark_folder", { id: 0 }), "magnifying-glass"],
       ["Manage bookmarks", () => api("open_library"), "books"],
       "-",
-      ["Import from another browser…", () => api("import_browser"), "tray-arrow-down"],
+      ["Import from Arc, Chrome, Firefox…", () => api("import_browser"), "tray-arrow-down"],
     ] }],
     ["Downloads", () => api("open_library"), "download-simple"],
-    ["Work", () => api("open_work"), "tree-structure", { kbd: "Ctrl+Shift+J" }],
+    ...(aiOn(S) ? [["Work", () => api("open_work"), "tree-structure", { kbd: "Ctrl+Shift+J" }]] as MenuItem[] : []),
     ["Notes, tasks & focus", null, "notepad", { sub: [
       ["Notes", () => api("open_hub", { pane: "notes" }), "notepad", { kbd: "Ctrl+Alt+N" }],
       ["Tasks", () => api("open_hub", { pane: "tasks" }), "check-square"],
@@ -299,7 +399,7 @@ export function appMenu(anchor: Element): void {
     ["Share page…", () => api("share"), "export"],
     { zoom: true },
     "-",
-    ["Agent Center", () => api("open_agents"), "robot"],
+    ...(aiOn(S) ? [["Agent Center", () => api("open_agents"), "robot"]] as MenuItem[] : []),
     ["Extensions", () => api("open_settings", { pane: "extensions" }), "puzzle-piece"],
     ["Settings", () => api("open_settings"), "gear-six", { kbd: "Ctrl+," }],
     ["More tools", null, "wrench", { sub: [

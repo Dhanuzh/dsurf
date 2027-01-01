@@ -13,7 +13,8 @@
   import { api } from "../lib/bridge";
   import { percent, progress } from "../lib/download";
   import { droppedImage, droppedTitle, droppedUrl, outside } from "./drops";
-  import { appMenu, ask, BAD, curSpace, domainOf, hideMenu, hideToast, label, profileItems, profileOf, sd, showMenu, splitMenu, tabMenu, wsMenu, type Json, type MenuItem } from "./state.svelte";
+  import { aiOn } from "../lib/ai";
+  import { appMenu, ask, BAD, curSpace, domainOf, draggedTabs, hideMenu, hideToast, label, pickedMenu, pickedTabs, profileItems, profileOf, sd, showMenu, spaceTabs, splitMenu, tabMenu, unpick, wsMenu, type Json, type MenuItem } from "./state.svelte";
   // Pointer on the agent button: its panel loads before the click.
   let agentWarmed = false;
   function warmAgent() { if (!agentWarmed) { agentWarmed = true; api("agent_warm"); } }
@@ -21,6 +22,7 @@
   let lists = $state<HTMLDivElement>();
   const S = $derived(sd.S);
   const P = $derived((S && S.prefs) || {});
+  const ai = $derived(aiOn(S));
   const nav = $derived(S && S.nav);
   const ws = $derived(curSpace(S));
   const wsProf = $derived(profileOf(ws));
@@ -75,11 +77,11 @@
   const approval = $derived.by(() => {
     const ext = S.ext_approval;
     // A connected tool (dcode-ai…) asks before a risky step.
-    if (ext) return { key: "ext|" + ext.why, task: ext.who, why: ext.why, n: "", ext: true, t: null as Json };
+    if (ext) return { key: "ext|" + ext.why, task: ext.who, why: ext.why, n: "", ext: true, quiet: !!ext.quiet, t: null as Json };
     const waiting = (S.tasks || []).filter((t: Json) => t.approval);
     if (!waiting.length) return null;
     const t = waiting[0];
-    return { key: t.id + "|" + t.approval, task: t.goal, why: t.approval, n: waiting.length > 1 ? `1 of ${waiting.length}` : "", ext: false, t };
+    return { key: t.id + "|" + t.approval, task: t.goal, why: t.approval, n: waiting.length > 1 ? `1 of ${waiting.length}` : "", ext: false, quiet: false, t };
   });
   const showApproval = $derived(!!approval && sd.answered !== approval.key);
   let approveYes = $state<HTMLButtonElement>();
@@ -88,7 +90,7 @@
     const a = approval;
     if (!a || a.key === lastApproval) return;
     lastApproval = a.key;
-    if (a.ext) tick().then(() => approveYes?.focus());
+    if (a.ext && !a.quiet) tick().then(() => approveYes?.focus());
     if (S.compact && !S.peeking) api("peek");
   });
   function answer(args: Record<string, unknown> | null) {
@@ -306,8 +308,25 @@
     if (sd.iconFor && !t.closest("#icon-panel") && !t.closest("#menu")) sd.iconFor = null;
     if (sd.sitePanel !== null && !t.closest("#shields-panel") && !t.closest("#shields") && !t.closest("#lock") && !t.closest("#menu")) sd.sitePanel = null;
   }
+  // The tab in front shows a site served from this computer.
+  const dev = $derived.by(() => { const t = S && spaceTabs().list.find((x: Json) => x.id === S.active); return t ? t.dev : null; });
+  function devMenu(e: MouseEvent) {
+    const r = (e.currentTarget as Element).getBoundingClientRect();
+    const size = (d: string) => () => api("device_preview", { device: d });
+    showMenu([
+      ["Phone size", size("phone"), "phone-call"], ["Tablet size", size("tablet"), "frame-corners"], ["Normal size", size("off"), "monitor"], "-",
+      ["Developer tools", () => api("devtools"), "code"],
+      ["Local servers", () => api("servers_page"), "database"],
+      ["Link this space to a code folder…", () => ask("Full path of the code folder", ws.project || "", "space_project", { workspace: ws.id }), "folder-simple"],
+    ], r.left, r.bottom + 4);
+  }
+  const picked = $derived(pickedTabs());
   function keydown(e: KeyboardEvent) {
-    if (e.key === "Escape") { hideMenu("esc"); sd.iconFor = null; sd.sitePanel = null; sd.tp = null; }
+    const menuOpen = !!sd.menu;
+    if (e.key === "Escape") { hideMenu("esc"); sd.iconFor = null; sd.sitePanel = null; sd.tp = null; if (!menuOpen) unpick(); }
+    // Delete closes the picked tabs (Undo brings them back).
+    const typing = (e.target as Element).closest?.("input, textarea, [contenteditable]");
+    if (e.key === "Delete" && !typing && !menuOpen && picked.length) { api("tabs_close", { tabs: picked.map((t) => t.id) }); unpick(); }
   }
   let leaveTimer = 0;
   onMount(() => {
@@ -379,13 +398,13 @@
     <span class="grow drag"><span class="private-chip"><Icon name="eye-slash" cls="xs" />Private</span></span>
     <button id="split" class="tb" class:on={S.split.length > 0} title="Split view (Ctrl+Shift+S)" aria-label="Split view" onclick={(e) => splitMenu(e.currentTarget)}><Icon name="columns" /></button>
     <button id="little-expand" class="tb" title="Open in main window" aria-label="Open in main window" hidden={!S.little} onclick={() => api("little_expand")}><Icon name="corners-out" /></button>
-    <button id="agent-toggle" class="tb" title="Agent (Ctrl+Shift+E)" aria-label="Agent" onpointerenter={warmAgent} onclick={() => api("toggle_agent")}><Icon name="sparkle" /><span id="agent-badge" class="badge" hidden={!S.inbox_unread}>{S.inbox_unread || 0}</span></button>
+    <button id="agent-toggle" class="tb" title="Agent (Ctrl+Shift+E)" aria-label="Agent" hidden={!ai} onpointerenter={warmAgent} onclick={() => api("toggle_agent")}><Icon name="sparkle" /><span id="agent-badge" class="badge" hidden={!S.inbox_unread}>{S.inbox_unread || 0}</span></button>
     <span class="wc-sep"></span>
     <button id="win-min" class="wc" title="Minimize" aria-label="Minimize" onclick={() => api("window_minimize")}><Icon name="minus" cls="sm" /></button>
     <button id="win-max" class="wc" title="Maximize" aria-label="Maximize" onclick={() => api("window_maximize")}><Icon name="square" cls="xs" /></button>
     <button id="win-close" class="wc close-win" title="Close window" aria-label="Close window" onclick={() => api("window_close")}><Icon name="x" cls="sm" /></button>
   </div>
-  <div id="modes" class="seg" role="group" aria-label="Browse or Work">
+  <div id="modes" class="seg" role="group" hidden={!ai || (S.prefs || {}).level === "simple"} aria-label="Browse or Work">
     <button id="mode-browse" aria-pressed={!working} title="Browse" onclick={browse}><Icon name="globe-simple" cls="sm" /><span>Browse</span></button>
     <button id="mode-work" aria-pressed={working} title="Work: describe an outcome, helpers do it on a canvas (Ctrl+Shift+J)" onclick={() => api("open_work")}><Icon name="briefcase" cls="sm" /><span>Work</span></button>
   </div>
@@ -404,6 +423,28 @@
     <button id="page-notes" aria-haspopup={notes.length > 1 ? "menu" : undefined} aria-label={notesHere.length ? `Note about this page: ${notesHere[0].title}${notes.length > 1 ? `, and ${notes.length - 1} more` : ""}` : `${notes.length} ${notes.length === 1 ? "note" : "notes"} about this site`} class:here={!!notesHere.length} title={notesHere.length ? "You wrote a note about this page" : "You have notes about other pages of this site"} onclick={openPageNotes}>
       <Icon name="note-pencil" cls="sm" /><span>{notesHere.length ? notesHere[0].title : notes.length === 1 ? "1 note on this site" : `${notes.length} notes on this site`}</span>{#if notesHere.length && notes.length > 1}<span class="muted">+{notes.length - 1}</span>{/if}
     </button>
+  {/if}
+  {#if dev}
+    <div id="dev-bar" class="here" role="toolbar" aria-label="Local site">
+      {#if ai}<button class="dev-err" class:bad={dev.errors > 0} title={dev.errors ? "Send the errors to dcode-ai" : "No errors so far"} onclick={() => api("fix_errors")}><Icon name={dev.errors ? "warning" : "check-circle"} cls="sm" /><span>{dev.errors === 0 ? "No errors" : dev.errors === 1 ? "1 error" : `${dev.errors} errors`}</span></button>
+      <button class="icon-btn" title="Fix this: click what is broken, dcode-ai gets it" aria-label="Fix this" onclick={() => api("fix_this")}><Icon name="crosshair" cls="sm" /></button>
+      {:else}<span class="dev-err" class:bad={dev.errors > 0}>{dev.errors === 1 ? "1 error" : `${dev.errors} errors`}</span>{/if}
+      <button class="icon-btn" title="Reload without cache (Ctrl+Shift+R)" aria-label="Reload without cache" onclick={() => api("hard_reload")}><Icon name="arrow-clockwise" cls="sm" /></button>
+      <button class="icon-btn" title="More for this site" aria-label="More for this site" aria-haspopup="menu" onclick={devMenu}><Icon name="dots-three" cls="sm" /></button>
+    </div>
+  {/if}
+  {#if S.split.length > 1 && !S.compact}
+    <div id="split-bar" role="toolbar" aria-label="Pages side by side">
+      {#each S.split as id (id)}
+        {@const t = spaceTabs().list.find((x: Json) => x.id === id) || S.essentials.find((x: Json) => x.id === id)}
+        {#if t}<div class="pane" class:active={id === S.active}>
+          <button class="pane-name" title={t.url} onclick={() => sd.choose(id)}><Fav tab={t} /><span>{label(t)}</span></button>
+          <button class="mini" title="Back" aria-label="Back" onclick={() => api("back", { tab: id })}><Icon name="arrow-left" cls="sm" /></button>
+          <button class="mini" title="Reload" aria-label="Reload" onclick={() => api("reload", { tab: id })}><Icon name="arrow-clockwise" cls="sm" /></button>
+          <button class="mini" title="Take out of the split" aria-label="Take out of the split" onclick={() => { const rest = S.split.filter((x: number) => x !== id); api(rest.length > 1 ? "split" : "unsplit", { tabs: rest }); }}><Icon name="x" cls="sm" /></button>
+        </div>{/if}
+      {/each}
+    </div>
   {/if}
   {#if S.highlights}
     <button id="page-marks" class="here" aria-haspopup="menu" title="Text you highlighted on this page" onclick={openMarks}><Icon name="highlighter" cls="sm" /><span>{S.highlights === 1 ? "1 highlight" : `${S.highlights} highlights`}</span></button>
@@ -445,7 +486,7 @@
     <div class="panel-title"><Icon name="sparkle" cls="accent-ic" />Shortcuts to know <span class="grow"></span><button id="welcome-close" class="mini" title="Dismiss" aria-label="Dismiss" onclick={() => api("welcome_dismiss")}><Icon name="x" cls="sm" /></button></div>
     <dl class="keys">
       <dt>Commands</dt><dd><kbd>Ctrl+K</kbd></dd>
-      <dt>Agent</dt><dd><kbd>Ctrl+Shift+E</kbd></dd>
+      {#if ai}<dt>Agent</dt><dd><kbd>Ctrl+Shift+E</kbd></dd>{/if}
       <dt>Split view</dt><dd><kbd>Ctrl+Shift+S</kbd></dd>
       <dt>Preview a link</dt><dd><kbd>Alt</kbd>+click</dd>
     </dl>
@@ -474,6 +515,7 @@
         {#if np && np.art}<img class="art" alt="" referrerpolicy="no-referrer" src={np.art} />{:else}<Fav tab={t} />{/if}
         <span class="t"><span class="tl">{np ? np.title || label(t) : label(t)}</span>{#if np && np.artist}<span class="ar">{np.artist}</span>{/if}</span>
         <span class="eq"><i></i><i></i><i></i></span>
+        <button class="mini rate" title="Speed, also in picture-in-picture" aria-label="Playback speed" onclick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); showMenu([0.75, 1, 1.25, 1.5, 1.75, 2, 2.5].map((n) => [n + "×", () => api("media_rate", { tab: t.id, rate: n }), null, { check: (t.rate || 1) === n }] as MenuItem), r.left, r.top - 4); }}>{t.rate || 1}×</button>
         {#each [["arrow-counter-clockwise", "Back 10 seconds", () => api("media_seek", { tab: t.id, by: -10 })], [t.playing ? "pause" : "play", "Play / pause", () => api("media_toggle", { tab: t.id })], ["arrow-clockwise", "Forward 10 seconds", () => api("media_seek", { tab: t.id, by: 10 })], [t.muted ? "speaker-slash" : "speaker-high", t.muted ? "Unmute" : "Mute", () => api("media_mute", { tab: t.id })], ["arrow-square-out", "Go to tab", () => api("media_focus", { tab: t.id })]] as [ic, title, fn], i (i)}
           <button class="mini" title={title as string} aria-label={title as string} onclick={(e) => { e.stopPropagation(); (fn as () => void)(); }}><Icon name={ic as string} cls="sm" /></button>
         {/each}
@@ -514,9 +556,9 @@
   {#if hasCal && !sd.cals.length && calHint && !sd.S?.private}
     <div id="cal-hint"><button class="add" title="Show today's meetings here (Outlook, Google or iCloud calendar link)" onclick={() => api("open_calendar")}><Icon name="calendar-blank" cls="sm" /><span>Add calendar</span></button><button class="x" title="Hide" aria-label="Hide" onclick={hideCalHint}><Icon name="x" cls="sm" /></button></div>
   {/if}
-  <nav id="quick" aria-label="Agents, tasks, notes and library">
-    {@render qk("agents-btn", "robot", "Agents", "Agent Center: running, finished and scheduled agents", "open_agents", "agents.html")}
-    {@render qk("tasks-btn", "check-square", "Tasks", "Tasks", "open_tasks", "tasks.html")}
+  <nav id="quick" class:three={!ai} aria-label={ai ? "Agents, tasks, notes and library" : "Tasks, notes and library"}>
+    {#if ai && (S.prefs || {}).level !== "simple"}{@render qk("agents-btn", "robot", "Agents", "Agent Center: running, finished and scheduled agents", "open_agents", "agents.html")}{/if}
+    {#if (S.prefs || {}).level !== "simple"}{@render qk("tasks-btn", "check-square", "Tasks", "Tasks", "open_tasks", "tasks.html")}{/if}
     {@render qk("notes-btn", "notepad", "Notes", "Notes (Ctrl+Alt+N)", "open_notes", "notes.html")}
     {@render qk("library-btn", "books", "Library", "Library: history, bookmarks, downloads (Alt+Shift+L)", "open_library", "library.html")}
   </nav>
@@ -534,8 +576,8 @@
         <button class="ws" class:current={w.id === S.current} title={w.name + (wp ? ` · profile ${wp.name}` : "")}
           onclick={() => api("switch_workspace", { workspace: w.id })} oncontextmenu={(e) => { e.preventDefault(); wsMenu(w, e.clientX, e.clientY); }}
           ondragover={(e) => { e.preventDefault(); e.currentTarget.classList.add("drop"); }} ondragleave={(e) => e.currentTarget.classList.remove("drop")}
-          ondrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove("drop"); const id = Number(e.dataTransfer!.getData("text/dsurf-tab")); if (id) api("move_to_workspace", { tab: id, workspace: w.id }); }}
-        ><Glyph v={w.icon} />{#if wp}<span class="pdot" style:background={wp.color}></span>{/if}</button>
+          ondrop={(e) => { e.preventDefault(); e.currentTarget.classList.remove("drop"); const ids = draggedTabs(e.dataTransfer!); if (ids.length > 1) { api("tabs_move", { tabs: ids, workspace: w.id }); unpick(); } else if (ids.length) api("move_to_workspace", { tab: ids[0], workspace: w.id }); }}
+        ><Glyph v={w.icon} />{#if w.closed}<span class="ws-lock"><Icon name="lock-simple" cls="xs" /></span>{/if}{#if wp}<span class="pdot" style:background={wp.color}></span>{/if}</button>
       {/each}
     </div>
     <span class="grow"></span>
@@ -545,6 +587,15 @@
   </div>
   {#if sd.menu}<Menu menu={sd.menu} />{/if}
   <!-- Always there: screen readers miss a region that appears with its text. -->
+  {#if picked.length}
+    <div id="picked" role="toolbar" aria-label="Picked tabs">
+      <span class="grow">{picked.length} tabs</span>
+      <button class="icon-btn" title="Put in a new folder" aria-label="Put in a new folder" onclick={() => { ask(`Folder for ${picked.length} tabs`, "Folder", "tabs_folder", { tabs: picked.map((t) => t.id) }); unpick(); }}><Icon name="folder-simple" cls="sm" /></button>
+      <button class="icon-btn" title="Close them (Delete)" aria-label="Close them" onclick={() => { api("tabs_close", { tabs: picked.map((t) => t.id) }); unpick(); }}><Icon name="x" cls="sm" /></button>
+      <button class="icon-btn" title="More" aria-label="More" aria-haspopup="menu" onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); pickedMenu(r.left, r.top - 4); }}><Icon name="dots-three" cls="sm" /></button>
+      <button class="btn" title="Esc" onclick={unpick}>Done</button>
+    </div>
+  {/if}
   <div class="sr-only" role="status" aria-live="polite">{sd.toast ? sd.toast.msg : ""}</div>
   {#if sd.toast}
     {@const tt = sd.toast}

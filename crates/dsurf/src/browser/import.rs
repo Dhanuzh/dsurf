@@ -7,7 +7,7 @@
 use std::sync::Mutex;
 
 use dsurf_engine::{Engine, Lifecycle, TabId, WindowId};
-use dsurf_engine_tauri::WebEngine;
+use dsurf_engine_tauri::{TOPBAR_FULL, WebEngine};
 use dsurf_import as imp;
 use dsurf_tabs::bookmarks::Item;
 use serde_json::{Value, json};
@@ -15,9 +15,10 @@ use serde_json::{Value, json};
 use super::{Browser, now_secs};
 use crate::log;
 
-/// Bookmarks bar height: a thin strip until hovered, then the full bar.
+/// What the page leaves free for the bookmarks bar: a thin strip that is
+/// pulled down over the page, or the title bar of a little window.
 const TOPBAR_CLOSED: i32 = 8;
-const TOPBAR_OPEN: i32 = 38;
+const TOPBAR_LITTLE: i32 = 38;
 
 /// A finished import waiting for the UI thread.
 #[derive(Debug, Default)]
@@ -37,8 +38,11 @@ struct Outcome {
 const MAX_SPACES: usize = 12;
 const MAX_SPACE_TABS: usize = 40;
 
-/// Links of a pinned tree in order, folders opened (`(title, url)`).
-fn links(nodes: &[imp::ImportNode], out: &mut Vec<(String, String)>) {
+/// `(title, url)` of each.
+type Links = Vec<(String, String)>;
+
+/// Links of a pinned tree in order, folders opened.
+fn links(nodes: &[imp::ImportNode], out: &mut Links) {
     for n in nodes {
         match n {
             imp::ImportNode::Link { title, url } => out.push((title.clone(), url.clone())),
@@ -254,8 +258,10 @@ impl Browser {
                 let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
                 let key = self.win_profile(window);
                 let store = self.stores.get(&key);
+                let mut gone = None;
                 let ok = if cmd == "bookmark_remove" {
-                    store.bookmarks.remove(id)
+                    gone = store.bookmarks.take(id);
+                    gone.is_some()
                 } else {
                     let t = s("title");
                     !t.trim().is_empty() && store.bookmarks.rename(id, t.trim())
@@ -263,6 +269,21 @@ impl Browser {
                 if ok {
                     store.bookmarks_dirty += 1;
                     store.save();
+                }
+                if let Some((node, folder, index)) = gone {
+                    let title: String = node.title.chars().take(60).collect();
+                    let text = if node.is_folder() {
+                        format!("Removed the folder “{title}” and its bookmarks")
+                    } else {
+                        format!("Removed “{title}”")
+                    };
+                    let undo = super::undo::Undo::Bookmark {
+                        profile: key,
+                        node,
+                        folder,
+                        index,
+                    };
+                    self.toast_undo(engine, window, &text, undo);
                 }
                 self.dirty.insert(window);
                 self.refresh_library(engine, window);
@@ -291,20 +312,14 @@ impl Browser {
                 if self.little.contains(&window) {
                     return Some(false);
                 }
-                let changed = if open {
-                    self.topbar_open.insert(window)
-                } else {
-                    self.topbar_open.remove(&window)
-                };
-                if changed && engine.topbar_visible(window) {
-                    engine.topbar_show(
-                        window,
-                        "bookmarks.html",
-                        if open { TOPBAR_OPEN } else { TOPBAR_CLOSED },
-                    );
-                    if open {
-                        schedule_topbar_check(window);
-                    }
+                // Over the bar's drag area the page no longer sees the
+                // pointer, though it is still there: the check closes it.
+                if open {
+                    self.topbar_pull(engine, window);
+                } else if !engine.window_moving()
+                    && engine.cursor_in_top(window, TOPBAR_FULL) != Some(true)
+                {
+                    self.topbar_drop(engine, window);
                 }
                 false
             }
@@ -667,8 +682,21 @@ impl Browser {
         };
         let (mut n_spaces, mut n_tabs) = (0, 0);
         for space in spaces.iter().take(MAX_SPACES) {
-            let mut list = Vec::new();
-            links(&space.pinned, &mut list);
+            // Loose tabs first, then a folder here for each one there
+            // (folders inside it give it their links).
+            let mut groups: Vec<(Option<&str>, Links)> = vec![(None, Vec::new())];
+            for node in &space.pinned {
+                match node {
+                    imp::ImportNode::Link { title, url } => {
+                        groups[0].1.push((title.clone(), url.clone()));
+                    }
+                    imp::ImportNode::Folder { title, children } => {
+                        let mut list = Vec::new();
+                        links(children, &mut list);
+                        groups.push((Some(title), list));
+                    }
+                }
+            }
             let Some(m) = self.windows.get_mut(&window) else {
                 break;
             };
@@ -694,32 +722,49 @@ impl Browser {
                 }
             };
             m.switch_workspace(id);
-            let have: Vec<String> = m
-                .workspace()
-                .pinned
-                .iter()
+            let ws = m.workspace();
+            let have: Vec<String> = (ws.pinned.iter())
+                .chain(ws.folders.iter().flat_map(|f| &f.tabs))
                 .filter_map(|t| engine.tab_state(*t).ok().map(|s| s.current().url.clone()))
                 .collect();
-            for (title, url) in list.into_iter().take(MAX_SPACE_TABS) {
-                if !imp::is_allowed_str(&url) || have.contains(&url) {
-                    continue;
-                }
-                let Some(t) = self.open_tab(engine, window, &url, true) else {
-                    continue;
-                };
-                if let Some(m) = self.windows.get_mut(&window) {
-                    if m.workspace().id != id {
-                        // Space routing sent it elsewhere: bring it back.
-                        m.move_to_workspace(t, id);
+            let mut left = MAX_SPACE_TABS;
+            for (folder, list) in groups {
+                let mut inside = Vec::new();
+                for (title, url) in list {
+                    if left == 0 || !imp::is_allowed_str(&url) || have.contains(&url) {
+                        continue;
                     }
-                    m.toggle_pin(t);
-                    m.set_pinned_url(t, &url);
-                    if !title.trim().is_empty() {
-                        m.rename(t, &title);
+                    left -= 1;
+                    let Some(t) = self.open_tab(engine, window, &url, true) else {
+                        continue;
+                    };
+                    if let Some(m) = self.windows.get_mut(&window) {
+                        if m.workspace().id != id {
+                            // Space routing sent it elsewhere: bring it back.
+                            m.move_to_workspace(t, id);
+                        }
+                        m.toggle_pin(t);
+                        m.set_pinned_url(t, &url);
+                        if !title.trim().is_empty() {
+                            m.rename(t, &title);
+                        }
                     }
+                    let _ = engine.set_lifecycle(t, Lifecycle::Discarded);
+                    inside.push(t);
+                    n_tabs += 1;
                 }
-                let _ = engine.set_lifecycle(t, Lifecycle::Discarded);
-                n_tabs += 1;
+                if let Some(name) = folder
+                    && let Some(m) = self.windows.get_mut(&window)
+                {
+                    let name = name.trim();
+                    let known = (m.workspace().folders.iter()).find(|f| f.name == name);
+                    let known = known.map(|f| f.id);
+                    m.gather(
+                        &inside,
+                        known,
+                        if name.is_empty() { "Folder" } else { name },
+                    );
+                }
             }
         }
         if let Some(m) = self.windows.get_mut(&window) {
@@ -731,6 +776,29 @@ impl Browser {
         (n_spaces, n_tabs)
     }
 
+    /// Pull the strip down: bookmarks and window buttons, over the page.
+    pub(super) fn topbar_pull(&mut self, engine: &mut WebEngine, window: WindowId) {
+        if self.little.contains(&window)
+            || !engine.topbar_visible(window)
+            || !self.topbar_open.insert(window)
+        {
+            return;
+        }
+        engine.topbar_execute(window, "window.dsurf && dsurf.pulled && dsurf.pulled(true)");
+        engine.topbar_slide(window, true);
+        schedule_topbar_check(window);
+    }
+
+    fn topbar_drop(&mut self, engine: &mut WebEngine, window: WindowId) {
+        if self.topbar_open.remove(&window) {
+            engine.topbar_execute(
+                window,
+                "window.dsurf && dsurf.pulled && dsurf.pulled(false)",
+            );
+            engine.topbar_slide(window, false);
+        }
+    }
+
     /// While the strip is open: close it when the pointer is elsewhere,
     /// else look again shortly.
     pub(super) fn topbar_check(&mut self, engine: &mut WebEngine, window: WindowId) {
@@ -738,13 +806,11 @@ impl Browser {
             return;
         }
         // A menu or the command bar opened from the strip keeps it open.
-        let busy = engine.float_visible(window);
-        let inside = engine.cursor_in_top(window, f64::from(TOPBAR_OPEN) + 6.0);
+        // So does dragging the window.
+        let busy = engine.float_visible(window) || engine.window_moving();
+        let inside = engine.cursor_in_top(window, TOPBAR_FULL + 6.0);
         if inside == Some(false) && !busy {
-            self.topbar_open.remove(&window);
-            if engine.topbar_visible(window) {
-                engine.topbar_show(window, "bookmarks.html", TOPBAR_CLOSED);
-            }
+            self.topbar_drop(engine, window);
         } else if inside.is_some() {
             schedule_topbar_check(window);
         }
@@ -787,15 +853,12 @@ impl Browser {
         if sig.is_empty() {
             engine.topbar_hide(window);
         } else {
-            let h = if little || self.topbar_open.contains(&window) {
-                TOPBAR_OPEN
-            } else {
-                TOPBAR_CLOSED
-            };
+            let h = if little { TOPBAR_LITTLE } else { TOPBAR_CLOSED };
+            let open = self.topbar_open.contains(&window);
             engine.topbar_show(window, "bookmarks.html", h);
             engine.topbar_execute(
                 window,
-                &format!("window.dsurf && dsurf.bar && dsurf.bar({sig})"),
+                &format!("window.dsurf && dsurf.bar && (dsurf.bar({sig}), dsurf.pulled({open}))"),
             );
         }
     }

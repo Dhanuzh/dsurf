@@ -13,6 +13,7 @@ window.dsurf = {
   update(state: Json) {
     dsurfTheme.apply(state);
     st.S = state;
+    setOwnSites(state.prefs && state.prefs.site_searches);
   },
   start(d: Json) { st.D = d; st.now = new Date(); },
   // This page was drawn ahead of time and its tab opens now (a hidden page

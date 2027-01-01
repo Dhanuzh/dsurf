@@ -100,6 +100,21 @@ impl Bookmarks {
         walk(&self.roots)
     }
 
+    /// (title, address) of every link.
+    pub fn each_link(&self) -> Vec<(String, String)> {
+        fn walk(n: &[Node], out: &mut Vec<(String, String)>) {
+            for x in n {
+                if let Some(u) = &x.url {
+                    out.push((x.title.clone(), u.clone()));
+                }
+                walk(&x.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.roots, &mut out);
+        out
+    }
+
     /// The bookmark of `url`, if any (first found).
     pub fn find_url(&self, url: &str) -> Option<u64> {
         fn walk(n: &[Node], url: &str) -> Option<u64> {
@@ -189,6 +204,48 @@ impl Bookmarks {
             n.iter_mut().any(|x| walk(&mut x.children, id))
         }
         walk(&mut self.roots, id)
+    }
+
+    /// Take node `id` out: the node, its folder (`None` = top level) and its
+    /// position there, for [`Bookmarks::put_back`].
+    pub fn take(&mut self, id: u64) -> Option<(Node, Option<u64>, usize)> {
+        fn walk(
+            n: &mut Vec<Node>,
+            folder: Option<u64>,
+            id: u64,
+        ) -> Option<(Node, Option<u64>, usize)> {
+            if let Some(i) = n.iter().position(|x| x.id == id) {
+                return Some((n.remove(i), folder, i));
+            }
+            n.iter_mut()
+                .find_map(|x| walk(&mut x.children, Some(x.id), id))
+        }
+        walk(&mut self.roots, None, id)
+    }
+
+    /// Put a taken node back (at the top level if its folder is gone).
+    pub fn put_back(&mut self, node: Node, folder: Option<u64>, index: usize) {
+        fn find(n: &mut [Node], id: u64) -> Option<&mut Vec<Node>> {
+            n.iter_mut().find_map(|x| {
+                if x.id == id {
+                    Some(&mut x.children)
+                } else {
+                    find(&mut x.children, id)
+                }
+            })
+        }
+        if self.node(node.id).is_some() {
+            return;
+        }
+        let list = match folder {
+            Some(f) if self.node(f).is_some() => find(&mut self.roots, f),
+            _ => None,
+        };
+        let list = match list {
+            Some(l) => l,
+            None => &mut self.roots,
+        };
+        list.insert(index.min(list.len()), node);
     }
 
     pub fn rename(&mut self, id: u64, title: &str) -> bool {
@@ -417,6 +474,27 @@ impl Bookmarks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_bookmark_goes_back_to_its_place() {
+        let mut b = Bookmarks::default();
+        b.add("One", "https://one.test/", 1);
+        for u in ["https://a.test/", "https://b.test/", "https://c.test/"] {
+            b.add_to("Docs", u, u, 1);
+        }
+        let before = b.roots.clone();
+        let id = b.find_url("https://b.test/").unwrap();
+        let (node, folder, i) = b.take(id).unwrap();
+        assert!(b.find_url("https://b.test/").is_none());
+        b.put_back(node.clone(), folder, i);
+        b.put_back(node.clone(), folder, i);
+        assert_eq!(b.roots, before, "once, in place");
+        b.take(id);
+        b.remove(folder.unwrap());
+        b.put_back(node, folder, i);
+        assert_eq!(b.roots.len(), 2, "its folder is gone: top level");
+        assert!(b.take(999).is_none());
+    }
 
     #[test]
     fn reading_list_folder() {

@@ -4,7 +4,7 @@ class Welcome {
   /** Tour data from dsurf (engines, what the computer supports). */
   data = $state.raw<Json>(null);
   step = $state(0);
-  choice = $state({ search: "duckduckgo", essentials: [] as string[], shields: "standard", color: null as string | null, ai: "later", aiSaved: false,
+  choice = $state({ search: "duckduckgo", essentials: [] as string[], shields: "standard", color: null as string | null, ai: "later", level: "work", aiSaved: false,
     glass: true, gestures: true, calendar: "" });
   imp = $state({ sources: null as Json[] | null, scanning: false, done: {} as Record<string, Json>, running: null as string | null });
 }

@@ -138,6 +138,14 @@ const LINK_MENU: [(&str, &str); 4] = [
 ];
 #[cfg_attr(not(windows), allow(dead_code))]
 const PAGE_MENU: [(&str, &str); 1] = [("Translate page", "translate_page")];
+/// Whether the page menu offers what needs an AI model (translating).
+#[cfg_attr(not(windows), allow(dead_code))]
+static AI_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Show or hide the AI entries of the page menu.
+pub fn set_ai_menu(on: bool) {
+    AI_MENU.store(on, Ordering::Relaxed);
+}
 /// Smallest split pane, in DIP.
 const MIN_PANE: f64 = 160.0;
 /// Command bar size.
@@ -560,6 +568,11 @@ struct WinRec {
     dock_main_page: Option<String>,
     topbar: Option<(String, i32)>,
     topbar_visible: bool,
+    /// How far the top strip is pulled down over the page (0 to 1), where
+    /// it is going, and which glide is moving it.
+    topbar_drop: f64,
+    topbar_goal: f64,
+    topbar_glide: u64,
     /// Split grid (2×2) tabs, when shown.
     grid: Vec<TabId>,
     split_stacked: bool,
@@ -867,9 +880,18 @@ impl Rect {
         if same {
             return;
         }
+        // Only moved (a gliding strip): its page is not laid out again.
+        let moved = PLACED.with(|p| {
+            p.borrow()
+                .get(label)
+                .and_then(|(r, _)| *r)
+                .is_some_and(|r| r.w == self.w && r.h == self.h)
+        });
         timed("eng:place", || {
             let _ = view.set_position(LogicalPosition::new(self.x, self.y));
-            let _ = view.set_size(LogicalSize::new(self.w.max(1.0), self.h.max(1.0)));
+            if !moved {
+                let _ = view.set_size(LogicalSize::new(self.w.max(1.0), self.h.max(1.0)));
+            }
         });
         PLACED.with(|p| {
             p.borrow_mut()
@@ -877,6 +899,26 @@ impl Rect {
                 .or_insert((None, None))
                 .0 = Some(self)
         });
+    }
+}
+
+/// The top strip pulled down: a bar with the strip itself as its lower edge.
+pub const TOPBAR_FULL: f64 = 42.0;
+const TOPBAR_GLIDE_MS: f64 = 200.0;
+
+/// Where the top strip's view goes. `h` is what the page leaves free; a low
+/// strip is the lower edge of a full bar that waits above the window.
+fn topbar_rect(content: Rect, h: f64, drop: f64) -> Rect {
+    let little = h > TOPBAR_FULL / 2.0;
+    Rect {
+        x: content.x,
+        y: if little {
+            0.0
+        } else {
+            (h - TOPBAR_FULL) * (1.0 - drop)
+        },
+        w: content.w,
+        h: if little { h } else { TOPBAR_FULL },
     }
 }
 
@@ -1300,6 +1342,7 @@ impl WebEngine {
             dock_vis,
             top,
             top_vis,
+            top_drop,
             bg,
         ) = {
             let st = self.shared.state();
@@ -1318,6 +1361,7 @@ impl WebEngine {
                 w.dock_visible,
                 w.topbar.clone(),
                 w.topbar_visible,
+                w.topbar_drop,
                 w.background,
             )
         };
@@ -1342,13 +1386,7 @@ impl WebEngine {
         if let Some(v) = self.view(&format!("{label}-top")) {
             match (&top, top_vis) {
                 (Some((_, h)), true) => {
-                    Rect {
-                        x: content.x,
-                        y: 0.0,
-                        w: content.w,
-                        h: f64::from(*h),
-                    }
-                    .place(&v);
+                    topbar_rect(content, f64::from(*h), top_drop).place(&v);
                     show_view(&v);
                 }
                 _ => {
@@ -1462,6 +1500,13 @@ impl WebEngine {
         // Compact sidebar floats over the page.
         if overlay && let Some(ui) = self.view(&format!("{label}-ui")) {
             raise(&ui);
+        }
+        // The strip, pulled down, lies over the page.
+        if top_vis
+            && top_drop > 0.0
+            && let Some(v) = self.view(&format!("{label}-top"))
+        {
+            raise(&v);
         }
         // Command bar.
         let host = self.float_host(&label);
@@ -1636,6 +1681,8 @@ impl WebEngine {
             .map_err(|e| EngineError::Backend(format!("ui view: {e}")))?;
         }
         let shared = self.shared.clone();
+        let frame = native.clone();
+        let last_size = std::sync::Mutex::new(None);
         native.on_window_event(move |e| match e {
             tauri::WindowEvent::Resized(_)
             | tauri::WindowEvent::Moved(_)
@@ -1644,6 +1691,12 @@ impl WebEngine {
                     shared: shared.clone(),
                 };
                 engine.relayout(window);
+                // Moved with its size unchanged, by the user: a drag.
+                let size = frame.inner_size().ok();
+                let same = std::mem::replace(&mut *lock(&last_size), size) == size;
+                if matches!(e, tauri::WindowEvent::Moved(_)) && same && engine.window_moving() {
+                    shared.emit(EngineEvent::WindowDragged { window });
+                }
             }
             tauri::WindowEvent::Focused(true) => {
                 let engine = WebEngine {
@@ -1796,6 +1849,9 @@ impl WebEngine {
             }
             st.ahead_views.remove(view.label())
         };
+        if ahead.is_some() {
+            wake_prepared(&view);
+        }
         #[cfg(windows)]
         {
             if ui {
@@ -1866,7 +1922,9 @@ impl WebEngine {
                 .collect()
         };
         for v in labels.iter().filter_map(|l| self.view(l)) {
+            wake_prepared(&v);
             let _ = v.eval(script);
+            rest_prepared(self.shared.clone(), v.label().to_owned(), 0);
         }
     }
 
@@ -2041,10 +2099,44 @@ fn spare_when_idle(
                 #[cfg(windows)]
                 win::prepare_ui_view(&view);
                 let _ = view.navigate(url);
+                rest_prepared(engine.shared.clone(), label.clone(), 0);
             }
             release_spare_when_quiet(engine.shared, (window, profile, ui), label);
         }
     });
+}
+
+/// A prepared page rests until a new tab takes it: paused like a sleeping
+/// tab, so it costs little memory and no work at all. It wakes in a few ms.
+const PREPARED_REST_MS: u64 = 3000;
+
+/// Let the prepared page `label` rest once it has loaded and been drawn.
+fn rest_prepared(shared: Arc<Shared>, label: String, tries: u32) {
+    post_ui_delayed(PREPARED_REST_MS, move || {
+        let loaded = match shared.state().ahead_views.get(&label) {
+            Some((_, loaded)) => *loaded,
+            None => return, // a tab took it
+        };
+        if loaded {
+            #[cfg(windows)]
+            if let Some(v) = (WebEngine { shared }).view(&label) {
+                win::set_memory_low(&v, true);
+                win::suspend(&v);
+            }
+        } else if tries < 20 {
+            rest_prepared(shared, label, tries + 1);
+        }
+    });
+}
+
+fn wake_prepared(view: &tauri::Webview) {
+    #[cfg(windows)]
+    {
+        win::resume(view);
+        win::set_memory_low(view, false);
+    }
+    #[cfg(not(windows))]
+    let _ = view;
 }
 
 /// Close the spare `label` once browsing has been quiet for
@@ -3040,6 +3132,84 @@ impl WebEngine {
             w.topbar_visible = false;
         }
         self.relayout(window);
+    }
+
+    /// Pull the top strip down over the page, or let it slide back. The
+    /// page keeps its place and size; only the strip's view moves. Can turn
+    /// round half way.
+    pub fn topbar_slide(&self, window: WindowId, open: bool) {
+        let goal = f64::from(u8::from(open));
+        let (from, glide) = {
+            let mut st = self.shared.state();
+            let Some(w) = st.windows.get_mut(&window) else {
+                return;
+            };
+            if w.topbar_goal == goal {
+                return;
+            }
+            w.topbar_goal = goal;
+            w.topbar_glide += 1;
+            (w.topbar_drop, w.topbar_glide)
+        };
+        self.topbar_step(window, from, goal, std::time::Instant::now(), glide);
+    }
+
+    fn topbar_step(
+        &self,
+        window: WindowId,
+        from: f64,
+        to: f64,
+        start: std::time::Instant,
+        glide: u64,
+    ) {
+        let t = (start.elapsed().as_secs_f64() * 1000.0 / TOPBAR_GLIDE_MS).min(1.0);
+        // Starts softly, settles softly, and is quick in between.
+        let eased = if t < 0.25 {
+            4.0 * t * t
+        } else {
+            1.0 - (1.0 - t).powi(3) * 16.0 / 9.0
+        };
+        let drop = from + (to - from) * eased;
+        let (label, top) = {
+            let mut st = self.shared.state();
+            let Some(w) = st.windows.get_mut(&window) else {
+                return;
+            };
+            if w.topbar_glide != glide {
+                return;
+            }
+            w.topbar_drop = drop;
+            let Some((_, h)) = w.topbar.as_ref().filter(|_| w.topbar_visible) else {
+                return;
+            };
+            (format!("{}-top", w.label), f64::from(*h))
+        };
+        if let Some(v) = self.view(&label) {
+            topbar_rect(self.content_rect(window), top, drop).place(&v);
+            if start.elapsed().as_millis() < 4 {
+                raise(&v);
+                // The command bar stays above it.
+                if let Some(f) = self.view(&label.replace("-top", "-float"))
+                    && self.float_visible(window)
+                {
+                    raise(&f);
+                }
+            }
+        }
+        if t < 1.0 {
+            let shared = self.shared.clone();
+            post_ui_delayed(8, move || {
+                WebEngine { shared }.topbar_step(window, from, to, start, glide);
+            });
+        }
+    }
+
+    /// Whether the user is moving or sizing a dsurf window right now.
+    pub fn window_moving(&self) -> bool {
+        #[cfg(windows)]
+        return win::in_move_loop();
+        #[cfg(not(windows))]
+        false
     }
 
     /// Whether the pointer is over the top `logical_h` pixels of `window`'s
@@ -4324,6 +4494,9 @@ impl Engine for WebEngine {
                 dock_main_page: None,
                 topbar: None,
                 topbar_visible: false,
+                topbar_drop: 0.0,
+                topbar_goal: 0.0,
+                topbar_glide: 0,
                 grid: Vec::new(),
                 split_stacked: false,
                 split_flex: Vec::new(),
@@ -4827,6 +5000,23 @@ mod tests {
             f("site", "a", "[::1]").as_deref(),
             Some("_::1_".replace(':', "_").as_str())
         );
+    }
+
+    #[test]
+    fn the_top_strip_slides_over_the_page() {
+        let c = Rect {
+            x: 260.0,
+            y: 8.0,
+            w: 1000.0,
+            h: 700.0,
+        };
+        // Closed: only its lower 8 px show. Open: all of it. Never resized.
+        assert_eq!(topbar_rect(c, 8.0, 0.0).y, 8.0 - TOPBAR_FULL);
+        assert_eq!(topbar_rect(c, 8.0, 1.0).y, 0.0);
+        assert_eq!(topbar_rect(c, 8.0, 0.4).h, TOPBAR_FULL);
+        // A little window's title bar stays.
+        assert_eq!(topbar_rect(c, 38.0, 0.0).y, 0.0);
+        assert_eq!(topbar_rect(c, 38.0, 0.0).h, 38.0);
     }
 
     #[test]

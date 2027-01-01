@@ -10,6 +10,8 @@ class BoostState {
   /** The boost being edited. */
   B = $state.raw<Boost | null>(null);
   fonts = $state.raw<string[]>([]);
+  /** Your own JavaScript for the site. */
+  js = $state("");
   toast = $state("");
 }
 export const boost = new BoostState();
